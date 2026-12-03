@@ -8,8 +8,8 @@
 | `make test` | pytest only |
 | `make fmt` | rewrite formatting in place |
 
-`make check` is the contract. A change is done when it exits 0 and the card's own
-acceptance command exits 0. A dev server that starts, or a screenshot, is not done.
+`make check` is the contract. A change is done when it exits 0 and the acceptance command
+named in its pull request exits 0. A dev server that starts, or a screenshot, is not done.
 
 Tooling lives in a venv or a nix shell. If `ruff`, `mypy` or `pytest` is absent,
 `make check` exits 3 and no one should treat that as a pass.
@@ -39,7 +39,7 @@ VIRTUAL_ENV=.venv uv pip install -e '.[dev]'
 - `LICENSE` (legal text, MIT, owner decides)
 - `.github/workflows/release.yml` secrets and environment names
 - `docs/spec/*.md` numbered assertions, without maintainer agreement first
-- any file outside the card's declared lane
+- any file outside the lane the change declares
 
 ## Rules that are not negotiable
 

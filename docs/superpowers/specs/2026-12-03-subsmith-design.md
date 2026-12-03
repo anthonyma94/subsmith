@@ -300,7 +300,7 @@ Offset ms [ 0 ]   Jobs dir [ ~/.local/share/subsmith/jobs ]
   model download in the default run.
 - One `slow` test: a 30 second fixture, real ffmpeg, tiny model on CPU, canned
   translation. This is the integration proof that runs on a GPU-less runner.
-- UI tests with offscreen rendering; every UI card attaches PNGs to its PR.
+- UI tests with offscreen rendering; every UI change attaches PNGs to its pull request.
 - `make check` is the gate: 0 pass, 1 wrong, 3 could not run.
 
 ## Milestones
