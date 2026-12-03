@@ -27,7 +27,7 @@ VIRTUAL_ENV=.venv uv pip install -e '.[dev]'
 
 | lane | paths | notes |
 |---|---|---|
-| contract | `SPEC.md`, `docs/spec/`, `AGENTS.md`, `Makefile`, `scripts/check.sh` | changing an acceptance assertion needs the author's agreement |
+| contract | `SPEC.md`, `docs/spec/`, `AGENTS.md`, `Makefile`, `scripts/check.sh` | changing an acceptance assertion needs maintainer agreement |
 | pipeline | `src/subsmith/pipeline/`, `tests/pipeline/` | pure functions, no Qt imports |
 | languages | `src/subsmith/languages/*.toml` | data only; adding a language is a TOML file and a golden test |
 | worker | `src/subsmith/worker/` | process boundary, JSON-lines protocol |
@@ -38,29 +38,15 @@ VIRTUAL_ENV=.venv uv pip install -e '.[dev]'
 
 - `LICENSE` (legal text, MIT, owner decides)
 - `.github/workflows/release.yml` secrets and environment names
-- `docs/spec/*.md` numbered assertions, without the author agreeing first
+- `docs/spec/*.md` numbered assertions, without maintainer agreement first
 - any file outside the card's declared lane
 
-## Card notifications
+## Local workflow
 
-Card events must not go to a working conversation thread. Each card is subscribed to a
-dedicated notification thread whose ids live in local configuration, never in this repo:
-`SUBSMITH_NOTIFY_THREAD`, `SUBSMITH_NOTIFY_CHANNEL`, `SUBSMITH_NOTIFY_GUILD` in the
-profile's `.env`. A thread subscription on a routed channel needs the parent channel and
-guild or the notifier refuses it with "no parent_chat_id anchor".
-
-```bash
-hermes kanban --board subsmith notify-subscribe <task_id> \
-  --platform discord \
-  --chat-id "$SUBSMITH_NOTIFY_THREAD" --thread-id "$SUBSMITH_NOTIFY_THREAD" \
-  --chat-type thread \
-  --parent-chat-id "$SUBSMITH_NOTIFY_CHANNEL" \
-  --guild-id "$SUBSMITH_NOTIFY_GUILD"
-```
-
-Create cards from the CLI. A card created inside a chat turn auto-subscribes to that
-turn's thread, which is the wrong destination. If the variables are unset, subscribe
-nothing and say so in the card.
+Board ids, notification destinations and other machine specifics live in
+`AGENTS.local.md`, which is gitignored. It is not part of the contract: a contributor
+without it still builds, tests and reviews the same way. Keep this file portable, with
+no hostnames, personal accounts or chat ids.
 
 ## Rules that are not negotiable
 
@@ -70,4 +56,4 @@ nothing and say so in the card.
 - No silent truncation. Every trim and every condense is logged with its cue id.
 - No network in tests. Speech and translation go behind protocols with fakes.
 - Never commit a model file, an audio file, or a generated SRT.
-- Never push to the default branch. Branch, push, open a PR, the author merges.
+- Never push to the default branch. Branch, push, open a PR, a human merges.

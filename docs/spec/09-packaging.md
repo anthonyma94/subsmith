@@ -1,7 +1,7 @@
 # Lane 09: packaging
 
-One downloadable artifact per platform, no Python required, and a Nix flake for the
-author's machine.
+One downloadable artifact per platform with no Python required, plus a Nix package for
+the maintainer's own machine.
 
 ## Inputs
 
@@ -27,7 +27,7 @@ CI matrix: `windows-latest` and `ubuntu-latest`, each running `make check` and t
 build. macOS is absent until asked for.
 
 The Nix flake wraps the same package with `wrapQtAppsHook` and takes ffmpeg from
-nixpkgs. `python3Packages.pyside6` is available in nixpkgs on forge.
+nixpkgs. `python3Packages.pyside6` is available in nixpkgs.
 
 ## Acceptance assertions
 
@@ -36,7 +36,7 @@ nixpkgs. `python3Packages.pyside6` is available in nixpkgs on forge.
   job screen.
 - PK9.3 The bundled ffmpeg reports no `--enable-libx264` or `--enable-libx265`, and the
   build contains no GPL-only binary from ffmpeg.
-- PK9.4 `nix build` on forge produces a binary that starts and reports its version.
+- PK9.4 `nix build` produces a binary that starts and reports its version.
 - PK9.5 A missing GPU runtime produces a warning and a CPU run, not a crash.
 - PK9.6 `make check` runs in CI on both runners and its exit code gates the build.
 - PK9.7 The Linux artifact declares its webkit or Qt dependency set in the release notes,

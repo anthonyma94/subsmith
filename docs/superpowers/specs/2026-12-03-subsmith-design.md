@@ -1,12 +1,12 @@
 # subsmith: design
 
-2026-12-03. Status: awaiting approval by Anthony. Author: Hermes (builder profile).
+2026-12-03. Status: awaiting maintainer approval. Author: the implementation agent.
 
 ## Intent
 
 There is already a working subtitle pipeline, but it exists only as an agent skill: it
-runs inside Hermes on forge, it is driven in conversation, and every job costs a
-conversation and a wait. The knowledge in it is good. The delivery is wrong for repeat
+runs inside a chat session on a build host, it is driven in conversation, and every job
+costs a conversation and a wait. The knowledge in it is good. The delivery is wrong for repeat
 use, wrong for a Windows desktop, and wrong for anyone else.
 
 subsmith is that pipeline as an application. A user picks a video, picks languages,
@@ -24,7 +24,8 @@ Two defects in the predecessor are design inputs, not footnotes:
 
 ## Who it is for
 
-- Anthony, on a Windows or Linux desktop with an NVIDIA GPU, subtitling Korean media.
+- The maintainer, on a Windows or Linux desktop with an NVIDIA GPU, subtitling Korean
+  media.
 - Anyone who clones the repo, on the same platforms, with their own endpoint and key.
 
 The second user is why v1 ships a settings screen, a configurable endpoint, and a
@@ -65,28 +66,29 @@ Things that make the project a failure even if it runs:
 
 ## Constraints
 
-- Python 3.14 is the implementation language. Anthony is a full-stack TypeScript and
-  Python developer; learning Rust or Go was explicitly not a goal.
+- Python 3.14 is the implementation language. The maintainer's stack and the existing
+  pipeline are Python and TypeScript; learning Rust or Go was explicitly not a goal.
 - Qt widgets is the shell. Playback is likely to be wanted later and Qt makes it a
   widget, whereas a webview makes it a transcode pipeline or a rewrite.
 - faster-whisper is the recognizer, so CTranslate2 is the engine. NVIDIA only on
   Linux and Windows; CPU fallback everywhere.
 - GitHub for the repo, MIT license, public. FFmpeg must be packaged decode-only so no
   GPL obligation reaches users.
-- forge has no GPU and no display, so everything must be testable headless and the
-  CPU path is the one CI exercises.
+- The build host has no GPU and no display, so everything must be testable headless and
+  the CPU path is the one CI exercises.
 
 ## Approaches considered
 
 **Language and shell.**
 
 - *Rust plus Tauri, whisper-rs linked, ffmpeg sidecar.* Smallest install, tightest
-  integration. Rejected: Anthony would learn Rust while porting a pipeline whose
-  semantics he wants preserved, and the port would cost more than the app.
+  integration. Rejected: it means learning a new language while porting a pipeline whose
+  semantics must be preserved, and the port would cost more than the app.
 - *Go plus Wails, whisper.cpp through cgo.* Go is the easier language of the two, but
   cgo removes its cross-compile advantage and the Whisper bindings are thinner.
   Rejected for the same reason as Rust, with less upside.
-- *Python plus pywebview plus React.* Best UI iteration speed for Anthony. Rejected:
+- *Python plus pywebview plus React.* Best UI iteration speed for a team already fluent
+  in TypeScript. Rejected:
   a webview cannot decode MKV, H.265, or AC3, so playback would mean a proxy transcode
   or a shell rewrite exactly when the feature is wanted.
 - *Python plus PySide6 Qt widgets.* Chosen. Playback later is `QMediaPlayer` plus
@@ -318,7 +320,7 @@ Offset ms [ 0 ]   Jobs dir [ ~/.local/share/subsmith/jobs ]
 - Which candidate-extraction heuristics actually find Korean proper nouns in practice.
 - The Nix flake shape.
 
-## Calls I made for the author to veto
+## Decisions taken for the maintainer to confirm
 
 1. Glossary is automatic and hidden, no pause for review.
 2. Queue is sequential.

@@ -19,6 +19,7 @@ Nothing here runs yet.
 - `SPEC.md` product scope
 - `docs/spec/` one file per lane, each ending in numbered acceptance assertions
 - `AGENTS.md` build, test and ownership rules
+- `CONTRIBUTING.md` how to land a change
 - `make check` the contract: typecheck, lint, tests
 
 ## Developing

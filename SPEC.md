@@ -12,8 +12,8 @@ user's machine, on GPU when a CUDA device is present and on CPU otherwise.
 
 ## Who uses it
 
-1. **The author**, subtitling Korean media for English-speaking viewers on a Windows
-   or Linux desktop with an NVIDIA GPU.
+1. **The maintainer**, subtitling Korean media for English-speaking viewers on a
+   Windows or Linux desktop with an NVIDIA GPU.
 2. **Anyone who finds the repo**, on the same two platforms, running a file they own
    and pointing the app at their own endpoint and key.
 
@@ -39,7 +39,7 @@ provider, and why the app must run without a Python installation.
 9. Present a Qt job screen (input, languages, context, progress, cue table) and a
    settings screen.
 10. Ship as a PyInstaller build for Windows and Linux through GitHub Actions, with a
-    Nix flake for the author's own machine.
+    Nix flake for the maintainer's own machine.
 
 ## What v1 must not do
 

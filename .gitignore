@@ -21,3 +21,6 @@ dist/
 *.srt
 *.wav
 !tests/fixtures/*.srt
+
+# machine-specific agent notes
+AGENTS.local.md
