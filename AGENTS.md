@@ -41,13 +41,6 @@ VIRTUAL_ENV=.venv uv pip install -e '.[dev]'
 - `docs/spec/*.md` numbered assertions, without maintainer agreement first
 - any file outside the card's declared lane
 
-## Local workflow
-
-Board ids, notification destinations and other machine specifics live in
-`AGENTS.local.md`, which is gitignored. It is not part of the contract: a contributor
-without it still builds, tests and reviews the same way. Keep this file portable, with
-no hostnames, personal accounts or chat ids.
-
 ## Rules that are not negotiable
 
 - Commits follow Conventional Commits (`type(scope): description`); the version follows

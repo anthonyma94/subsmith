@@ -62,3 +62,24 @@ def test_commit_hook_is_versioned_and_installable() -> None:
     assert hook.stat().st_mode & 0o111, "the commit-msg hook must be executable"
     installer = (ROOT / "scripts" / "install-hooks.sh").read_text(encoding="utf-8")
     assert "core.hooksPath" in installer
+
+
+BANNED = ("hermes", "kanban", "discord", "notify-subscribe", "agents.local")
+
+
+def test_versioned_docs_hold_no_agent_or_operator_specifics() -> None:
+    """The docs describe the code. Anything about a runtime, a board or a person is out."""
+    docs = [
+        ROOT / "README.md",
+        ROOT / "SPEC.md",
+        ROOT / "AGENTS.md",
+        ROOT / "CONTRIBUTING.md",
+    ]
+    docs.extend(sorted((ROOT / "docs").rglob("*.md")))
+    offenders = [
+        f"{path.relative_to(ROOT)}: {token}"
+        for path in docs
+        for token in BANNED
+        if token in path.read_text(encoding="utf-8").lower()
+    ]
+    assert not offenders, offenders
