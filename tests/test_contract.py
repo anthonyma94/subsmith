@@ -36,10 +36,10 @@ def test_design_doc_is_committed() -> None:
     assert docs, "no design document"
 
 
-def test_pyproject_parses_and_declares_python_312() -> None:
+def test_pyproject_declares_python_314() -> None:
     data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     assert data["project"]["name"] == "subsmith"
-    assert data["project"]["requires-python"] == ">=3.12"
+    assert data["project"]["requires-python"] == ">=3.14"
 
 
 def test_agents_md_names_the_check_command() -> None:

@@ -10,7 +10,7 @@ Status: pre-alpha. The design is in
 [`docs/superpowers/specs/2026-12-03-subsmith-design.md`](docs/superpowers/specs/2026-12-03-subsmith-design.md).
 Nothing here runs yet.
 
-- Python 3.12, PySide6 (Qt widgets), faster-whisper, ffmpeg
+- Python 3.14, PySide6 (Qt widgets), faster-whisper, ffmpeg
 - Windows and Linux. macOS is out of scope until asked for.
 - MIT licensed. Bundled ffmpeg is decode-only, so no GPL obligation lands on users.
 

@@ -15,9 +15,12 @@ Tooling lives in a venv or a nix shell. If `ruff`, `mypy` or `pytest` is absent,
 `make check` exits 3 and no one should treat that as a pass.
 
 ```bash
-uv venv .venv && VIRTUAL_ENV=.venv uv pip install -e '.[dev]'
-# or
-nix shell nixpkgs#ruff nixpkgs#mypy nixpkgs#python3Packages.pytest
+uv venv --python 3.14 .venv
+VIRTUAL_ENV=.venv uv pip install ruff mypy pytest
+PATH="$PWD/.venv/bin:$PATH" make check
+
+# once src/subsmith exists, the project itself installs too:
+VIRTUAL_ENV=.venv uv pip install -e '.[dev]'
 ```
 
 ## Ownership lanes

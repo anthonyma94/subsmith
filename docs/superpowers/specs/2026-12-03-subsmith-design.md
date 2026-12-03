@@ -63,7 +63,7 @@ Things that make the project a failure even if it runs:
 
 ## Constraints
 
-- Python 3.12 is the implementation language. Anthony is a full-stack TypeScript and
+- Python 3.14 is the implementation language. Anthony is a full-stack TypeScript and
   Python developer; learning Rust or Go was explicitly not a goal.
 - Qt widgets is the shell. Playback is likely to be wanted later and Qt makes it a
   widget, whereas a webview makes it a transcode pipeline or a rewrite.
