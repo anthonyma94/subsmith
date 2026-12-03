@@ -41,6 +41,25 @@ VIRTUAL_ENV=.venv uv pip install -e '.[dev]'
 - `docs/spec/*.md` numbered assertions, without the author agreeing first
 - any file outside the card's declared lane
 
+## Card notifications
+
+Card events for this repo go to the Discord thread **subsmith notifications**
+(`1578191035954233396`) in `#hermes-builder`, parent channel `1565510942609899622`,
+guild `952301178971099246`. Never subscribe a card to a working conversation thread.
+
+```bash
+hermes kanban --board subsmith notify-subscribe <task_id> \
+  --platform discord \
+  --chat-id 1578191035954233396 --thread-id 1578191035954233396 \
+  --chat-type thread \
+  --parent-chat-id 1565510942609899622 \
+  --guild-id 952301178971099246
+```
+
+Create cards from the CLI. A card created inside a Discord turn auto-subscribes to that
+turn's thread, which is the wrong destination for this project; a script created card
+needs the command above.
+
 ## Rules that are not negotiable
 
 - Timestamps come from speech recognition only. No model output ever sets a time.
