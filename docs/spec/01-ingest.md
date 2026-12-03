@@ -5,7 +5,7 @@ whether speech recognition is needed at all.
 
 ## Inputs
 
-A local file path. Later in this lane, a URL handled by yt-dlp.
+A local file path.
 
 ## Outputs
 
@@ -26,6 +26,9 @@ more than a handful of cues. Image-based tracks (PGS, VobSub) are ignored in v1.
 Audio extraction is `ffmpeg -vn -ac 1 -ar 16000`. No trimming, no loudnorm, no VAD. Any
 pre-ASR silence removal destroys the mapping back to the original timeline.
 
+Local files only. URL input is out of scope, so nothing in this lane touches the network
+and a job can always be reproduced from the file on disk.
+
 ## Acceptance assertions
 
 - IN1.1 `probe.json` reports container name, duration in ms, every stream's codec type,
@@ -40,5 +43,5 @@ pre-ASR silence removal destroys the mapping back to the original timeline.
   cue at write time; a fixture with a 400 ms offset produces cues shifted by 400 ms.
 - IN1.6 Unreadable or DRM-protected files fail with a message naming the file and the
   ffprobe error, not a traceback.
-- IN1.7 Link input downloads to the job directory with yt-dlp, records the title,
-  uploader, and description into `probe.json`, and continues on the same path.
+- IN1.7 A file with no audio stream fails with a message saying so, before any
+  recognition is attempted.

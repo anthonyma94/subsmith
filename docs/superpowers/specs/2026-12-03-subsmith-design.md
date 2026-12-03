@@ -47,6 +47,8 @@ Windows artifact that does not need Python installed.
   belongs in a later lane.
 - Diarization and speaker labels.
 - macOS.
+- URL or streaming input, and any bundled downloader. Site extractors break weekly and
+  would turn every release into a chase.
 - A user-facing glossary editor.
 - Any hosted service. No server component, no account.
 
@@ -211,8 +213,8 @@ client against a configurable base URL, not from provider-specific features.
 
 ### Context
 
-One free-text field per job. Prefilled from yt-dlp metadata for links, from filename and
-folder for files, editable before start, snapshotted into `job.json`. It goes in the
+One free-text field per job. Prefilled from the filename and its folder, editable before
+start, snapshotted into `job.json`. It goes in the
 prompt as a scene-context block. It is the cheapest quality lever in the whole pipeline:
 genre, expected audience, and known names all change register and terminology.
 
@@ -293,8 +295,7 @@ Offset ms [ 0 ]   Jobs dir [ ~/.local/share/subsmith/jobs ]
 - **M2** worker process, stages, resume, cancel.
 - **M3** Qt job screen, settings, cue table.
 - **M4** packaging: PyInstaller, CI matrix, nix flake.
-- **M5** link input with yt-dlp.
-- **M6** a second language pair, proving the profile mechanism.
+- **M5** a second language pair, proving the profile mechanism.
 
 ## Risks
 
@@ -315,7 +316,6 @@ Offset ms [ 0 ]   Jobs dir [ ~/.local/share/subsmith/jobs ]
 - Chunk size (twenty) and retry policy (one validation retry) are defaults, adjustable
   by tests and evidence.
 - Which candidate-extraction heuristics actually find Korean proper nouns in practice.
-- The yt-dlp invocation details and cookie handling.
 - The Nix flake shape.
 
 ## Calls I made for the author to veto

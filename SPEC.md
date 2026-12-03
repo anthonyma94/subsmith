@@ -22,8 +22,9 @@ provider, and why the app must run without a Python installation.
 
 ## What v1 must do
 
-1. Accept a local video file (mp4, mkv, webm, mov, avi, ts) and, as the final item in
-   the ingest lane, a URL handled by yt-dlp.
+1. Accept a local video file (mp4, mkv, webm, mov, avi, ts). No URL input: downloading
+   from video sites brings signature churn, cookies, and rate limits into a tool that
+   does not need them.
 2. Read the container offset from ffprobe and carry it through to every cue.
 3. Use an embedded subtitle track when one exists and is usable, instead of running
    speech recognition blindly.
@@ -42,6 +43,7 @@ provider, and why the app must run without a Python installation.
 
 ## What v1 must not do
 
+- No URL or streaming input, and no bundled downloader.
 - No in-app video playback. The cue table is the review surface; a button opens the
   system player at a cue's timestamp.
 - No user-facing glossary editing. The glossary is a working file.
