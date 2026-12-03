@@ -1,20 +1,22 @@
 # subsmith: design
 
-2026-12-03. Status: awaiting maintainer approval. Author: the implementation agent.
+2026-12-03. Status: draft for review.
 
 ## Intent
 
-There is already a working subtitle pipeline, but it exists only as an agent skill: it
-runs inside a chat session on a build host, it is driven in conversation, and every job
-costs a conversation and a wait. The knowledge in it is good. The delivery is wrong for repeat
-use, wrong for a Windows desktop, and wrong for anyone else.
+Turning a video into usable subtitles is a five stage job, and every stage has a way to
+go quietly wrong: the container carries a start offset, the recognizer respells the same
+name four ways, the translation no longer fits the cue it belongs to, and the shaping
+drifts against the audio. Done once, carefully, a person gets it right. Done fifty times,
+nobody does.
 
-subsmith is that pipeline as an application. A user picks a video, picks languages,
-optionally describes what the video is, presses start, and gets an SRT they can watch
-with plus the artifacts to revise it. Speech recognition is local. Translation is a
-request to whichever OpenAI-compatible endpoint they configure.
+subsmith is that pipeline as a desktop application. A user picks a video, picks a source
+and a target language, optionally describes what the video is, presses start, and gets an
+SRT they can watch with plus the artifacts to revise it. Speech recognition runs locally.
+Translation is a request to whichever OpenAI-compatible endpoint they configure.
 
-Two defects in the predecessor are design inputs, not footnotes:
+The design is shaped by two failures an earlier run of the same pipeline produced, and
+both are requirements rather than footnotes:
 
 1. **Sync drift.** Subtitles arrived slightly out of time. The causes are known (container
    start offsets, pre-trimmed audio, coarse segment timestamps) and are handled in the
@@ -24,12 +26,18 @@ Two defects in the predecessor are design inputs, not footnotes:
 
 ## Who it is for
 
-- The maintainer, on a Windows or Linux desktop with an NVIDIA GPU, subtitling Korean
-  media.
-- Anyone who clones the repo, on the same platforms, with their own endpoint and key.
+- **Someone subtitling media they own**, on Windows or Linux, with an NVIDIA GPU when
+  they have one. Their source is Korean today because that is the first language pair
+  shipped, not because the application is Korean.
+- **A contributor adding a language, a backend or a packaging target.** The profile
+  files, the protocols and the lane specs exist so that does not require reading the
+  whole pipeline first.
+- **Anyone who clones the repo**, on either platform, pointing it at their own endpoint
+  and key.
 
-The second user is why v1 ships a settings screen, a configurable endpoint, and a
-Windows artifact that does not need Python installed.
+Those second and third users are why v1 ships a settings screen, a configurable endpoint,
+language rules as data rather than code, and a Windows artifact that does not need Python
+installed.
 
 ## Goals
 
@@ -44,8 +52,8 @@ Windows artifact that does not need Python installed.
 
 - In-app playback, subtitle editing, keyframes, waveform. The cue table plus the system
   player covers v1 review.
-- Burned-in subtitle OCR. The skill has a working recipe; it needs a vision model and
-  belongs in a later lane.
+- Burned-in subtitle OCR. A working recipe exists; it needs a vision model and belongs in
+  a later lane.
 - Diarization and speaker labels.
 - macOS.
 - URL or streaming input, and any bundled downloader. Site extractors break weekly and
@@ -66,16 +74,17 @@ Things that make the project a failure even if it runs:
 
 ## Constraints
 
-- Python 3.14 is the implementation language. The maintainer's stack and the existing
-  pipeline are Python and TypeScript; learning Rust or Go was explicitly not a goal.
+- Python 3.14 is the implementation language. The pipeline's dependencies already live
+  there (faster-whisper, PySide6, PyInstaller), and a compiled language would mean porting
+  their semantics before writing the app.
 - Qt widgets is the shell. Playback is likely to be wanted later and Qt makes it a
   widget, whereas a webview makes it a transcode pipeline or a rewrite.
 - faster-whisper is the recognizer, so CTranslate2 is the engine. NVIDIA only on
   Linux and Windows; CPU fallback everywhere.
 - GitHub for the repo, MIT license, public. FFmpeg must be packaged decode-only so no
   GPL obligation reaches users.
-- The build host has no GPU and no display, so everything must be testable headless and
-  the CPU path is the one CI exercises.
+- CI has no GPU and no display, so everything must be testable headless and the CPU path
+  is the one CI exercises.
 
 ## Approaches considered
 
@@ -205,6 +214,10 @@ where the no-em-dash rule lives for English. Composition order: base rules, sour
 fragment, target fragment, context, glossary, previous lines. A pair is valid when both
 files exist; the app refuses a pair without both.
 
+Korean to English is the first pair and the example above, not the product's identity.
+The file shape carries any language, the pipeline never names one, and milestone M5
+exists to prove that with a second pair.
+
 ### Translation protocol
 
 Twenty cues per request, JSON object keyed by segment id, `json_object` response format,
@@ -317,10 +330,13 @@ Offset ms [ 0 ]   Jobs dir [ ~/.local/share/subsmith/jobs ]
 - Exact Qt widget choices and layout details, within the screens above.
 - Chunk size (twenty) and retry policy (one validation retry) are defaults, adjustable
   by tests and evidence.
-- Which candidate-extraction heuristics actually find Korean proper nouns in practice.
+- Which candidate-extraction heuristics actually find proper nouns in a given source
+  language.
 - The Nix flake shape.
 
-## Decisions taken for the maintainer to confirm
+## Open decisions
+
+Settled in the design, but each one is worth an explicit yes before implementation starts.
 
 1. Glossary is automatic and hidden, no pause for review.
 2. Queue is sequential.
