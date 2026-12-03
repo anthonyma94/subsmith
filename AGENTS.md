@@ -50,6 +50,9 @@ no hostnames, personal accounts or chat ids.
 
 ## Rules that are not negotiable
 
+- Commits follow Conventional Commits (`type(scope): description`); the version follows
+  Semantic Versioning. `.githooks/commit-msg` enforces the format, `scripts/install-hooks.sh`
+  installs it.
 - Timestamps come from speech recognition only. No model output ever sets a time.
 - Audio is resampled to 16 kHz mono and never trimmed before recognition.
 - No em-dashes or en-dashes in English subtitle output.

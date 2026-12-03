@@ -23,10 +23,40 @@ subsmith takes contributions against the repository contract, not against a conv
 
 ## Commits and pull requests
 
-- Small commits, imperative subject line, body explaining why rather than what.
-- The pull request body names the assertion ids, the command you ran, and its exit code.
-- A maintainer merges. Authors do not merge their own work, and a green check is
-  evidence, not approval.
+Commits follow **Conventional Commits** and releases follow **Semantic Versioning**. The
+format is what lets the version be derived instead of argued about:
+
+```
+type(scope)!: description
+```
+
+| type | use for | version effect |
+|---|---|---|
+| `feat` | a new capability | minor |
+| `fix` | a defect in shipped behaviour | patch |
+| `perf` | faster with the same behaviour | patch |
+| `refactor` | no behaviour change | none |
+| `docs` | documentation only | none |
+| `test` | tests only | none |
+| `build` | packaging, dependencies | none |
+| `ci` | workflows and runners | none |
+| `chore` | maintenance that fits nowhere else | none |
+| `revert` | undoing an earlier commit | follows the reverted commit |
+
+- `scope` is optional and names the lane or module: `fix(fit): cap cue end at next start`.
+- A breaking change takes `!` before the colon, and a `BREAKING CHANGE:` footer explains
+  it. That is the only thing that moves the major version.
+- The subject is 72 characters or fewer, imperative, and has no trailing period.
+- The body, when there is one, starts after a blank line and explains why.
+- Merge commits, `Revert "..."` and `fixup!`/`squash!` messages are exempt.
+
+`scripts/install-hooks.sh` points the clone at `.githooks/`, which rejects a subject that
+does not match the format. Hooks are per clone, so run it once.
+
+Version policy: the version lives in `pyproject.toml` and is tagged `vX.Y.Z`. Before 1.0,
+a breaking change moves the minor version, because the public surface is not promised yet.
+Every release note is generated from the commits between tags; the release process lands
+with packaging (milestone M4).
 
 ## Reporting a bad subtitle file
 

@@ -25,6 +25,9 @@ Nothing here runs yet.
 ## Developing
 
 ```
+scripts/install-hooks.sh   # once per clone: enforce Conventional Commits
 make check     # 0 pass, 1 fail, 3 tooling missing
 make fmt       # rewrite formatting
 ```
+
+Commits are Conventional Commits, versions are SemVer. See `CONTRIBUTING.md`.
