@@ -43,22 +43,24 @@ VIRTUAL_ENV=.venv uv pip install -e '.[dev]'
 
 ## Card notifications
 
-Card events for this repo go to the Discord thread **subsmith notifications**
-(`1578191035954233396`) in `#hermes-builder`, parent channel `1565510942609899622`,
-guild `952301178971099246`. Never subscribe a card to a working conversation thread.
+Card events must not go to a working conversation thread. Each card is subscribed to a
+dedicated notification thread whose ids live in local configuration, never in this repo:
+`SUBSMITH_NOTIFY_THREAD`, `SUBSMITH_NOTIFY_CHANNEL`, `SUBSMITH_NOTIFY_GUILD` in the
+profile's `.env`. A thread subscription on a routed channel needs the parent channel and
+guild or the notifier refuses it with "no parent_chat_id anchor".
 
 ```bash
 hermes kanban --board subsmith notify-subscribe <task_id> \
   --platform discord \
-  --chat-id 1578191035954233396 --thread-id 1578191035954233396 \
+  --chat-id "$SUBSMITH_NOTIFY_THREAD" --thread-id "$SUBSMITH_NOTIFY_THREAD" \
   --chat-type thread \
-  --parent-chat-id 1565510942609899622 \
-  --guild-id 952301178971099246
+  --parent-chat-id "$SUBSMITH_NOTIFY_CHANNEL" \
+  --guild-id "$SUBSMITH_NOTIFY_GUILD"
 ```
 
-Create cards from the CLI. A card created inside a Discord turn auto-subscribes to that
-turn's thread, which is the wrong destination for this project; a script created card
-needs the command above.
+Create cards from the CLI. A card created inside a chat turn auto-subscribes to that
+turn's thread, which is the wrong destination. If the variables are unset, subscribe
+nothing and say so in the card.
 
 ## Rules that are not negotiable
 
