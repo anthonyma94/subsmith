@@ -31,6 +31,7 @@ from subsmith.pipeline.glossary import (
     extract_candidates,
     load_glossary,
     merge_glossary,
+    request_renderings,
     write_glossary,
 )
 from subsmith.pipeline.ingest import AudioFile, Runner, ingest
@@ -231,8 +232,20 @@ def run_job(
         )
     report("transcribe")
 
-    glossary = merge_glossary(
-        load_glossary(job_dir / GLOSSARY_FILENAME), extract_candidates(first_pass)
+    existing = load_glossary(job_dir / GLOSSARY_FILENAME)
+    candidates = extract_candidates(first_pass)
+    glossary = merge_glossary(existing, candidates)
+    # GL3.3: the target renderings are asked for once per batch, after pass one and
+    # before the file is written, so pass two and every translation chunk see them.
+    # Only the terms this run added are asked about; a loaded row is never rewritten.
+    known = {entry.source_term for entry in existing.entries}
+    glossary = request_renderings(
+        glossary,
+        translator,
+        source_lang=job.source_lang,
+        target_lang=job.target_lang,
+        context=job.context,
+        terms=[term for term in candidates if term not in known],
     )
     write_glossary(job_dir / GLOSSARY_FILENAME, glossary)
     report("glossary")

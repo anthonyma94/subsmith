@@ -17,14 +17,18 @@ import os
 import re
 import tempfile
 from collections import Counter
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 
+from subsmith.pipeline.protocols import TranslationRequest, TranslationUnit, Translator
 from subsmith.pipeline.types import Segment
 
 GLOSSARY_FILENAME = "glossary.tsv"
 HEADER: tuple[str, str, str] = ("source_term", "target_term", "note")
+
+# GL3.3: one request per batch of candidates, and never more than a translation chunk.
+RENDERING_BATCH = 20
 
 # The design's three sources: quoted strings, then capitalized Latin tokens that cannot
 # simply be a sentence opening.
@@ -155,6 +159,84 @@ def merge_glossary(existing: Glossary, candidates: Sequence[str]) -> Glossary:
     return Glossary(entries=(*existing.entries, *added))
 
 
+def _rendering_text(answer: object, unit_id: int) -> str:
+    """One rendering out of an answer, or empty when the answer does not carry a usable one.
+
+    GL3.3 is deliberately lenient here, unlike the translation validator: the question
+    asks for a rendering of each candidate, not for an exact id set, and a candidate the
+    answer leaves out is context only rather than an error. A value that cannot be a
+    tab-separated field is treated the same as an omission.
+    """
+    if not isinstance(answer, Mapping):
+        return ""
+    value = answer.get(str(unit_id), answer.get(unit_id))
+    if not isinstance(value, str):
+        return ""
+    text = value.strip()
+    if not text or any(character in text for character in "\t\r\n"):
+        return ""
+    return text
+
+
+def request_renderings(
+    glossary: Glossary,
+    translator: Translator,
+    *,
+    source_lang: str,
+    target_lang: str,
+    context: str = "",
+    batch_size: int = RENDERING_BATCH,
+    terms: Sequence[str] | None = None,
+) -> Glossary:
+    """GL3.3: ask once per batch for a target rendering of each candidate.
+
+    Only rows still without a target are asked about, and `terms` narrows that to the
+    candidates this run extracted, so a row already in the file is never asked about
+    again: a loaded glossary is extended, never rewritten (GL3.2). The answer is keyed
+    by the unit id in the request, and a batch may answer part of its candidates: what
+    it leaves out keeps an empty `target_term` and stays in the file as context only.
+    """
+    if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
+        raise GlossaryError(f"rendering batch size must be a positive int, got {batch_size!r}")
+    wanted = None if terms is None else {term.strip() for term in terms}
+    pending = [
+        entry
+        for entry in glossary.entries
+        if not entry.target_term and (wanted is None or entry.source_term in wanted)
+    ]
+    if not pending:
+        return glossary
+
+    renderings: dict[str, str] = {}
+    for start in range(0, len(pending), batch_size):
+        batch = pending[start : start + batch_size]
+        units = tuple(
+            TranslationUnit(id=index, text=entry.source_term) for index, entry in enumerate(batch)
+        )
+        request = TranslationRequest(
+            units=units,
+            source_lang=source_lang,
+            target_lang=target_lang,
+            context=context,
+        )
+        answer = translator.translate(request)
+        for unit, entry in zip(units, batch, strict=True):
+            text = _rendering_text(answer, unit.id)
+            if text:
+                renderings[entry.source_term] = text
+
+    if not renderings:
+        return glossary
+    return Glossary(
+        entries=tuple(
+            entry
+            if entry.target_term
+            else replace(entry, target_term=renderings.get(entry.source_term, ""))
+            for entry in glossary.entries
+        )
+    )
+
+
 def write_glossary(path: Path, glossary: Glossary) -> Path:
     """Write the header and one row per term, atomically (GL3.1)."""
     destination = Path(path)
@@ -207,11 +289,13 @@ def load_glossary(path: Path) -> Glossary:
 __all__ = [
     "GLOSSARY_FILENAME",
     "HEADER",
+    "RENDERING_BATCH",
     "Glossary",
     "GlossaryEntry",
     "GlossaryError",
     "extract_candidates",
     "load_glossary",
     "merge_glossary",
+    "request_renderings",
     "write_glossary",
 ]
