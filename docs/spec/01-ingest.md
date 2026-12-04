@@ -21,7 +21,9 @@ a nonzero time, so the offset is recorded once and applied to every cue at write
 
 Embedded subtitle tracks are preferred over recognition when the track is text-based
 (SRT, ASS, mov_text, webvtt), has a language tag matching the requested source, and has
-more than a handful of cues. Image-based tracks (PGS, VobSub) are ignored in v1.
+more than a handful of cues. Image-based tracks (PGS, VobSub) are not a text source: they
+are listed, marked unusable, and their presence tells lane 10 where on the picture the
+caption band sits.
 
 Audio extraction is `ffmpeg -vn -ac 1 -ar 16000`. No trimming, no loudnorm, no VAD. Any
 pre-ASR silence removal destroys the mapping back to the original timeline.
