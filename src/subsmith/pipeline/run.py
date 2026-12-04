@@ -43,9 +43,14 @@ from subsmith.pipeline.output import (
     write_artifacts,
     write_json,
 )
-from subsmith.pipeline.protocols import Transcriber, Translator
+from subsmith.pipeline.protocols import Transcriber, TranslationRequest, TranslationUnit, Translator
 from subsmith.pipeline.srt import write_srt
-from subsmith.pipeline.translate import TRANSLATED_FILENAME, TranslationResult, translate_segments
+from subsmith.pipeline.translate import (
+    TRANSLATED_FILENAME,
+    TranslationError,
+    TranslationResult,
+    translate_segments,
+)
 from subsmith.pipeline.types import PASS_ONE, PASS_TWO, JobConfig, Probe, Segment
 
 JOB_FILENAME = "job.json"
@@ -64,6 +69,10 @@ STAGES: tuple[str, ...] = (
 )
 
 StageCallback = Callable[[str, str], None]
+
+# The id a condense request carries. One cue, one unit, and the answer is read back under
+# the same key; the cue's own id stays out of it because a condense rewrites text only.
+CONDENSE_UNIT_ID = 1
 
 
 class RunError(RuntimeError):
@@ -133,6 +142,49 @@ def _reporter(on_stage: StageCallback | None) -> Callable[[str], None]:
             on_stage(stage, "ok")
 
     return report
+
+
+def condense_instruction(policy: CuePolicy) -> str:
+    """What a condense request asks for, in the profile's own numbers (FT5.6).
+
+    `TranslationRequest` has no condense field, so the instruction travels in `context`,
+    the one free-text slot the prompt composer renders. It states the budget and the two
+    things a condense may not lose; whether the answer obeys is judged in `cues.condense`.
+    """
+    budget = policy.max_lines * policy.max_chars_per_line
+    return (
+        "Condense the single subtitle line in this request so it fits"
+        f" {policy.max_lines} line(s) of at most {policy.max_chars_per_line} characters"
+        f" ({budget} characters in total), reading at no more than {policy.max_cps:g}"
+        " characters per second. Keep every number, name and glossary term exactly as it"
+        " is written. Answer with one JSON object keyed by the id you were given."
+    )
+
+
+def endpoint_condenser(translator: Translator, pair: LanguagePair) -> CondenseHook:
+    """The `CondenseHook` a job uses when the caller injects none.
+
+    One request, one unit, holding exactly the cue's translated line; its answer is the
+    candidate the fit chain judges. A request that could not be answered, or an answer
+    that is not a string under the requested id, is `None`: no candidate, so the chain
+    falls through to `trim` and that trim is logged rather than the job failing.
+    """
+
+    def ask(text: str, policy: CuePolicy) -> str | None:
+        request = TranslationRequest(
+            units=(TranslationUnit(id=CONDENSE_UNIT_ID, text=text),),
+            source_lang=pair.source.code,
+            target_lang=pair.target.code,
+            context=condense_instruction(policy),
+        )
+        try:
+            answer = translator.translate(request)
+        except TranslationError:
+            return None
+        candidate = answer.get(str(CONDENSE_UNIT_ID))
+        return candidate if isinstance(candidate, str) else None
+
+    return ask
 
 
 def run_job(
@@ -208,6 +260,10 @@ def run_job(
     report("translate")
 
     policy = CuePolicy(**pair.target.cue.model_dump())
+    if condenser is None:
+        # Lane 05 step 4: a cue that still overflows asks for one shorter line before any
+        # trim. An injected condenser stays the caller's, so a test or a worker can own it.
+        condenser = endpoint_condenser(translator, pair)
     fitted = fit_cues(
         segments,
         translation.translations,
@@ -259,12 +315,15 @@ def run_job(
 
 
 __all__ = [
+    "CONDENSE_UNIT_ID",
     "JOB_FILENAME",
     "STAGES",
     "EmptyTranscriptError",
     "RunError",
     "RunResult",
     "StageCallback",
+    "condense_instruction",
+    "endpoint_condenser",
     "merge_passes",
     "run_job",
 ]
