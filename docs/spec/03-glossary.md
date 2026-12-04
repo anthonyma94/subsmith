@@ -1,0 +1,39 @@
+# Lane 03: glossary
+
+A hidden working file that keeps names consistent across a job, and across re-runs of
+the same series.
+
+## Inputs
+
+`segments.json` from pass one, plus names the user typed into the job context.
+
+## Outputs
+
+`glossary.tsv`, tab separated: `source_term`, `target_term`, `note`.
+
+## Design notes
+
+No UI in v1. The file is generated, used, and kept next to the output so a later
+revision can reuse it. If a file already exists in the job directory or is supplied by
+the user, it is loaded and extended rather than replaced.
+
+Candidate extraction looks for capitalized Latin tokens, quoted strings, and
+transliterated names in the pass-one output, then asks the translation endpoint once
+per batch to propose a target rendering for each candidate. A candidate with no clear
+rendering stays in the file with an empty target and is treated as context only.
+
+The glossary is applied three ways: as `hotwords` for the second recognition pass, as a
+hard block in every translation prompt, and as a final audit over the SRT.
+
+## Acceptance assertions
+
+- GL3.1 `glossary.tsv` is written after pass one and before pass two, with a header row
+  and one row per term.
+- GL3.2 An existing glossary in the job directory is loaded, and no existing row is
+  overwritten by generation.
+- GL3.3 Every glossary row with a non-empty target appears in the translation prompt
+  block for every chunk.
+- GL3.4 The audit lists each cue where a source term is present but its target term is
+  absent or spelled differently, as a QA warning.
+- GL3.5 No glossary surface appears in the UI in v1.
+- GL3.6 Deleting the glossary and re-running produces a valid job without a crash.

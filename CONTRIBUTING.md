@@ -1,0 +1,71 @@
+# Contributing to subsmith
+
+subsmith takes contributions against the repository contract, not against a conversation.
+
+## Before you write code
+
+1. Read `SPEC.md` for scope and the lane file in `docs/spec/` for the acceptance
+   assertions your change will satisfy.
+2. Open an issue naming the assertion id. A change that does not map to one needs the
+   assertion added first, in its own pull request, because the assertion is the thing
+   that will still be true after your code is rewritten.
+3. One pull request, one lane, one purpose. If a change spans two lanes, split it.
+
+## Working rules
+
+- Tests first. The failing test named after the assertion is the start of the work.
+- `make check` must exit 0. Exit 1 means the change is wrong. Exit 3 means tooling is
+  missing and is not a pass.
+- No network in tests. Speech recognition and translation sit behind protocols with
+  fakes, so the suite runs on a machine with no GPU and no API key.
+- Do not edit `LICENSE`, change numbered assertions, or touch files outside your lane
+  without maintainer agreement.
+
+## Commits and pull requests
+
+Commits follow **Conventional Commits** and releases follow **Semantic Versioning**. The
+format is what lets the version be derived instead of argued about:
+
+```
+type(scope)!: description
+```
+
+| type | use for | version effect |
+|---|---|---|
+| `feat` | a new capability | minor |
+| `fix` | a defect in shipped behaviour | patch |
+| `perf` | faster with the same behaviour | patch |
+| `refactor` | no behaviour change | none |
+| `docs` | documentation only | none |
+| `test` | tests only | none |
+| `build` | packaging, dependencies | none |
+| `ci` | workflows and runners | none |
+| `chore` | maintenance that fits nowhere else | none |
+| `revert` | undoing an earlier commit | follows the reverted commit |
+
+- `scope` is optional and names the lane or module: `fix(fit): cap cue end at next start`.
+- A breaking change takes `!` before the colon, and a `BREAKING CHANGE:` footer explains
+  it. That is the only thing that moves the major version.
+- The subject is 72 characters or fewer, imperative, and has no trailing period.
+- The body, when there is one, starts after a blank line and explains why.
+- Merge commits, `Revert "..."` and `fixup!`/`squash!` messages are exempt.
+
+`scripts/install-hooks.sh` points the clone at `.githooks/`, which rejects a subject that
+does not match the format. Hooks are per clone, so run it once.
+
+Version policy: the version lives in `pyproject.toml` and is tagged `vX.Y.Z`. Before 1.0,
+a breaking change moves the minor version, because the public surface is not promised yet.
+Every release note is generated from the commits between tags; the release process lands
+with packaging (milestone M4).
+
+## Reporting a bad subtitle file
+
+Attach three things: the `ffprobe -show_format -show_streams` output for the source, the
+generated SRT, and `qa.json` from the job directory. `qa.json` is what makes a timing or
+truncation report reproducible instead of an impression.
+
+## Language pairs
+
+A new pair is a data change: one TOML file per language under `src/subsmith/languages/`,
+plus a golden test. Prompt rules, romanization policy and cue width live there, not in
+Python, so a contributor can add a language without touching the pipeline.

@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# tooling caches
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+
+# build output
+build/
+dist/
+*.spec
+
+# runtime artifacts, never commit
+/work/
+/models/
+*.srt
+*.wav
+!tests/fixtures/*.srt
+
+# machine-specific agent notes
+AGENTS.local.md

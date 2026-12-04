@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Conventional Commits gate. Install per clone with scripts/install-hooks.sh.
+set -uo pipefail
+
+msg_file="${1:?commit-msg: expected the message file path}"
+subject="$(head -n1 "$msg_file")"
+
+# Git generated messages that no human wrote.
+case "$subject" in
+  "Merge "*|"Revert "*|"fixup! "*|"squash! "*|"amend! "*) exit 0 ;;
+esac
+
+types='feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert'
+pattern="^($types)(\([a-z0-9._/-]+\))?!?: .+"
+
+if ! printf '%s' "$subject" | grep -Eq "$pattern"; then
+  {
+    echo "commit-msg: subject does not follow Conventional Commits."
+    echo "  expected: type(scope): description   (scope optional)"
+    echo "  types:    feat fix docs style refactor perf test build ci chore revert"
+    echo "  breaking: type(scope)!: description, or a BREAKING CHANGE: footer"
+    echo "  got:      $subject"
+  } >&2
+  exit 1
+fi
+
+if [ "${#subject}" -gt 72 ]; then
+  echo "commit-msg: subject is ${#subject} characters, keep it at 72 or fewer." >&2
+  exit 1
+fi
+
+case "$subject" in
+  *.) echo "commit-msg: no trailing period in the subject." >&2; exit 1 ;;
+esac
+
+# A body, when present, starts after a blank line.
+second_line="$(sed -n '2p' "$msg_file")"
+if [ -n "$second_line" ]; then
+  echo "commit-msg: put a blank line between the subject and the body." >&2
+  exit 1
+fi
+
+exit 0
