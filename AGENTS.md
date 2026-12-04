@@ -30,7 +30,7 @@ VIRTUAL_ENV=.venv uv pip install -e '.[dev]'
 | contract | `SPEC.md`, `docs/spec/`, `AGENTS.md`, `Makefile`, `scripts/check.sh` | changing an acceptance assertion needs maintainer agreement |
 | pipeline | `src/subsmith/pipeline/`, `tests/pipeline/` | pure functions, no Qt imports |
 | onscreen | `src/subsmith/onscreen/`, `tests/onscreen/` | OCR adapters behind a protocol; models are fetched, never committed |
-| languages | `src/subsmith/languages/*.toml` | data only; adding a language is a TOML file and a golden test |
+| languages | `src/subsmith/languages/` | one TOML file per language, named by its tag, plus the loader and registry; data only in the files |
 | worker | `src/subsmith/worker/` | process boundary, JSON-lines protocol |
 | ui | `src/subsmith/ui/` | Qt widgets only, no pipeline logic |
 | packaging | `packaging/`, `.github/workflows/`, `flake.nix` | release artifacts |
@@ -53,4 +53,8 @@ VIRTUAL_ENV=.venv uv pip install -e '.[dev]'
 - No silent truncation. Every trim and every condense is logged with its cue id.
 - No network in tests. Speech and translation go behind protocols with fakes.
 - Never commit a model file, an audio file, or a generated SRT.
+- A language profile is named by its canonical lowercase BCP 47 tag, and the tag is its
+  identity: filenames, settings keys and deliverables all use it. The only codes a profile
+  stores are the ones that differ from the tag, under `[codes]`: `whisper` for the model's
+  token and `aliases` for the spellings containers write. No ISO code is stored.
 - Never push to the default branch. Branch, push, open a PR, a human merges.
