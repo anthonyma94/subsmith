@@ -1,0 +1,124 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://subsmith.invalid/schema/settings.schema.json",
+  "title": "subsmith settings",
+  "description": "The user's settings file (lane 08). TOML has no schema key of its own: the file names this schema with a #:schema directive on its first line, which Taplo and other editors read, and the app ignores. Secrets are stored as plain text with a warning in the UI, so api_key is a plain string here.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["endpoint", "transcribe", "paths", "onscreen"],
+  "properties": {
+    "endpoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The OpenAI-compatible translation endpoint (XL4.5).",
+      "required": ["base_url", "model"],
+      "properties": {
+        "base_url": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^https?://",
+          "description": "Base URL, with or without a path prefix such as /v1."
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Model name sent with each translation request."
+        },
+        "api_key": {
+          "type": "string",
+          "description": "Plain text. The settings screen says so."
+        },
+        "timeout_s": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Per-request timeout in seconds."
+        }
+      }
+    },
+    "transcribe": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Speech recognition (lane 02).",
+      "properties": {
+        "model": {
+          "enum": ["large-v3", "large-v3-turbo"],
+          "description": "Whisper model. Default large-v3, turbo as the faster option."
+        },
+        "device": {
+          "enum": ["auto", "cuda", "cpu"],
+          "description": "auto resolves to CUDA when CTranslate2 reports one, else CPU."
+        }
+      }
+    },
+    "display": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Display offset applied by the write stage only (FT5.7).",
+      "properties": {
+        "offset_ms": {
+          "type": "integer",
+          "description": "Milliseconds added to every cue at write time."
+        }
+      }
+    },
+    "paths": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["job_root"],
+      "properties": {
+        "job_root": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Directory under which each job gets its own folder."
+        }
+      }
+    },
+    "onscreen": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The on-screen text engine (lane 10).",
+      "required": ["engine"],
+      "properties": {
+        "engine": {
+          "enum": ["local", "llm", "off"],
+          "description": "local is ONNX PP-OCR with no network; llm uses a vision endpoint; off skips the lane and says so in QA."
+        },
+        "sample_fps": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 5,
+          "description": "Frames read per second. Default 1."
+        },
+        "llm": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Only meaningful when engine = llm. Separate from the translation endpoint, which may not accept images.",
+          "properties": {
+            "base_url": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^https?://"
+            },
+            "model": {
+              "type": "string",
+              "minLength": 1
+            },
+            "api_key": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "if": {
+        "properties": { "engine": { "const": "llm" } },
+        "required": ["engine"]
+      },
+      "then": {
+        "required": ["llm"],
+        "properties": {
+          "llm": { "required": ["base_url", "model"] }
+        }
+      }
+    }
+  }
+}

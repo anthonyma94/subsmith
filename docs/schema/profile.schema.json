@@ -1,0 +1,82 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://subsmith.invalid/schema/profile.schema.json",
+  "title": "subsmith language profile",
+  "description": "One language per file, loaded by src/subsmith/languages/profile.py. Taplo and any editor that reads a #:schema directive validate against this. TOML has no schema key of its own, so the directive is a comment and the loader ignores it. The ordering rule min_duration_ms <= max_duration_ms is checked by the loader, not here.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["code", "name", "whisper_language", "cue"],
+  "properties": {
+    "code": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[^\\s]+$",
+      "description": "Single token, matching the file name and the language pair selection."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Human name shown in the language pickers."
+    },
+    "whisper_language": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Language code handed to faster-whisper."
+    },
+    "prompt": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Role-specific prompt fragments. A file used as a source needs source_rules; a target needs target_rules.",
+      "properties": {
+        "source_rules": {
+          "type": "string",
+          "description": "Rules for reading this language, for example romanization and speech levels."
+        },
+        "target_rules": {
+          "type": "string",
+          "description": "Rules for writing this language, for example register and punctuation."
+        }
+      }
+    },
+    "cue": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The cue policy this language is shaped to (lane 05). All five are required.",
+      "required": [
+        "max_chars_per_line",
+        "max_lines",
+        "max_cps",
+        "min_duration_ms",
+        "max_duration_ms"
+      ],
+      "properties": {
+        "max_chars_per_line": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Characters per display line, after wrapping."
+        },
+        "max_lines": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2,
+          "description": "Dialogue lines per cue. The screen budget leaves room for one graphics line above two dialogue lines (FT5.9)."
+        },
+        "max_cps": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Characters per second a reader is expected to follow."
+        },
+        "min_duration_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Shortest cue that is not merged or extended."
+        },
+        "max_duration_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Longest cue before it is split."
+        }
+      }
+    }
+  }
+}

@@ -52,4 +52,7 @@ VIRTUAL_ENV=.venv uv pip install -e '.[dev]'
 - No silent truncation. Every trim and every condense is logged with its cue id.
 - No network in tests. Speech and translation go behind protocols with fakes.
 - Never commit a model file, an audio file, or a generated SRT.
+- A user-editable TOML names its JSON Schema with a `#:schema` directive on its first
+  line, and CI validates it. TOML has no schema key of its own, so the directive is a
+  comment that editors read and the loader ignores.
 - Never push to the default branch. Branch, push, open a PR, a human merges.
