@@ -12,12 +12,10 @@ only (FT5.7); the cues passed in are never mutated.
 
 from __future__ import annotations
 
-import contextlib
-import os
-import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
+from subsmith.pipeline.atomic import write_text_atomic
 from subsmith.pipeline.types import Cue, FieldError
 
 
@@ -98,31 +96,12 @@ def write_srt(
     """
     destination = Path(path)
     text = render_srt(cues, offset_ms=offset_ms)
-    if destination.exists() and not overwrite:
-        raise SrtExistsError(destination)
-    descriptor, temporary = tempfile.mkstemp(
-        prefix=f".{destination.name}.",
-        suffix=".tmp",
-        dir=destination.parent,
+    return write_text_atomic(
+        destination,
+        text,
+        overwrite=overwrite,
+        on_exists=SrtExistsError,
     )
-    backup: Path | None = None
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
-            stream.write(text)
-            stream.flush()
-            os.fsync(stream.fileno())
-        if destination.exists():
-            backup = destination.with_name(destination.name + ".bak")
-            os.replace(destination, backup)
-        os.replace(temporary, destination)
-    except BaseException:
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(temporary)
-        if backup is not None and not destination.exists():
-            with contextlib.suppress(FileNotFoundError):
-                os.replace(backup, destination)
-        raise
-    return destination
 
 
 __all__ = [

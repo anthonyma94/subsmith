@@ -188,7 +188,7 @@ def test_failed_replace_removes_the_temporary_and_leaves_the_target_absent(
     def refuse(source: object, destination: object) -> None:
         raise OSError("simulated rename failure")
 
-    monkeypatch.setattr("subsmith.pipeline.srt.os.replace", refuse)
+    monkeypatch.setattr("subsmith.pipeline.atomic.os.replace", refuse)
     with pytest.raises(OSError):
         write_srt([cue(1, 0, 1_000, "hello")], target)
     assert not target.exists()
@@ -210,7 +210,7 @@ def test_failed_overwrite_puts_the_old_file_back(
             raise OSError("simulated rename failure")
         real_replace(source, destination)  # type: ignore[arg-type]
 
-    monkeypatch.setattr("subsmith.pipeline.srt.os.replace", fail_second)
+    monkeypatch.setattr("subsmith.pipeline.atomic.os.replace", fail_second)
     with pytest.raises(OSError):
         write_srt([cue(1, 0, 1_000, "new")], target, overwrite=True)
     assert target.read_text(encoding="utf-8") == "old bytes\n"
@@ -229,7 +229,7 @@ def test_overwrite_renames_the_old_file_before_the_new_one_lands(
         calls.append((str(source), str(destination)))
         real_replace(source, destination)  # type: ignore[arg-type]
 
-    monkeypatch.setattr("subsmith.pipeline.srt.os.replace", record)
+    monkeypatch.setattr("subsmith.pipeline.atomic.os.replace", record)
     write_srt([cue(1, 0, 1_000, "new")], target, overwrite=True)
     assert calls[-2][1].endswith(".bak")
     assert calls[-1][1] == str(target)
