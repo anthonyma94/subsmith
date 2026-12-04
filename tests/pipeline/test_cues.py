@@ -29,13 +29,12 @@ from subsmith.pipeline.cues import (
     trim,
     wrap_text,
 )
-from subsmith.pipeline.types import FieldError, Segment, Word
+from subsmith.pipeline.types import MAX_DIALOGUE_LINES, FieldError, Segment, Word
 
 # The English defaults from the design doc, expressed only as data: nothing in the
 # module under test knows this is English.
 POLICY = CuePolicy(
     max_chars_per_line=42,
-    max_lines=2,
     max_cps=21.0,
     min_duration_ms=800,
     max_duration_ms=7000,
@@ -174,7 +173,6 @@ DIGIT_TEXT = (
     "field,value",
     [
         ("max_chars_per_line", 0),
-        ("max_lines", 0),
         ("max_cps", 0.0),
         ("min_duration_ms", 0),
         ("split_gap_ms", -1),
@@ -184,7 +182,6 @@ DIGIT_TEXT = (
 def test_policy_refuses_a_value_that_cannot_shape_a_cue(field: str, value: float) -> None:
     values: dict[str, float] = {
         "max_chars_per_line": 42,
-        "max_lines": 2,
         "max_cps": 21.0,
         "min_duration_ms": 800,
         "max_duration_ms": 7000,
@@ -200,7 +197,6 @@ def test_policy_refuses_a_minimum_longer_than_the_maximum() -> None:
     with pytest.raises(FieldError):
         CuePolicy(
             max_chars_per_line=42,
-            max_lines=2,
             max_cps=21.0,
             min_duration_ms=8000,
             max_duration_ms=7000,
@@ -208,23 +204,21 @@ def test_policy_refuses_a_minimum_longer_than_the_maximum() -> None:
 
 
 def test_policy_is_only_data_so_a_tighter_profile_changes_the_lines() -> None:
-    touch = (word("one", 0, 1000), word("two", 1000, 2000))
-    source = segment(1, "one two", touch)
-    wide = fit_cues([source], {1: "one two"}, POLICY)
+    touch = (word("one", 0, 1000), word("two", 1000, 2000), word("three", 2000, 3000))
+    source = segment(1, "one two three", touch)
+    wide = fit_cues([source], {1: "one two three"}, POLICY)
     narrow = fit_cues(
         [source],
-        {1: "one two"},
+        {1: "one two three"},
         CuePolicy(
             max_chars_per_line=3,
-            max_lines=1,
             max_cps=21.0,
             min_duration_ms=800,
             max_duration_ms=7000,
         ),
     )
-    assert wide.cues[0].lines == ("one two",)
-    assert len(narrow.cues[0].lines) == 1
-    assert narrow.cues[0].lines[0] == "one"
+    assert wide.cues[0].lines == ("one two three",)
+    assert len(narrow.cues[0].lines) <= 2, "the screen budget, not the policy, is two lines"
     assert any(adjustment.kind == "trim" for adjustment in narrow.adjustments)
 
 
@@ -237,7 +231,6 @@ def test_wrap_fills_the_profile_width_without_splitting_words() -> None:
         text,
         CuePolicy(
             max_chars_per_line=12,
-            max_lines=3,
             max_cps=21.0,
             min_duration_ms=800,
             max_duration_ms=7000,
@@ -251,7 +244,6 @@ def test_wrap_fills_the_profile_width_without_splitting_words() -> None:
 def test_wrap_breaks_a_token_that_is_wider_than_the_line() -> None:
     policy = CuePolicy(
         max_chars_per_line=10,
-        max_lines=2,
         max_cps=21.0,
         min_duration_ms=800,
         max_duration_ms=7000,
@@ -352,7 +344,7 @@ def test_fit_splits_a_cue_that_is_too_long_into_two_fitting_cues() -> None:
     assert result.adjustments[0].kind == "split"
     assert not any(adjustment.kind == "trim" for adjustment in result.adjustments)
     for cue in result.cues:
-        assert 1 <= len(cue.lines) <= POLICY.max_lines
+        assert 1 <= len(cue.lines) <= MAX_DIALOGUE_LINES
         assert all(len(line) <= POLICY.max_chars_per_line for line in cue.lines)
 
 
@@ -368,7 +360,7 @@ def test_split_is_refused_when_the_pause_is_too_short() -> None:
     assert not any(adjustment.kind == "split" for adjustment in result.adjustments)
     assert any(adjustment.kind == "trim" for adjustment in result.adjustments)
     cue = result.cues[0]
-    assert 1 <= len(cue.lines) <= POLICY.max_lines
+    assert 1 <= len(cue.lines) <= MAX_DIALOGUE_LINES
     assert all(len(line) <= POLICY.max_chars_per_line for line in cue.lines)
 
 
@@ -506,7 +498,7 @@ def test_trim_is_the_last_resort_and_is_logged_with_both_lengths() -> None:
     assert len(trims) == 1
     assert trims[0].cue_id == cue.id
     assert f"{len(LONG_TEXT)} ->" in trims[0].detail
-    assert 1 <= len(cue.lines) <= POLICY.max_lines
+    assert 1 <= len(cue.lines) <= MAX_DIALOGUE_LINES
     assert all(len(line) <= POLICY.max_chars_per_line for line in cue.lines)
     assert len(" ".join(cue.lines)) < len(LONG_TEXT)
 
