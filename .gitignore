@@ -24,3 +24,6 @@ dist/
 
 # machine-specific agent notes
 AGENTS.local.md
+
+# agent worktrees
+.worktrees/
