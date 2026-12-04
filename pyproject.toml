@@ -8,6 +8,9 @@ license = { text = "MIT" }
 dependencies = [
     "PySide6",
     "faster-whisper",
+    # faster-whisper 1.2.1 calls av.open(..., metadata_errors=...), which av 19 removed.
+    # A bound, not a pin: drop it when faster-whisper's own floor moves past av 18.
+    "av<19",
     "openai",
     "pydantic",
     "platformdirs",
@@ -21,6 +24,9 @@ dev = [
     "pytest",
     "pytest-qt",
 ]
+
+[project.scripts]
+subsmith-headless = "subsmith.cli:main"
 
 [project.gui-scripts]
 subsmith = "subsmith.app:main"
@@ -50,7 +56,9 @@ files = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q"
+# `-m slow` on the command line overrides this: the slow suite is opt-in, because it
+# loads a real recognizer and its weights (TR2.7).
+addopts = "-q -m 'not slow'"
 markers = [
     "slow: needs a real model or ffmpeg run",
     "gpu: needs a CUDA device",

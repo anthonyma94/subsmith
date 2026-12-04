@@ -1,0 +1,187 @@
+"""The headless command: `subsmith-headless job.json` and its exit codes.
+
+Exit 0 is a finished job, 1 is a pipeline that refused the input, 2 is a job description
+or configuration the command cannot use (the same split the check script uses). The two
+seams are injectable so the command's own wiring is testable without a model or a
+network, and the environment is passed as a mapping rather than read from the process.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from subsmith.cli import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, build_translator, main
+from subsmith.languages.profile import load_pair
+from subsmith.pipeline.openai_client import OpenAIChatClient, OpenAITranslator
+from subsmith.pipeline.types import JobConfig
+from tests.fakes import FakeMediaRunner, FakeTranscriber, FakeTranslator
+
+
+def write_job(tmp_path: Path, **overrides: object) -> tuple[Path, JobConfig]:
+    source = tmp_path / "input.mkv"
+    source.write_bytes(b"not really media")
+    fields: dict[str, object] = {
+        "input_path": source,
+        "job_dir": tmp_path / "job",
+        "source_lang": "ko",
+        "target_lang": "en",
+        "model": "tiny",
+        "device": "cpu",
+    }
+    fields.update(overrides)
+    job = JobConfig(**fields)  # type: ignore[arg-type]
+    path = tmp_path / "job.json"
+    path.write_text(json.dumps(job.to_dict()), encoding="utf-8")
+    return path, job
+
+
+def run_main(
+    path: Path, capsys: pytest.CaptureFixture[str], **kwargs: object
+) -> tuple[int, str, str]:
+    translator = kwargs.pop("translator", FakeTranslator())
+    code = main(
+        [str(path)],
+        transcriber=FakeTranscriber(),
+        translator=translator,  # type: ignore[arg-type]
+        runner=FakeMediaRunner(),
+        **kwargs,  # type: ignore[arg-type]
+    )
+    captured = capsys.readouterr()
+    return code, captured.out, captured.err
+
+
+# --- A finished job -------------------------------------------------------------------
+
+
+def test_a_job_description_runs_to_an_srt_and_exits_zero(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path, job = write_job(tmp_path)
+    code, out, err = run_main(path, capsys)
+    assert code == 0, err
+    assert (job.job_dir / "input.en.srt").is_file()
+    assert "probe: ok" in out
+    assert "write: ok" in out
+    assert "wrote " in out
+
+
+def test_the_stage_lines_name_every_stage_in_order(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path, _ = write_job(tmp_path)
+    _, out, _ = run_main(path, capsys)
+    stages = [line.split(":")[0] for line in out.splitlines() if line.endswith(": ok")]
+    assert stages == [
+        "probe",
+        "extract",
+        "transcribe",
+        "glossary",
+        "transcribe",
+        "translate",
+        "fit",
+        "write",
+    ]
+
+
+# --- Exit 2: the command cannot use the job description -------------------------------
+
+
+def test_a_missing_job_file_is_refused_by_name(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, _, err = run_main(tmp_path / "nowhere.json", capsys)
+    assert code == 2
+    assert "nowhere.json" in err
+
+
+def test_job_json_that_is_not_json_names_the_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "job.json"
+    path.write_text("{not json", encoding="utf-8")
+    code, _, err = run_main(path, capsys)
+    assert code == 2
+    assert "job.json" in err
+
+
+def test_a_job_json_missing_a_required_field_names_the_field(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path, _ = write_job(tmp_path)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    del data["source_lang"]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    code, _, err = run_main(path, capsys)
+    assert code == 2
+    assert "source_lang" in err
+
+
+def test_a_job_whose_language_has_no_profile_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path, _ = write_job(tmp_path, target_lang="fr")
+    code, _, err = run_main(path, capsys)
+    assert code == 2
+    assert "fr" in err
+
+
+# --- The translation endpoint ---------------------------------------------------------
+
+
+def test_a_translator_is_built_from_the_three_environment_variables() -> None:
+    translator = build_translator(
+        load_pair("ko", "en"),
+        {
+            BASE_URL_ENV: "https://example.test/v1",
+            API_KEY_ENV: "sk-test",
+            MODEL_ENV: "some-model",
+        },
+    )
+    assert isinstance(translator, OpenAITranslator)
+    assert isinstance(translator.client, OpenAIChatClient)
+    assert translator.client.base_url == "https://example.test/v1"
+    assert translator.client.model == "some-model"
+
+
+def test_a_missing_endpoint_names_all_three_variables() -> None:
+    with pytest.raises(Exception, match=f"{BASE_URL_ENV}.*{API_KEY_ENV}.*{MODEL_ENV}"):
+        build_translator(load_pair("ko", "en"), {})
+
+
+def test_a_job_with_no_endpoint_configured_exits_two_naming_the_variables(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in (BASE_URL_ENV, API_KEY_ENV, MODEL_ENV):
+        monkeypatch.delenv(name, raising=False)
+    path, job = write_job(tmp_path)
+    code = main(
+        [str(path)],
+        transcriber=FakeTranscriber(),
+        translator=None,
+        runner=FakeMediaRunner(),
+    )
+    err = capsys.readouterr().err
+    assert code == 2
+    assert BASE_URL_ENV in err
+    assert not (job.job_dir / "input.en.srt").exists()
+
+
+# --- Exit 1: the pipeline refused the input -------------------------------------------
+
+
+def test_a_fixture_with_no_speech_exits_one_with_the_reason(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path, _ = write_job(tmp_path)
+    code = main(
+        [str(path)],
+        transcriber=FakeTranscriber(segments=()),
+        translator=FakeTranslator(),
+        runner=FakeMediaRunner(),
+    )
+    err = capsys.readouterr().err
+    assert code == 1
+    assert "input.mkv" in err

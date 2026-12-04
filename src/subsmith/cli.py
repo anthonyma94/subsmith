@@ -1,0 +1,164 @@
+"""The headless command: one job description in, one SRT and its artifacts out.
+
+`subsmith-headless job.json` runs the whole pipeline without a window, which is what CI
+and a scripted revision of an existing job need. The job description is `job.json`
+(`JobConfig`): input path, job directory, source and target language, context, model,
+device, overwrite.
+
+The translation endpoint is not part of the job file yet. It comes from three environment
+variables (`SUBSMITH_TRANSLATE_BASE_URL`, `SUBSMITH_TRANSLATE_API_KEY`,
+`SUBSMITH_TRANSLATE_MODEL`), which is the scripting override the settings lane will grow
+a TOML file behind. A job that cannot answer where to translate to exits 2 with the
+variables named, not with a traceback.
+
+Exit codes follow the check script's contract: 0 the job finished, 1 the pipeline refused
+the input (no audio, no speech, an existing SRT without `--overwrite`), 2 the command
+cannot use the job description or its own configuration.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
+from pathlib import Path
+
+from subsmith.languages.profile import LanguagePair, ProfileError, load_pair
+from subsmith.pipeline.cues import FitError
+from subsmith.pipeline.glossary import GlossaryError
+from subsmith.pipeline.ingest import IngestError, Runner
+from subsmith.pipeline.openai_client import OpenAIChatClient, OpenAITranslator
+from subsmith.pipeline.output import OutputError
+from subsmith.pipeline.protocols import Transcriber, Translator
+from subsmith.pipeline.run import RunError, run_job
+from subsmith.pipeline.srt import SrtError
+from subsmith.pipeline.transcribe import FasterWhisperTranscriber, TranscriptionError
+from subsmith.pipeline.translate import TranslationError
+from subsmith.pipeline.types import FieldError, JobConfig
+
+BASE_URL_ENV = "SUBSMITH_TRANSLATE_BASE_URL"
+API_KEY_ENV = "SUBSMITH_TRANSLATE_API_KEY"
+MODEL_ENV = "SUBSMITH_TRANSLATE_MODEL"
+ENDPOINT_ENV = (BASE_URL_ENV, API_KEY_ENV, MODEL_ENV)
+
+# Everything the pipeline itself can refuse: exit 1 with the reason, never a traceback.
+PIPELINE_ERRORS = (
+    RunError,
+    IngestError,
+    SrtError,
+    TranslationError,
+    OutputError,
+    FitError,
+    GlossaryError,
+    TranscriptionError,
+)
+
+
+class ConfigurationError(Exception):
+    """The command cannot use the job description or the endpoint settings."""
+
+
+def load_job(path: Path) -> JobConfig:
+    """Read `job.json` and validate it, naming the file and the field that is wrong."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as error:
+        raise ConfigurationError(f"cannot read the job description {path}: {error}") from error
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise ConfigurationError(f"{path} is not valid JSON: {error.msg}") from error
+    if not isinstance(payload, dict):
+        raise ConfigurationError(f"{path} must hold a JSON object, got {type(payload).__name__}")
+    try:
+        return JobConfig.from_dict(payload)
+    except FieldError as error:
+        raise ConfigurationError(f"{path}: {error}") from error
+
+
+def build_translator(pair: LanguagePair, environ: Mapping[str, str]) -> Translator:
+    """Build the endpoint translator from the environment, naming what is missing."""
+    values = {name: environ.get(name, "").strip() for name in ENDPOINT_ENV}
+    missing = [name for name, value in values.items() if not value]
+    if missing:
+        raise ConfigurationError(
+            "the translation endpoint is not configured; set " + ", ".join(missing)
+        )
+    client = OpenAIChatClient(
+        base_url=values[BASE_URL_ENV],
+        api_key=values[API_KEY_ENV],
+        model=values[MODEL_ENV],
+    )
+    return OpenAITranslator(client=client, source=pair.source, target=pair.target)
+
+
+def _parse(argv: Sequence[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="subsmith-headless",
+        description="Turn one video into a translated SRT without a window.",
+    )
+    parser.add_argument("job", type=Path, help="path to a job.json")
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="replace an existing SRT, keeping the previous file as .bak",
+    )
+    return parser.parse_args(argv)
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    transcriber: Transcriber | None = None,
+    translator: Translator | None = None,
+    runner: Runner | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> int:
+    """Run one job. The seams are injectable so the wiring itself is testable."""
+    arguments = _parse(argv)
+    try:
+        job = load_job(arguments.job)
+        if arguments.overwrite and not job.overwrite:
+            job = replace(job, overwrite=True)
+        pair = load_pair(job.source_lang, job.target_lang)
+        engine = transcriber or FasterWhisperTranscriber(job.model, device=job.device)
+        endpoint = (
+            translator
+            if translator is not None
+            else build_translator(pair, os.environ if environ is None else environ)
+        )
+        result = run_job(
+            job,
+            transcriber=engine,
+            translator=endpoint,
+            pair=pair,
+            runner=runner,
+            on_stage=lambda stage, status: print(f"{stage}: {status}"),
+        )
+    except (ConfigurationError, ProfileError) as error:
+        print(f"subsmith-headless: {error}", file=sys.stderr)
+        return 2
+    except PIPELINE_ERRORS as error:
+        print(f"subsmith-headless: {error}", file=sys.stderr)
+        return 1
+    print(f"wrote {result.srt_path}")
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover - the console script is the entry point
+    raise SystemExit(main())
+
+
+__all__ = [
+    "API_KEY_ENV",
+    "BASE_URL_ENV",
+    "ENDPOINT_ENV",
+    "MODEL_ENV",
+    "ConfigurationError",
+    "build_translator",
+    "load_job",
+    "main",
+]

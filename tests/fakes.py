@@ -1,13 +1,15 @@
-"""Fakes for the two seams: no model, no GPU, no network, no files on disk.
+"""Fakes for the pipeline's seams: no model, no GPU, no network, no committed media.
 
 `FakeTranscriber` returns a golden transcript with real word times, and `FakeTranslator`
 returns a canned map, with modes that produce the malformed responses the validator and
-its retry path exist to survive (XL4.2, XL4.3). Both record every call they receive so a
-test can assert what the pipeline asked for, not only what it got back.
+its retry path exist to survive (XL4.2, XL4.3). `FakeMediaRunner` stands in for ffprobe
+and ffmpeg so a whole job runs without a media file. Each fake records every call it
+receives, so a test can assert what the pipeline asked for, not only what it got back.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -220,3 +222,80 @@ class FakeTranslator:
                 response[target] = NON_STRING_VALUE
         self.responses.append(response)
         return response
+
+
+class FakeMediaRunner:
+    """A runner that answers ffprobe with canned JSON and writes a silent WAV for ffmpeg.
+
+    The payloads describe a 10.4 s Matroska file whose audio starts at 400 ms, so a job
+    driven through this runner exercises the offset path (IN1.5) without any media on
+    disk. The WAV it writes is real: a stage that reads the file (the energy onset) gets
+    a readable, silent stream rather than a stub.
+    """
+
+    def __init__(self, *, audio_start: str = "0.400000", duration: str = "10.400000") -> None:
+        self.calls: list[list[str]] = []
+        self.audio_start = audio_start
+        self.duration = duration
+
+    def run(self, argv: Sequence[str]) -> Any:
+        from subsmith.pipeline.ingest import CommandResult
+
+        self.calls.append(list(argv))
+        if argv[0] == "ffprobe":
+            target = Path(argv[-1])
+            payload = (
+                _wav_payload() if target.name.endswith((".wav", ".part")) else self._input_payload()
+            )
+            return CommandResult(0, json.dumps(payload), "")
+        if argv[0] == "ffmpeg":
+            _write_silent_wav(Path(argv[-1]))
+            return CommandResult(0, "", "")
+        raise FileNotFoundError(argv[0])
+
+    def _input_payload(self) -> dict[str, Any]:
+        return {
+            "streams": [
+                {
+                    "index": 0,
+                    "codec_type": "audio",
+                    "codec_name": "aac",
+                    "start_time": self.audio_start,
+                    "duration": "10.000000",
+                }
+            ],
+            "format": {
+                "format_name": "matroska,webm",
+                "start_time": self.audio_start,
+                "duration": self.duration,
+            },
+        }
+
+
+def _wav_payload() -> dict[str, Any]:
+    return {
+        "streams": [
+            {
+                "index": 0,
+                "codec_type": "audio",
+                "codec_name": "pcm_s16le",
+                "start_time": "0.000000",
+                "sample_rate": "16000",
+                "channels": 1,
+                "sample_fmt": "s16",
+                "duration": "10.000000",
+            }
+        ],
+        "format": {"format_name": "wav", "duration": "10.000000"},
+    }
+
+
+def _write_silent_wav(path: Path) -> None:
+    import wave
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(path), "wb") as stream:
+        stream.setnchannels(1)
+        stream.setsampwidth(2)
+        stream.setframerate(16_000)
+        stream.writeframes(bytes(2 * 16_000))
