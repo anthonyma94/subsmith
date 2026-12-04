@@ -24,7 +24,7 @@ from subsmith.languages.profile import (
     load_cue_defaults,
     load_profile,
 )
-from subsmith.languages.tags import TagError, normalize_tag
+from subsmith.languages.tags import Tag, TagError
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,7 +38,7 @@ class LanguageRegistry:
     def load(cls, directory: Path | None = None) -> LanguageRegistry:
         base = PROFILE_DIR if directory is None else Path(directory)
         defaults = load_cue_defaults(base)
-        profiles: dict[str, LanguageProfile] = {}
+        profiles: dict[Tag, LanguageProfile] = {}
         for path in sorted(base.glob("*.toml")):
             if path.name == DEFAULTS_FILE:
                 continue
@@ -62,7 +62,7 @@ class LanguageRegistry:
     def profile(self, tag: str) -> LanguageProfile:
         """One profile by tag, case-insensitively, or `ProfileError`."""
         try:
-            normalized = normalize_tag(tag)
+            normalized = Tag(tag)
         except TagError as error:
             raise ProfileError(str(error)) from error
         try:

@@ -1,18 +1,26 @@
-"""BCP 47 tags: one canonicalizer for every entry point.
+"""BCP 47 tags: one validated type, built once at every entry point.
 
 The tag is the language's identity: it names the profile file, keys the user's settings
 overrides and labels the deliverable. Three other vocabularies exist outside this module
 (the ISO codes containers write, the Whisper token, the player-facing suffix), and none
-of them is the tag, so every string that enters the app passes through here first.
+of them is the tag, so every string that enters the app passes through `Tag` first.
 
-Canonicalization here is syntax plus a short table of deprecated subtags. It is not a
-copy of the IANA registry: a syntactically valid tag with no shipped profile is refused
-by the registry that loads the files, which is a different and cheaper check.
+`Tag` is a validated string: constructing one is the only place `TagError` is raised.
+Every function that receives a `Tag` may rely on it already being lowercase, well formed
+and not deprecated, so the rest of the app never re-checks or re-parses a string.
+
+Canonicalization is syntax plus a short table of deprecated subtags. It is not a copy of
+the IANA registry: a syntactically valid tag with no shipped profile is refused by the
+registry that loads the files, which is a different and cheaper check.
 """
 
 from __future__ import annotations
 
 import re
+from typing import Any, final
+
+from pydantic import GetCoreSchemaHandler
+from pydantic_core import core_schema
 
 # RFC 5646 section 2.1: language ["-" script] ["-" region] *("-" variant), lowercased
 # before matching. Extensions and private use are refused on purpose: they cannot name a
@@ -39,55 +47,59 @@ DEPRECATED: dict[str, str] = {
 
 
 class TagError(ValueError):
-    """A string is not a usable BCP 47 tag for this app."""
+    """A string is not a usable BCP 47 tag. Raised only when a `Tag` is constructed."""
 
 
-def parse_tag(raw: str) -> str:
-    """Lowercase and syntax-check a tag. Case is never significant (RFC 5646 2.1.1)."""
-    if not isinstance(raw, str):
-        raise TagError(f"a language tag must be a string, got {type(raw).__name__}")
-    tag = raw.strip().lower()
-    if not tag:
-        raise TagError("a language tag must not be blank")
-    if not TAG.match(tag):
-        raise TagError(f"{raw!r} is not a BCP 47 tag (expected language[-script][-region])")
-    return tag
+@final
+class Tag(str):
+    """A canonical BCP 47 tag, validated once when it is constructed.
+
+    `Tag("KO")` is `Tag("ko")`. Deprecated tags are refused here, with the replacement
+    named, so no other layer has to know the deprecation table.
+    """
+
+    __slots__ = ()
+
+    def __new__(cls, raw: str) -> Tag:
+        if not isinstance(raw, str):
+            raise TagError(f"a language tag must be a string, got {type(raw).__name__}")
+        tag = raw.strip().lower()
+        if not tag:
+            raise TagError("a language tag must not be blank")
+        # Deprecation is checked before syntax: a deprecated tag gets the replacement in
+        # the message even when its spelling no longer parses cleanly.
+        replacement = DEPRECATED.get(tag)
+        if replacement is not None:
+            raise TagError(f"{raw!r} is deprecated; use {replacement!r}")
+        if not TAG.match(tag):
+            raise TagError(f"{raw!r} is not a BCP 47 tag (expected language[-script][-region])")
+        return super().__new__(cls, tag)
+
+    @classmethod
+    def __get_pydantic_core_schema__(
+        cls, source_type: Any, handler: GetCoreSchemaHandler
+    ) -> core_schema.CoreSchema:
+        """Validate any string as a `Tag`, so a model field can be typed `Tag`."""
+        return core_schema.no_info_after_validator_function(cls, handler(str))
+
+    @property
+    def language(self) -> str:
+        """The primary subtag, which is also the ISO 639 code containers and ISO use."""
+        return self.split("-", 1)[0]
+
+    @property
+    def display(self) -> str:
+        """The registry's case convention, for the screen and the prompt, never a file."""
+        parts = self.split("-")
+        rendered = [parts[0]]
+        for part in parts[1:]:
+            if len(part) == 4 and part.isalpha():
+                rendered.append(part.title())
+            elif len(part) == 2 or (len(part) == 3 and part.isdigit()):
+                rendered.append(part.upper())
+            else:
+                rendered.append(part)
+        return "-".join(rendered)
 
 
-def normalize_tag(raw: str) -> str:
-    """The canonical tag for a string, or `TagError` naming the replacement."""
-    tag = parse_tag(raw)
-    replacement = DEPRECATED.get(tag)
-    if replacement is not None:
-        raise TagError(f"{raw!r} is deprecated; use {replacement!r}")
-    return tag
-
-
-def language_subtag(tag: str) -> str:
-    """The primary language subtag, which is also the code the containers and ISO use."""
-    return normalize_tag(tag).split("-", 1)[0]
-
-
-def display_tag(tag: str) -> str:
-    """The registry's case convention, for the screen and the prompt, never a filename."""
-    parts = normalize_tag(tag).split("-")
-    rendered = [parts[0]]
-    for part in parts[1:]:
-        if len(part) == 4 and part.isalpha():
-            rendered.append(part.title())
-        elif len(part) == 2 or (len(part) == 3 and part.isdigit()):
-            rendered.append(part.upper())
-        else:
-            rendered.append(part)
-    return "-".join(rendered)
-
-
-__all__ = [
-    "DEPRECATED",
-    "TAG",
-    "TagError",
-    "display_tag",
-    "language_subtag",
-    "normalize_tag",
-    "parse_tag",
-]
+__all__ = ["DEPRECATED", "TAG", "Tag", "TagError"]

@@ -1,8 +1,9 @@
-"""Language profiles are data: identity from the filename, numbers from the defaults.
+"""Language profiles: identity from the filename, numbers from the defaults.
 
-The loader is the only place that reads a profile file. Nothing here may name a language
-or one of its numbers in Python: a test that swaps the data directory proves the values
-come from the files (design, "Languages as data").
+These tests assert the loader's contract, not the content of a shipped file. Wording or
+numbers in `profiles/*.toml` may change and keep them green; a change to how identity is
+read, how defaults are merged or how bad input is refused still fails. The shipped
+profiles are checked structurally, so adding a language needs no test edit.
 """
 
 from __future__ import annotations
@@ -13,234 +14,205 @@ import pytest
 
 from subsmith.languages.profile import (
     DEFAULTS_FILE,
+    PROFILE_DIR,
     CueSettings,
-    LanguageProfile,
     ProfileError,
     load_pair,
     load_profile,
 )
+from subsmith.languages.tags import DEPRECATED
 
 DEFAULTS = """
 [cue]
-max_chars_per_line = 42
-max_cps = 21.0
-min_duration_ms = 800
-max_duration_ms = 7000
+max_chars_per_line = 40
+max_cps = 20.0
+min_duration_ms = 900
+max_duration_ms = 8000
 """
 
-KO_TOML = """
-name = "Korean"
+SOURCE = """
+name = "Source"
 
 [prompt]
-source_rules = "Keep names romanized. Speech level is content."
-
-[codes]
-aliases = ["kor"]
+source_rules = "Keep honorifics."
 """
 
-EN_TOML = """
-name = "English"
+TARGET = """
+name = "Target"
 
 [prompt]
-target_rules = "Natural spoken English. Never use em-dashes."
+target_rules = "Write plain sentences."
 """
 
+# Every shipped profile, discovered rather than listed: a new language is covered here
+# without editing this file.
+SHIPPED = sorted(path.stem for path in PROFILE_DIR.glob("*.toml") if path.name != DEFAULTS_FILE)
 
-def write_pair(
+
+def write_languages(
     directory: Path,
     *,
-    source: str = KO_TOML,
-    target: str = EN_TOML,
+    source: str = SOURCE,
+    target: str = TARGET,
     defaults: str | None = DEFAULTS,
 ) -> Path:
-    (directory / "ko.toml").write_text(source, encoding="utf-8")
-    (directory / "en.toml").write_text(target, encoding="utf-8")
+    """Write a two-language directory; `defaults=None` omits the shared defaults file."""
+    (directory / "aa.toml").write_text(source, encoding="utf-8")
+    (directory / "bb.toml").write_text(target, encoding="utf-8")
     if defaults is not None:
         (directory / DEFAULTS_FILE).write_text(defaults, encoding="utf-8")
     return directory
 
 
-def test_the_shipped_korean_profile_reads_its_identity_from_the_filename() -> None:
-    profile = load_profile("ko")
+@pytest.mark.parametrize("tag", SHIPPED)
+def test_a_shipped_profile_loads(tag: str) -> None:
+    profile = load_profile(tag)
 
-    assert isinstance(profile, LanguageProfile)
-    assert profile.tag == "ko"
-    assert profile.name == "Korean"
-    assert profile.whisper == "ko", "the token defaults to the language subtag"
-    assert profile.codes.aliases == ("kor",)
-    assert "romanized" in profile.prompt.source_rules
-    assert profile.prompt.target_rules == ""
-
-
-def test_the_shipped_english_profile_keeps_the_no_em_dash_rule_in_data() -> None:
-    profile = load_profile("en")
-
-    assert profile.tag == "en"
-    assert profile.name == "English"
-    assert "em-dash" in profile.prompt.target_rules
-    assert "\u2014" not in profile.prompt.target_rules
-    assert "\u2013" not in profile.prompt.target_rules
+    assert profile.tag == tag
+    assert profile.name.strip()
+    assert profile.cue.max_chars_per_line > 0
+    assert 0 < profile.cue.min_duration_ms <= profile.cue.max_duration_ms
+    assert profile.whisper.islower()
+    assert 2 <= len(profile.whisper) <= 3
 
 
-def test_cue_numbers_come_from_the_defaults_file() -> None:
-    profile = load_profile("en")
+@pytest.mark.parametrize("tag", SHIPPED)
+def test_lookup_folds_case_to_the_filename(tag: str) -> None:
+    assert load_profile(tag.upper()).tag == tag
+
+
+def test_cue_numbers_come_from_the_defaults_file(tmp_path: Path) -> None:
+    write_languages(tmp_path)
+
+    profile = load_profile("aa", directory=tmp_path)
 
     assert profile.cue == CueSettings(
-        max_chars_per_line=42,
-        max_cps=21.0,
-        min_duration_ms=800,
-        max_duration_ms=7000,
+        max_chars_per_line=40,
+        max_cps=20.0,
+        min_duration_ms=900,
+        max_duration_ms=8000,
     )
 
 
-def test_a_profile_may_override_one_default_number(tmp_path: Path) -> None:
-    write_pair(tmp_path, source=KO_TOML + "\n[cue]\nmax_chars_per_line = 30\n")
+def test_a_profile_overrides_one_default_number(tmp_path: Path) -> None:
+    write_languages(tmp_path, source=SOURCE + "\n[cue]\nmax_chars_per_line = 30\n")
 
-    profile = load_profile("ko", directory=tmp_path)
+    cue = load_profile("aa", directory=tmp_path).cue
 
-    assert profile.cue.max_chars_per_line == 30
-    assert profile.cue.max_cps == 21.0, "the other three still come from the defaults"
+    assert cue.max_chars_per_line == 30
+    assert cue.max_cps == 20.0
+    assert cue.min_duration_ms == 900
+    assert cue.max_duration_ms == 8000
 
 
-def test_a_line_count_in_the_cue_table_is_refused(tmp_path: Path) -> None:
-    write_pair(tmp_path, source=KO_TOML + "\n[cue]\nmax_lines = 2\n")
+def test_values_are_read_from_the_file_not_from_code(tmp_path: Path) -> None:
+    write_languages(
+        tmp_path,
+        source=SOURCE.replace("Source", "Source (demo)").replace(
+            "Keep honorifics.", "Mark every honorific."
+        ),
+        target=TARGET.replace("Target", "Target (demo)"),
+    )
 
-    with pytest.raises(ProfileError, match="max_lines"):
-        load_profile("ko", directory=tmp_path)
+    pair = load_pair("aa", "bb", directory=tmp_path)
+
+    assert pair.source.name == "Source (demo)"
+    assert pair.source.prompt.source_rules == "Mark every honorific."
+    assert pair.target.name == "Target (demo)"
+
+
+def test_load_pair_keeps_the_requested_roles(tmp_path: Path) -> None:
+    write_languages(tmp_path)
+
+    pair = load_pair("aa", "bb", directory=tmp_path)
+
+    assert pair.source.tag == "aa"
+    assert pair.target.tag == "bb"
 
 
 def test_a_tag_written_inside_the_file_is_refused(tmp_path: Path) -> None:
-    write_pair(tmp_path, source='tag = "ko"\n' + KO_TOML)
+    write_languages(tmp_path, source='tag = "aa"\n' + SOURCE)
 
     with pytest.raises(ProfileError, match="filename"):
-        load_profile("ko", directory=tmp_path)
+        load_profile("aa", directory=tmp_path)
 
 
-def test_an_uppercase_tag_folds_to_the_filename(tmp_path: Path) -> None:
-    write_pair(tmp_path)
-
-    profile = load_profile("KO", directory=tmp_path)
-
-    assert profile.tag == "ko"
-
-
-def test_a_deprecated_tag_is_refused_with_its_replacement(tmp_path: Path) -> None:
-    (tmp_path / "jw.toml").write_text(KO_TOML, encoding="utf-8")
-
-    with pytest.raises(ProfileError, match="jv"):
-        load_profile("jw", directory=tmp_path)
+@pytest.mark.parametrize(("tag", "replacement"), sorted(DEPRECATED.items()))
+def test_a_deprecated_tag_is_refused_with_its_replacement(
+    tmp_path: Path, tag: str, replacement: str
+) -> None:
+    with pytest.raises(ProfileError, match=replacement):
+        load_profile(tag, directory=tmp_path)
 
 
-def test_load_pair_returns_source_and_target_in_order() -> None:
-    pair = load_pair("ko", "en")
-
-    assert pair.source.tag == "ko"
-    assert pair.target.tag == "en"
+def test_a_missing_profile_is_refused() -> None:
+    with pytest.raises(ProfileError, match="zz"):
+        load_profile("zz")
 
 
-def test_missing_language_file_is_refused(tmp_path: Path) -> None:
-    write_pair(tmp_path)
-    (tmp_path / "en.toml").unlink()
+def test_a_pair_needs_both_files(tmp_path: Path) -> None:
+    write_languages(tmp_path)
+    (tmp_path / "bb.toml").unlink()
 
-    with pytest.raises(ProfileError, match="en"):
-        load_pair("ko", "en", directory=tmp_path)
-
-
-def test_unknown_profile_is_refused() -> None:
-    with pytest.raises(ProfileError, match="xx"):
-        load_profile("xx")
+    with pytest.raises(ProfileError, match="bb"):
+        load_pair("aa", "bb", directory=tmp_path)
 
 
-def test_pair_without_a_target_fragment_is_refused(tmp_path: Path) -> None:
-    write_pair(
+@pytest.mark.parametrize("missing", ["source_rules", "target_rules"])
+def test_a_pair_needs_the_fragment_for_its_role(tmp_path: Path, missing: str) -> None:
+    source = SOURCE.replace('source_rules = "Keep honorifics."\n', "")
+    target = TARGET.replace('target_rules = "Write plain sentences."\n', "")
+    write_languages(
         tmp_path,
-        target=EN_TOML.replace(
-            'target_rules = "Natural spoken English. Never use em-dashes."\n', ""
-        ),
+        source=source if missing == "source_rules" else SOURCE,
+        target=target if missing == "target_rules" else TARGET,
     )
 
-    with pytest.raises(ProfileError, match="target_rules"):
-        load_pair("ko", "en", directory=tmp_path)
+    with pytest.raises(ProfileError, match=missing):
+        load_pair("aa", "bb", directory=tmp_path)
 
 
-def test_pair_without_a_source_fragment_is_refused(tmp_path: Path) -> None:
-    write_pair(
-        tmp_path,
-        source=KO_TOML.replace(
-            'source_rules = "Keep names romanized. Speech level is content."\n', ""
-        ),
-    )
+@pytest.mark.parametrize(
+    ("defaults", "cue", "match"),
+    [
+        (DEFAULTS, "\n[cue]\nmax_lines = 2\n", "max_lines"),
+        (DEFAULTS, "\n[cue]\nmin_duration_ms = 9000\n", "min_duration_ms"),
+        (None, "", "max_chars_per_line"),
+    ],
+)
+def test_an_invalid_cue_policy_is_refused(
+    tmp_path: Path, defaults: str | None, cue: str, match: str
+) -> None:
+    write_languages(tmp_path, source=SOURCE + cue, defaults=defaults)
 
-    with pytest.raises(ProfileError, match="source_rules"):
-        load_pair("ko", "en", directory=tmp_path)
-
-
-def test_unknown_key_is_refused(tmp_path: Path) -> None:
-    write_pair(
-        tmp_path, source=KO_TOML.replace('name = "Korean"', 'name = "Korean"\ncolour = "blue"')
-    )
-
-    with pytest.raises(ProfileError, match="colour"):
-        load_profile("ko", directory=tmp_path)
+    with pytest.raises(ProfileError, match=match):
+        load_profile("aa", directory=tmp_path)
 
 
-def test_a_missing_cue_number_is_refused_when_the_directory_has_no_defaults(tmp_path: Path) -> None:
-    write_pair(tmp_path, defaults=None)
+@pytest.mark.parametrize(
+    ("codes", "match"),
+    [
+        ('\n[codes]\nwhisper = "korean"\n', "whisper"),
+        ('\n[codes]\naliases = ["kor", "KOR"]\n', "twice"),
+    ],
+)
+def test_invalid_codes_are_refused(tmp_path: Path, codes: str, match: str) -> None:
+    write_languages(tmp_path, source=SOURCE + codes)
 
-    with pytest.raises(ProfileError, match="max_chars_per_line"):
-        load_profile("ko", directory=tmp_path)
-
-
-def test_a_cue_policy_that_cannot_hold_itself_is_refused(tmp_path: Path) -> None:
-    write_pair(tmp_path, source=KO_TOML + "\n[cue]\nmin_duration_ms = 9000\n")
-
-    with pytest.raises(ProfileError, match="min_duration_ms"):
-        load_profile("ko", directory=tmp_path)
-
-
-def test_a_bad_whisper_token_is_refused(tmp_path: Path) -> None:
-    write_pair(
-        tmp_path,
-        source=KO_TOML.replace('aliases = ["kor"]', 'whisper = "korean"\naliases = ["kor"]'),
-    )
-
-    with pytest.raises(ProfileError, match="whisper"):
-        load_profile("ko", directory=tmp_path)
+    with pytest.raises(ProfileError, match=match):
+        load_profile("aa", directory=tmp_path)
 
 
-def test_a_duplicate_alias_is_refused(tmp_path: Path) -> None:
-    write_pair(tmp_path, source=KO_TOML.replace('aliases = ["kor"]', 'aliases = ["kor", "KOR"]'))
+@pytest.mark.parametrize(
+    ("body", "match"),
+    [
+        (SOURCE.replace('name = "Source"', 'name = "  "'), "name"),
+        (SOURCE + '\ncolour = "blue"\n', "colour"),
+        ("name = \n", r"aa\.toml"),
+    ],
+)
+def test_a_malformed_profile_is_refused(tmp_path: Path, body: str, match: str) -> None:
+    write_languages(tmp_path, source=body)
 
-    with pytest.raises(ProfileError, match="twice"):
-        load_profile("ko", directory=tmp_path)
-
-
-def test_broken_toml_is_refused_as_a_profile_error(tmp_path: Path) -> None:
-    write_pair(tmp_path, source="name = \n")
-
-    with pytest.raises(ProfileError, match=r"ko\.toml"):
-        load_profile("ko", directory=tmp_path)
-
-
-def test_values_come_from_the_file_not_the_code(tmp_path: Path) -> None:
-    other_ko = (
-        KO_TOML.replace("Korean", "Korean (demo)").replace(
-            "Keep names romanized. Speech level is content.", "Mark every honorific."
-        )
-        + "\n[cue]\nmax_chars_per_line = 16\n"
-    )
-    other_en = EN_TOML.replace("Natural spoken English.", "Plain conversational English.")
-    write_pair(tmp_path, source=other_ko, target=other_en)
-
-    pair = load_pair("ko", "en", directory=tmp_path)
-
-    assert pair.source.cue.max_chars_per_line == 16
-    assert pair.source.prompt.source_rules == "Mark every honorific."
-    assert pair.target.prompt.target_rules == "Plain conversational English. Never use em-dashes."
-
-
-def test_blank_name_is_refused(tmp_path: Path) -> None:
-    write_pair(tmp_path, source=KO_TOML.replace('name = "Korean"', 'name = "  "'))
-
-    with pytest.raises(ProfileError, match="name"):
-        load_profile("ko", directory=tmp_path)
+    with pytest.raises(ProfileError, match=match):
+        load_profile("aa", directory=tmp_path)

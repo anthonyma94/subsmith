@@ -1,9 +1,9 @@
 """Language profiles: rules and cue numbers live in TOML, validation lives here.
 
-One file per language under `src/subsmith/languages/<tag>.toml`, named by its canonical
-BCP 47 tag in lowercase (`en.toml`, `zh-hant.toml`). The tag is the identity: it selects
-the file, keys the user's settings overrides and labels the deliverable, so the file
-does not repeat it.
+One file per language under `src/subsmith/languages/profiles/<tag>.toml`, named by its
+canonical BCP 47 tag in lowercase (`en.toml`, `zh-hant.toml`). The tag is the identity: it
+selects the file, keys the user's settings overrides and labels the deliverable, so the
+file does not repeat it.
 
 Cue numbers come from `_defaults.toml` beside the profiles, and a profile overrides any
 of them. Line counts are deliberately absent: two dialogue lines and three lines on
@@ -31,11 +31,12 @@ from pydantic import (
     model_validator,
 )
 
-from subsmith.languages.tags import TagError, display_tag, language_subtag, normalize_tag
+from subsmith.languages.tags import Tag, TagError
 
-# The shipped profiles live next to this module. Tests pass a directory to prove that
-# every value comes from the file rather than from code.
-PROFILE_DIR = Path(__file__).resolve().parent
+# The shipped profiles live in their own directory inside the package, so the loader can
+# find them however the app is installed and the language files stay out of the Python.
+# Tests pass a directory to prove that every value comes from the file, not from code.
+PROFILE_DIR = Path(__file__).resolve().parent / "profiles"
 DEFAULTS_FILE = "_defaults.toml"
 
 PositiveInt = Annotated[int, Field(gt=0, strict=True)]
@@ -128,19 +129,11 @@ class LanguageProfile(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    tag: str
+    tag: Tag
     name: str
     prompt: PromptRules
     cue: CueSettings
     codes: Codes
-
-    @field_validator("tag")
-    @classmethod
-    def _tag_is_canonical(cls, value: str) -> str:
-        try:
-            return normalize_tag(value)
-        except TagError as error:
-            raise ValueError(str(error)) from error
 
     @field_validator("name")
     @classmethod
@@ -153,12 +146,12 @@ class LanguageProfile(BaseModel):
     @property
     def whisper(self) -> str:
         """The token faster-whisper needs, defaulting to the language subtag."""
-        return self.codes.whisper or language_subtag(self.tag)
+        return self.codes.whisper or self.tag.language
 
     @property
     def display(self) -> str:
         """The tag in the registry's case convention, for the screen and the prompt."""
-        return display_tag(self.tag)
+        return self.tag.display
 
 
 @dataclass(frozen=True, slots=True)
@@ -229,7 +222,7 @@ def load_profile(
 ) -> LanguageProfile:
     """Load one profile by tag. A missing or malformed file is a `ProfileError`."""
     try:
-        normalized = normalize_tag(tag)
+        normalized = Tag(tag)
     except TagError as error:
         raise ProfileError(str(error)) from error
     base = PROFILE_DIR if directory is None else Path(directory)

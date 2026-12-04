@@ -1,4 +1,4 @@
-#:schema ../../../docs/schema/profile.schema.json
+#:schema ../../../../docs/schema/profile.schema.json
 name = "English"
 
 [prompt]
