@@ -38,4 +38,4 @@ jobs:
       - name: slow end-to-end test on CPU
         env:
           QT_QPA_PLATFORM: offscreen
-        run: PATH="$PWD/.venv/bin:$PATH" pytest -q -m slow tests/pipeline/test_e2e.py
+        run: PATH="$PWD/.venv/bin:$PATH" pytest -q -m slow tests
