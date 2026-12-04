@@ -195,6 +195,44 @@ def test_cue_round_trips_through_json() -> None:
     assert restored == cue
 
 
+def test_cue_keeps_graphics_first_and_dialogue_last() -> None:
+    cue = make_cue(lines=("A CARD", "what he said"), graphics_count=1)
+    assert cue.graphics_lines == ("A CARD",)
+    assert cue.dialogue_lines == ("what he said",)
+
+
+def test_cue_allows_a_graphics_only_block() -> None:
+    cue = make_cue(lines=("A CARD", "AND ANOTHER"), graphics_count=2)
+    assert cue.dialogue_lines == ()
+
+
+def test_cue_refuses_more_than_three_lines() -> None:
+    with pytest.raises(FieldError, match=r"screen budget is 3"):
+        make_cue(lines=("one", "two", "three", "four"))
+
+
+def test_cue_refuses_two_dialogue_lines_plus_two_graphics_lines() -> None:
+    with pytest.raises(FieldError, match=r"screen budget is 3"):
+        make_cue(lines=("card one", "card two", "said one", "said two"), graphics_count=2)
+
+
+def test_cue_refuses_more_than_two_graphics_lines() -> None:
+    with pytest.raises(FieldError, match=r"graphics lines"):
+        make_cue(lines=("card one", "card two", "card three"), graphics_count=3)
+
+
+def test_cue_refuses_a_graphics_count_larger_than_its_lines() -> None:
+    with pytest.raises(FieldError, match=r"more lines than it has"):
+        make_cue(lines=("only line",), graphics_count=2)
+
+
+def test_cue_round_trips_the_graphics_count() -> None:
+    cue = make_cue(lines=("A CARD", "what he said"), graphics_count=1)
+    restored = Cue.from_dict(json.loads(json.dumps(cue.to_dict())))
+    assert restored.graphics_count == 1
+    assert restored.lines == cue.lines
+
+
 # --- Probe -----------------------------------------------------------------------------
 
 AUDIO = Stream(index=1, codec_type="audio", codec_name="aac", language="kor", start_time_ms=400)
