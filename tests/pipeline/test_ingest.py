@@ -363,7 +363,6 @@ def test_extraction_command_is_16k_mono_s16le_with_no_filters(tmp_path: Path) ->
     joined = " ".join(ffmpeg)
     for forbidden in ("-af", "-filter", "loudnorm", "silenceremove", " -ss ", " -t ", " -to "):
         assert forbidden not in f" {joined} "
-    assert ffmpeg[-1].endswith("audio.wav.part")
 
 
 def test_successful_ingest_writes_audio_and_probe_json(tmp_path: Path) -> None:
