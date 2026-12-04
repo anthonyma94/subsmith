@@ -1,0 +1,461 @@
+"""Translate: chunk by id, ask, validate, retry once, then fall back per id.
+
+Lane 04. A translation answer is keyed by the string form of the segment id, so the only
+thing this module trusts about a model is text that arrived under an id it asked for. It
+never trusts a whole answer: a payload that misses an id, adds one, renumbers one or
+carries a non-string value is rejected wholesale, because a partly believable answer is
+how an invented cue reaches an SRT.
+
+The retry is one request with the validator's own words appended (XL4.2). If that fails,
+each id in the rejected chunk is asked for alone (XL4.6); an id that still fails keeps
+its source text and is flagged for QA, and the job moves on to the fit stage.
+
+`translated.json` is rewritten atomically after every chunk, so a network drop or a kill
+costs the chunk in flight, not the job. `TranslationUnit` carries an id and text and
+nothing else, and neither the request nor the answer carries a time (XL4.4).
+
+The network itself lives next door in `openai_client.py`; this module talks to the
+`Translator` protocol only.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+from collections import deque
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+from pydantic import ConfigDict, RootModel, ValidationError, ValidationInfo, model_validator
+
+from subsmith.pipeline.protocols import TranslationRequest, TranslationUnit, Translator
+from subsmith.pipeline.types import FieldError, Segment
+
+# XL4.1: twenty cues per request.
+CHUNK_SIZE = 20
+
+# One first attempt and one retry. A third chunk-level attempt would be asking the same
+# question again; the per-id fallback is the better use of that call.
+MAX_ATTEMPTS = 2
+
+# The attempt number recorded for a line that came from the per-id fallback.
+FALLBACK_ATTEMPT = MAX_ATTEMPTS + 1
+
+# Lane 04: the previous three finished lines go into the prompt for cohesion.
+PREVIOUS_LINE_LIMIT = 3
+
+TRANSLATED_FILENAME = "translated.json"
+
+# The QA flag a line carries when it stayed in the source language (XL4.6).
+UNTRANSLATED = "untranslated"
+
+CHUNK_OK = "ok"
+CHUNK_FALLBACK = "fallback"
+CHUNK_FAILED = "failed"
+
+
+class TranslationError(Exception):
+    """The translate lane could not produce trustworthy text, and says why."""
+
+
+class RequestFailed(TranslationError):
+    """The endpoint could not be reached, or answered with nothing usable as text."""
+
+
+class ResponseRejected(TranslationError):
+    """The answer reached us but is not the exact id set with string values (XL4.3)."""
+
+
+@dataclass(frozen=True, slots=True)
+class Chunk:
+    """A slice of the segment list, ids preserved in input order (XL4.1)."""
+
+    index: int
+    units: tuple[TranslationUnit, ...]
+
+    @property
+    def ids(self) -> tuple[int, ...]:
+        return tuple(unit.id for unit in self.units)
+
+
+def chunk_segments(segments: Sequence[Segment], *, size: int = CHUNK_SIZE) -> list[Chunk]:
+    """Split segments into chunks of at most `size`, ids untouched.
+
+    Refusing is better than repairing here: a repeated id means the transcriber or an
+    earlier stage produced a list this lane cannot key an answer against.
+    """
+    if isinstance(size, bool) or not isinstance(size, int) or size < 1:
+        raise FieldError(f"chunk size must be a positive int, got {size!r}")
+    if isinstance(segments, str | bytes) or not isinstance(segments, Sequence):
+        raise FieldError("translation needs a sequence of Segment")
+    if not segments:
+        raise FieldError("translation has no segments to translate")
+
+    seen: set[int] = set()
+    units: list[TranslationUnit] = []
+    for segment in segments:
+        if not isinstance(segment, Segment):
+            raise FieldError(f"translation expects Segment values, got {type(segment).__name__}")
+        if segment.id in seen:
+            raise FieldError(f"segment ids repeat: {segment.id}")
+        seen.add(segment.id)
+        units.append(TranslationUnit(id=segment.id, text=segment.text))
+
+    return [
+        Chunk(index=index, units=tuple(units[start : start + size]))
+        for index, start in enumerate(range(0, len(units), size))
+    ]
+
+
+def _canonical_id(key: object) -> int | None:
+    """The int an answer key stands for, or None when the key is not a plain id."""
+    if isinstance(key, bool):
+        return None
+    if isinstance(key, int):
+        return key if key >= 0 else None
+    if not isinstance(key, str) or not key.isascii() or not key.isdigit():
+        return None
+    number = int(key)
+    return number if str(number) == key else None
+
+
+class _Answer(RootModel[dict[int, str]]):
+    """The model's answer, checked against the ids the request asked for.
+
+    The expected set arrives through the validation context, so the model is plain data
+    and the rule stays with the request that owns it. A key that does not spell its id
+    exactly (``"01"``) is a renumbering even though it coerces to the same int.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _exact_id_set(cls, data: object, info: ValidationInfo) -> object:
+        context = info.context if isinstance(info.context, dict) else {}
+        expected = context.get("ids")
+        if not isinstance(expected, frozenset):
+            raise ValueError("an answer can only be checked against the requested ids")
+        if not isinstance(data, Mapping):
+            raise ValueError(f"response is not a JSON object, got {type(data).__name__}")
+
+        problems: list[str] = []
+        lines: dict[int, str] = {}
+        for raw_key, raw_value in data.items():
+            key = _canonical_id(raw_key)
+            if key is None:
+                problems.append(f"key {raw_key!r} is not a canonical id")
+                continue
+            if key in lines:
+                problems.append(f"id {key} appears twice")
+                continue
+            if isinstance(raw_value, bool) or not isinstance(raw_value, str):
+                problems.append(f"id {key} has a non-string value ({type(raw_value).__name__})")
+                continue
+            text = raw_value.strip()
+            if not text:
+                problems.append(f"id {key} is blank")
+                continue
+            lines[key] = text
+
+        missing = sorted(expected - set(lines))
+        extra = sorted(set(lines) - expected)
+        if missing:
+            problems.append(f"missing ids: {', '.join(str(value) for value in missing)}")
+        if extra:
+            problems.append(f"unexpected ids: {', '.join(str(value) for value in extra)}")
+        if problems:
+            raise ValueError("; ".join(problems))
+        return lines
+
+
+def _summarise(error: ValidationError) -> str:
+    messages: list[str] = []
+    for item in error.errors():
+        message = str(item.get("msg", "the answer did not validate"))
+        if message.startswith("Value error, "):
+            message = message[len("Value error, ") :]
+        messages.append(message)
+    return "; ".join(messages) or "the answer did not validate"
+
+
+def validate_translation(payload: object, ids: Sequence[int]) -> dict[int, str]:
+    """Validate one answer against the exact id set and return id to text.
+
+    Raises `ResponseRejected` with a message a retry can hand back to the model. Nothing
+    the endpoint said survives a rejection, which is what keeps an extra or renumbered id
+    out of `translated.json` (XL4.3).
+    """
+    try:
+        answer = _Answer.model_validate(payload, context={"ids": frozenset(ids)})
+    except ValidationError as error:
+        raise ResponseRejected(_summarise(error)) from error
+    return dict(answer.root)
+
+
+@dataclass(frozen=True, slots=True)
+class TranslationEntry:
+    """One line of `translated.json`: the text and how it was produced."""
+
+    text: str
+    chunk: int
+    attempt: int
+    qa_flags: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ChunkRecord:
+    """What happened to one chunk, in the form the QA report reads back."""
+
+    index: int
+    ids: tuple[int, ...]
+    status: str
+    attempts: int
+    failed_ids: tuple[int, ...] = ()
+    error: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class TranslationResult:
+    """The finished job: text per id, plus the record of which call produced it."""
+
+    source_lang: str
+    target_lang: str
+    entries: Mapping[int, TranslationEntry]
+    chunks: tuple[ChunkRecord, ...]
+    calls: int
+
+    @property
+    def translations(self) -> dict[int, str]:
+        return {key: entry.text for key, entry in self.entries.items()}
+
+    @property
+    def failed_ids(self) -> tuple[int, ...]:
+        return tuple(key for key, entry in self.entries.items() if entry.qa_flags)
+
+    def document(self) -> dict[str, Any]:
+        """The `translated.json` shape: id to text plus chunk and attempt per line."""
+        return {
+            "source_lang": self.source_lang,
+            "target_lang": self.target_lang,
+            "translations": {
+                str(key): {
+                    "text": entry.text,
+                    "chunk": entry.chunk,
+                    "attempt": entry.attempt,
+                    "qa_flags": list(entry.qa_flags),
+                }
+                for key, entry in self.entries.items()
+            },
+            "chunks": [
+                {
+                    "index": record.index,
+                    "ids": list(record.ids),
+                    "status": record.status,
+                    "attempts": record.attempts,
+                    "failed_ids": list(record.failed_ids),
+                    "error": record.error,
+                }
+                for record in self.chunks
+            ],
+        }
+
+
+class _Calls:
+    """Counts every request the job makes, including retries and fallbacks."""
+
+    def __init__(self) -> None:
+        self.count = 0
+
+    def ask(self, translator: Translator, request: TranslationRequest) -> Mapping[str, object]:
+        self.count += 1
+        return translator.translate(request)
+
+
+def _ask_chunk(
+    chunk: Chunk,
+    request: TranslationRequest,
+    translator: Translator,
+    calls: _Calls,
+) -> tuple[dict[int, str], int, str]:
+    """Ask for the whole chunk, at most `MAX_ATTEMPTS` times.
+
+    A validation failure is retried with its own wording appended, because the model can
+    often fix a missing or extra id when told which one (XL4.2). A transport failure is
+    retried without a correction: nothing was wrong with the prompt.
+    """
+    texts: dict[int, str] = {}
+    reason = ""
+    attempt = 0
+    while attempt < MAX_ATTEMPTS:
+        attempt += 1
+        try:
+            texts = validate_translation(calls.ask(translator, request), chunk.ids)
+        except ResponseRejected as rejected:
+            reason = str(rejected)
+            request = replace(request, feedback=reason)
+            continue
+        except RequestFailed as failed:
+            reason = str(failed)
+            request = replace(request, feedback="")
+            continue
+        return texts, attempt, ""
+    return {}, attempt, reason
+
+
+def _ask_one(
+    unit: TranslationUnit,
+    request: TranslationRequest,
+    translator: Translator,
+    calls: _Calls,
+) -> str | None:
+    """Ask for one id alone. None means it failed again and keeps its source text."""
+    try:
+        answer = calls.ask(translator, replace(request, units=(unit,), feedback=""))
+        return validate_translation(answer, (unit.id,))[unit.id]
+    except RequestFailed, ResponseRejected:
+        return None
+
+
+def translate_segments(
+    segments: Sequence[Segment],
+    translator: Translator,
+    *,
+    source_lang: str,
+    target_lang: str,
+    output_path: Path,
+    context: str = "",
+    glossary: Sequence[tuple[str, str]] = (),
+    chunk_size: int = CHUNK_SIZE,
+) -> TranslationResult:
+    """Translate every segment and write `translated.json` after each chunk.
+
+    The file is the resume point (XL4.6): whatever finished before a failure is on disk,
+    and a failed chunk is recorded with its ids rather than dropped.
+    """
+    chunks = chunk_segments(segments, size=chunk_size)
+    path = Path(output_path)
+    entries: dict[int, TranslationEntry] = {}
+    records: list[ChunkRecord] = []
+    previous: deque[str] = deque(maxlen=PREVIOUS_LINE_LIMIT)
+    calls = _Calls()
+
+    for chunk in chunks:
+        request = TranslationRequest(
+            units=chunk.units,
+            source_lang=source_lang,
+            target_lang=target_lang,
+            context=context,
+            glossary=tuple(glossary),
+            previous_lines=tuple(previous),
+        )
+        texts, attempts, error = _ask_chunk(chunk, request, translator, calls)
+        failed: list[int] = []
+        fell_back = False
+
+        for unit in chunk.units:
+            if unit.id in texts:
+                continue
+            fell_back = True
+            recovered = _ask_one(unit, request, translator, calls)
+            if recovered is None:
+                failed.append(unit.id)
+                entries[unit.id] = TranslationEntry(
+                    text=unit.text,
+                    chunk=chunk.index,
+                    attempt=FALLBACK_ATTEMPT,
+                    qa_flags=(UNTRANSLATED,),
+                )
+                continue
+            texts[unit.id] = recovered
+            entries[unit.id] = TranslationEntry(
+                text=recovered, chunk=chunk.index, attempt=FALLBACK_ATTEMPT
+            )
+
+        for unit in chunk.units:
+            if unit.id not in entries:
+                entries[unit.id] = TranslationEntry(
+                    text=texts[unit.id], chunk=chunk.index, attempt=attempts
+                )
+
+        if failed:
+            status = CHUNK_FAILED
+        elif fell_back:
+            status = CHUNK_FALLBACK
+        else:
+            status = CHUNK_OK
+        records.append(
+            ChunkRecord(
+                index=chunk.index,
+                ids=chunk.ids,
+                status=status,
+                attempts=attempts,
+                failed_ids=tuple(failed),
+                error=error,
+            )
+        )
+
+        previous.extend(entries[unit.id].text for unit in chunk.units)
+        write_translated(
+            path,
+            TranslationResult(
+                source_lang=source_lang,
+                target_lang=target_lang,
+                entries=dict(entries),
+                chunks=tuple(records),
+                calls=calls.count,
+            ),
+        )
+
+    return TranslationResult(
+        source_lang=source_lang,
+        target_lang=target_lang,
+        entries=dict(entries),
+        chunks=tuple(records),
+        calls=calls.count,
+    )
+
+
+def write_translated(path: Path, result: TranslationResult) -> Path:
+    """Write `translated.json` in one replace, so a kill never leaves half a file."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(result.document(), ensure_ascii=False, indent=2) + "\n"
+    handle, temporary = tempfile.mkstemp(prefix=".translated-", suffix=".json", dir=path.parent)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+    return path
+
+
+__all__ = [
+    "CHUNK_FAILED",
+    "CHUNK_FALLBACK",
+    "CHUNK_OK",
+    "CHUNK_SIZE",
+    "FALLBACK_ATTEMPT",
+    "MAX_ATTEMPTS",
+    "PREVIOUS_LINE_LIMIT",
+    "TRANSLATED_FILENAME",
+    "UNTRANSLATED",
+    "Chunk",
+    "ChunkRecord",
+    "RequestFailed",
+    "ResponseRejected",
+    "TranslationEntry",
+    "TranslationError",
+    "TranslationResult",
+    "chunk_segments",
+    "translate_segments",
+    "validate_translation",
+    "write_translated",
+]
