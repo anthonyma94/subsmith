@@ -79,7 +79,12 @@ download() {
   target=$2
   case "$source_url" in
     file://*)
-      cp -- "${source_url#file://}" "$target"
+      file_path=${source_url#file://}
+      # A Windows path arrives as file:///C:/... and cp wants C:/...
+      case "$file_path" in
+        /[A-Za-z]:/*) file_path=${file_path#/} ;;
+      esac
+      cp -- "$file_path" "$target"
       ;;
     https://*|http://*)
       curl -fsSL --retry 3 --retry-delay 2 -o "$target" "$source_url"
