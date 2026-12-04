@@ -1,7 +1,5 @@
 #:schema ../../../docs/schema/profile.schema.json
-code = "en"
 name = "English"
-whisper_language = "en"
 
 [prompt]
 target_rules = """
@@ -10,10 +8,3 @@ Use standard punctuation and capitalisation, and keep each subtitle line a unit 
 Never use em-dashes or en-dashes in the subtitle text. Rewrite the line with a comma, a
 colon, parentheses or a full stop instead.
 """
-
-[cue]
-max_chars_per_line = 42
-max_lines = 2
-max_cps = 21.0
-min_duration_ms = 800
-max_duration_ms = 7000

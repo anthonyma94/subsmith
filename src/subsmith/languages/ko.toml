@@ -1,7 +1,5 @@
 #:schema ../../../docs/schema/profile.schema.json
-code = "ko"
 name = "Korean"
-whisper_language = "ko"
 
 [prompt]
 source_rules = """
@@ -10,9 +8,5 @@ Speech level is content: banmal and jondaemal change word choice and contraction
 Never add "sir" or "ma'am" to convey politeness.
 """
 
-[cue]
-max_chars_per_line = 42
-max_lines = 2
-max_cps = 21.0
-min_duration_ms = 800
-max_duration_ms = 7000
+[codes]
+aliases = ["kor"]

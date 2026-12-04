@@ -77,7 +77,7 @@ def test_a_non_english_target_does_not_gain_the_english_rule(tmp_path: Path) -> 
     pair = load_pair("ko", "en")
     other_target = pair.target.model_copy(
         update={
-            "code": "fr",
+            "tag": "fr",
             "name": "French",
             "prompt": pair.target.prompt.model_copy(
                 update={"target_rules": "Write natural spoken French."}
@@ -139,8 +139,8 @@ def test_a_target_profile_without_target_rules_is_refused() -> None:
 def test_the_composed_prompt_names_the_pair_and_keeps_data_order() -> None:
     prompt = compose_prompt(ko(), en())
 
-    assert "Korean (ko)" in prompt
-    assert "English (en)" in prompt
+    assert "Korean [ko]" in prompt
+    assert "English [en]" in prompt
     assert prompt.count("## Base rules") == 1
 
 
@@ -148,4 +148,4 @@ def test_cue_settings_are_part_of_the_profile() -> None:
     profile = ko()
 
     assert isinstance(profile.cue, CueSettings)
-    assert profile.cue.max_lines == 2
+    assert profile.cue.max_chars_per_line == 42
