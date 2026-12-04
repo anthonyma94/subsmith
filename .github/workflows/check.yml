@@ -13,9 +13,12 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
-      - name: install dev tools
+      - name: install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: install dev tools and the project
         run: |
           uv venv --python 3.14
           VIRTUAL_ENV=.venv uv pip install ruff mypy pytest
+          VIRTUAL_ENV=.venv uv pip install -e '.[dev]'
       - name: make check
         run: PATH="$PWD/.venv/bin:$PATH" make check
