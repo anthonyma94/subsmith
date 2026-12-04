@@ -186,17 +186,24 @@ def request_renderings(
     target_lang: str,
     context: str = "",
     batch_size: int = RENDERING_BATCH,
+    terms: Sequence[str] | None = None,
 ) -> Glossary:
     """GL3.3: ask once per batch for a target rendering of each candidate.
 
-    Only rows still without a target are asked about, so a rendering a person or an
-    earlier run agreed to is never overwritten (GL3.2). The answer is keyed by the unit
-    id in the request, and a batch may answer part of its candidates: what it leaves out
-    keeps an empty `target_term` and stays in the file as context only (GL3.4).
+    Only rows still without a target are asked about, and `terms` narrows that to the
+    candidates this run extracted, so a row already in the file is never asked about
+    again: a loaded glossary is extended, never rewritten (GL3.2). The answer is keyed
+    by the unit id in the request, and a batch may answer part of its candidates: what
+    it leaves out keeps an empty `target_term` and stays in the file as context only.
     """
     if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
         raise GlossaryError(f"rendering batch size must be a positive int, got {batch_size!r}")
-    pending = [entry for entry in glossary.entries if not entry.target_term]
+    wanted = None if terms is None else {term.strip() for term in terms}
+    pending = [
+        entry
+        for entry in glossary.entries
+        if not entry.target_term and (wanted is None or entry.source_term in wanted)
+    ]
     if not pending:
         return glossary
 
