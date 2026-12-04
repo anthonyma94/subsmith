@@ -119,6 +119,32 @@
           "llm": { "required": ["base_url", "model"] }
         }
       }
+    },
+    "language": {
+      "type": "object",
+      "description": "Per-language overrides, keyed by BCP 47 tag and folded like a profile filename, so `zh-Hant` and `zh-hant` are one entry. v1 accepts prompt fragments only; a cue key is refused rather than ignored, because cue numbers are not user-configurable until after v1.",
+      "propertyNames": {
+        "pattern": "^[A-Za-z]{2,3}(?:-[A-Za-z]{4})?(?:-(?:[A-Za-z]{2}|[0-9]{3}))?$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "prompt": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Replaces the shipped fragment of the same name. A language may be a source or a target in different jobs, so either key is allowed.",
+            "properties": {
+              "source_rules": {
+                "type": "string"
+              },
+              "target_rules": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
     }
   }
 }

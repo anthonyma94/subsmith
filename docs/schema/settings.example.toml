@@ -22,3 +22,10 @@ job_root = "~/subsmith"
 [onscreen]
 engine = "local"
 sample_fps = 1
+
+# Optional per-language override, keyed by the profile's BCP 47 tag. v1 replaces prompt
+# fragments only; cue numbers are not user-configurable and a cue key is refused.
+# [language."zh-hant".prompt]
+# target_rules = """
+# Write Taiwan Mandarin, keeping measure words and particles natural.
+# """

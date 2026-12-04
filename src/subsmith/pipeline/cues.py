@@ -14,6 +14,7 @@ FT5.2  every cue is inside the profile's line budget, or carries a logged trim
 FT5.3  a merge takes the earliest contained word start and latest contained word end
 FT5.4  an untouched cue stays within 200 ms of its first and last word
 FT5.7  the display offset is never applied here; it belongs to the writer
+FT5.10 a cue holding two speakers is one line per speaker, later lines marked `» `
 """
 
 from __future__ import annotations
@@ -36,6 +37,9 @@ CLAUSE_MARKS = ",;:.!?…"
 
 # A number as it is written in the text: 42, 1,000, 3.14. A condense may not lose one.
 NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+
+# The turn marker (FT5.10). Two characters, counted inside the line's own budget.
+DIALOGUE_PREFIX = "» "
 
 
 class FitError(ValueError):
@@ -85,13 +89,58 @@ class CuePolicy:
 
 
 @dataclass(frozen=True, slots=True)
-class CueDraft:
-    """A cue while it is being fitted: one unwrapped text, its words, its span.
+class CueTurn:
+    """One speaker's turn inside a cue: who said it and what they said.
 
-    The text is kept as a single normalized line until the end, so a split can divide it
-    and a trim can shorten it without moving words between display lines. `start_ms` and
-    `end_ms` may reach past the first and last word: that is what extending into silence
-    is, and the adjustment says so.
+    A turn is the unit the `»` prefix marks (FT5.10). A `None` speaker means the turn
+    identity is unknown, which is a normal input: it joins its neighbour instead of
+    starting a marked line.
+    """
+
+    text: str
+    speaker: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.text, str) or not self.text.strip():
+            raise FieldError("cue turn text must be a non-blank str")
+        if self.speaker is not None:
+            if not isinstance(self.speaker, str):
+                raise FieldError(
+                    f"cue turn speaker must be a str, got {type(self.speaker).__name__}"
+                )
+            if not self.speaker.strip():
+                raise FieldError("cue turn speaker must not be blank")
+        object.__setattr__(self, "text", " ".join(self.text.split()))
+
+
+def _coalesce_turns(turns: Sequence[CueTurn]) -> tuple[CueTurn, ...]:
+    """Join neighbouring turns that do not mark a speaker change.
+
+    Two turns stay separate only when both name a speaker and the names differ. A missing
+    speaker therefore never creates a boundary, which is how a segment without a turn
+    identity keeps today's single-block behaviour and never gains a `»` prefix.
+    """
+    merged: list[CueTurn] = []
+    for turn in turns:
+        if merged:
+            previous = merged[-1]
+            if previous.speaker is None or turn.speaker is None or previous.speaker == turn.speaker:
+                merged[-1] = CueTurn(text=f"{previous.text} {turn.text}", speaker=previous.speaker)
+                continue
+        merged.append(turn)
+    return tuple(merged)
+
+
+@dataclass(frozen=True, slots=True)
+class CueDraft:
+    """A cue while it is being fitted: its turns, their words, and one span.
+
+    `text` is the turns joined by a single space, kept as the single normalized line the
+    fit chain measures and rewrites. `turns` carries the speaker identity each display
+    line comes from; when it holds more than one entry, finalization renders one line per
+    turn and marks every line after the first with `» ` (FT5.10). `start_ms` and `end_ms`
+    may reach past the first and last word: that is what extending into silence is, and
+    the adjustment says so.
     """
 
     id: int
@@ -100,6 +149,8 @@ class CueDraft:
     text: str
     words: tuple[Word, ...]
     adjustments: tuple[Adjustment, ...] = ()
+    speaker: str | None = None
+    turns: tuple[CueTurn, ...] = ()
 
     def __post_init__(self) -> None:
         for name in ("id", "start_ms", "end_ms"):
@@ -112,6 +163,10 @@ class CueDraft:
             )
         if not isinstance(self.text, str) or not self.text.strip():
             raise FieldError(f"cue draft {self.id} has no text")
+        if self.speaker is not None and (
+            not isinstance(self.speaker, str) or not self.speaker.strip()
+        ):
+            raise FieldError(f"cue draft {self.id} has a blank speaker")
         words = tuple(self.words)
         if not words:
             raise FieldError(f"cue draft {self.id} has no word times")
@@ -132,6 +187,26 @@ class CueDraft:
                     f" got {type(adjustment).__name__}"
                 )
         object.__setattr__(self, "adjustments", adjustments)
+        turns = tuple(self.turns)
+        if turns:
+            for turn in turns:
+                if not isinstance(turn, CueTurn):
+                    raise FieldError(
+                        f"cue draft {self.id} turns must be CueTurn values,"
+                        f" got {type(turn).__name__}"
+                    )
+            if turns[0].speaker != self.speaker:
+                raise FieldError(
+                    f"cue draft {self.id} speaker {self.speaker!r} does not match its"
+                    f" first turn {turns[0].speaker!r}"
+                )
+            joined = " ".join(turn.text for turn in turns)
+            if joined != normalize_text(self.text):
+                raise FieldError(f"cue draft {self.id} text does not match its turns")
+            turns = _coalesce_turns(turns)
+        else:
+            turns = (CueTurn(text=self.text, speaker=self.speaker),)
+        object.__setattr__(self, "turns", turns)
 
     @property
     def duration_ms(self) -> int:
@@ -163,6 +238,35 @@ def normalize_text(text: str) -> str:
     return " ".join(text.split())
 
 
+def wrap_text_width(text: str, width: int) -> tuple[str, ...]:
+    """Greedy word wrap at an explicit width; a token wider than a line is cut at it."""
+    if isinstance(width, bool) or not isinstance(width, int) or width <= 0:
+        raise FitError(f"a line width must be a positive int, got {width!r}")
+    normalized = normalize_text(text)
+    if not normalized:
+        raise FitError("cannot wrap blank text")
+    lines: list[str] = []
+    current = ""
+    for token in normalized.split(" "):
+        while len(token) > width:
+            if current:
+                lines.append(current)
+                current = ""
+            lines.append(token[:width])
+            token = token[width:]
+        if not token:
+            continue
+        candidate = token if not current else f"{current} {token}"
+        if len(candidate) <= width:
+            current = candidate
+        else:
+            lines.append(current)
+            current = token
+    if current:
+        lines.append(current)
+    return tuple(lines)
+
+
 def wrap_text(text: str, policy: CuePolicy) -> tuple[str, ...]:
     """Greedy word wrap at the profile width; a token wider than a line is cut at it.
 
@@ -170,28 +274,38 @@ def wrap_text(text: str, policy: CuePolicy) -> tuple[str, ...]:
     words; it never happens to a token that fits, and the trim that follows a failed fit is
     the operation that is logged.
     """
-    normalized = normalize_text(text)
-    if not normalized:
-        raise FitError("cannot wrap blank text")
+    return wrap_text_width(text, policy.max_chars_per_line)
+
+
+def wrap_turns(turns: Sequence[CueTurn], policy: CuePolicy) -> tuple[str, ...]:
+    """The display lines for a cue's turns, prefixing every line after the first.
+
+    The marker `» ` is two characters and counts inside the profile width, so a marked
+    turn wraps at `max_chars_per_line - 2` (FT5.10). One turn is the ordinary block and
+    gets no marker; a missing speaker never marks a line.
+    """
+    ordered = tuple(turns)
+    if not ordered:
+        raise FitError("cannot wrap a cue without a turn")
+    if len(ordered) == 1:
+        return wrap_text(ordered[0].text, policy)
     lines: list[str] = []
-    current = ""
-    for token in normalized.split(" "):
-        while len(token) > policy.max_chars_per_line:
-            if current:
-                lines.append(current)
-                current = ""
-            lines.append(token[: policy.max_chars_per_line])
-            token = token[policy.max_chars_per_line :]
-        if not token:
-            continue
-        candidate = token if not current else f"{current} {token}"
-        if len(candidate) <= policy.max_chars_per_line:
-            current = candidate
-        else:
-            lines.append(current)
-            current = token
-    if current:
-        lines.append(current)
+    for position, turn in enumerate(ordered):
+        previous = ordered[position - 1] if position else None
+        marked = (
+            previous is not None
+            and previous.speaker is not None
+            and turn.speaker is not None
+            and previous.speaker != turn.speaker
+        )
+        prefix = DIALOGUE_PREFIX if marked else ""
+        width = policy.max_chars_per_line - len(prefix)
+        if width < 1:
+            raise FitError(
+                f"the {prefix!r} marker leaves no room on a"
+                f" {policy.max_chars_per_line} character line"
+            )
+        lines.extend(f"{prefix}{line}" for line in wrap_text_width(turn.text, width))
     return tuple(lines)
 
 
@@ -214,10 +328,21 @@ def text_fits(text: str, duration_ms: int, policy: CuePolicy) -> bool:
     )
 
 
+def _turns_fit(turns: Sequence[CueTurn], text: str, duration_ms: int, policy: CuePolicy) -> bool:
+    """The text half of a fit, counting the turn markers inside each line (FT5.10)."""
+    if duration_ms <= 0 or characters_per_second(text, duration_ms) > policy.max_cps:
+        return False
+    try:
+        lines = wrap_turns(turns, policy)
+    except FitError:
+        return False
+    return len(lines) <= policy.max_lines
+
+
 def _fits(item: CueDraft, policy: CuePolicy) -> bool:
     """A cue is done when its text fits its span and the span is not past the maximum."""
-    return item.duration_ms <= policy.max_duration_ms and text_fits(
-        item.text, item.duration_ms, policy
+    return item.duration_ms <= policy.max_duration_ms and _turns_fit(
+        item.turns, item.text, item.duration_ms, policy
     )
 
 
@@ -268,6 +393,7 @@ def build_drafts(
                 end_ms=segment.words[-1].end_ms,
                 text=text,
                 words=segment.words,
+                speaker=segment.speaker,
             )
         )
     return _resolve_overlaps(drafts)
@@ -284,6 +410,11 @@ def _resolve_overlaps(drafts: Sequence[CueDraft]) -> tuple[CueDraft, ...]:
             resolved.append(item)
             continue
         if item.start_ms <= previous.start_ms:
+            if not can_merge(previous, item):
+                raise FitError(
+                    f"cues {previous.id} and {item.id} overlap at their starts and would"
+                    " need more than two speaker lines to merge"
+                )
             resolved[-1] = merge(previous, item)
             continue
         limit = item.start_ms
@@ -317,14 +448,27 @@ def _with_adjustment(item: CueDraft, kind: AdjustmentKind, detail: str) -> CueDr
 # --- merge ----------------------------------------------------------------------------
 
 
+def can_merge(left: CueDraft, right: CueDraft) -> bool:
+    """True when the pair still fits the two-line dialogue budget (FT5.10)."""
+    return len(_coalesce_turns(left.turns + right.turns)) <= 2
+
+
 def merge(left: CueDraft, right: CueDraft) -> CueDraft:
     """Join two neighbouring cues, taking the outer word edges (FT5.3).
 
     The surviving id is the earlier cue's, so every adjustment the pair carried keeps
-    pointing at a cue that still exists. The new merge decision is logged last.
+    pointing at a cue that still exists. The new merge decision is logged last. Turns of
+    the same speaker coalesce; two speakers stay two turns and will render as two marked
+    lines. A third turn is refused instead of growing a third line: two lines is the
+    dialogue ceiling, so the caller keeps the pair split (FT5.10).
     """
     if right.start_ms < left.start_ms:
         raise FitError(f"merge needs the earlier cue first: {right.id} starts before {left.id}")
+    turns = _coalesce_turns(left.turns + right.turns)
+    if len(turns) > 2:
+        raise FitError(
+            f"cue {left.id} would hold {len(turns)} speaker turns; the dialogue budget is two lines"
+        )
     words = left.words + right.words
     start_ms = min(item.start_ms for item in words)
     end_ms = max(item.end_ms for item in words)
@@ -334,13 +478,15 @@ def merge(left: CueDraft, right: CueDraft) -> CueDraft:
         id=left.id,
         start_ms=start_ms,
         end_ms=end_ms,
-        text=normalize_text(f"{left.text} {right.text}"),
+        text=normalize_text(" ".join(turn.text for turn in turns)),
         words=words,
         adjustments=(
             *left.adjustments,
             *carried,
             Adjustment(kind="merge", cue_id=left.id, detail=detail),
         ),
+        speaker=left.speaker,
+        turns=turns,
     )
 
 
@@ -394,6 +540,31 @@ def split_candidates(item: CueDraft, policy: CuePolicy) -> tuple[tuple[int, int]
     return tuple(candidates)
 
 
+def _slice_turns(
+    turns: Sequence[CueTurn], cut: int
+) -> tuple[tuple[CueTurn, ...], tuple[CueTurn, ...]]:
+    """Divide turns at a character offset, keeping each side's speaker identities."""
+    left: list[CueTurn] = []
+    right: list[CueTurn] = []
+    offset = 0
+    for turn in turns:
+        start = offset
+        end = offset + len(turn.text)
+        offset = end + 1
+        if end <= cut:
+            left.append(turn)
+        elif start >= cut:
+            right.append(turn)
+        else:
+            head = normalize_text(turn.text[: cut - start])
+            tail = normalize_text(turn.text[cut - start :])
+            if head:
+                left.append(CueTurn(text=head, speaker=turn.speaker))
+            if tail:
+                right.append(CueTurn(text=tail, speaker=turn.speaker))
+    return _coalesce_turns(left), _coalesce_turns(right)
+
+
 def split(
     item: CueDraft, index: int, *, right_id: int, boundary: int | None = None
 ) -> tuple[CueDraft, CueDraft]:
@@ -401,7 +572,8 @@ def split(
 
     The left half keeps the id and the adjustment log; the right half is a new cue with a
     fresh id. The text is cut at `boundary` (or the nearest clause or word boundary when
-    none is given) and both times come from the words each half covers.
+    none is given) and both times come from the words each half covers. Each half keeps
+    only the turns that survive on its side of the cut (FT5.10).
     """
     if not 1 <= index < len(item.words):
         raise FitError(f"cue {item.id} cannot be split at word {index} of {len(item.words)}")
@@ -420,6 +592,9 @@ def split(
     right_text = normalize_text(item.text[cut:])
     if not left_text or not right_text:
         raise FitError(f"cue {item.id} would lose text in a split at {cut}")
+    left_turns, right_turns = _slice_turns(item.turns, cut)
+    if not left_turns or not right_turns:
+        raise FitError(f"cue {item.id} would lose a speaker in a split at {cut}")
     left_words = item.words[:index]
     right_words = item.words[index:]
     gap_ms = right_words[0].start_ms - left_words[-1].end_ms
@@ -428,6 +603,8 @@ def split(
         end_ms=left_words[-1].end_ms,
         text=left_text,
         words=left_words,
+        speaker=left_turns[0].speaker,
+        turns=left_turns,
         adjustments=(
             *item.adjustments,
             Adjustment(
@@ -443,8 +620,27 @@ def split(
         end_ms=right_words[-1].end_ms,
         text=right_text,
         words=right_words,
+        speaker=right_turns[0].speaker,
+        turns=right_turns,
     )
     return left, right
+
+
+def split_at_turns(item: CueDraft, index: int, *, right_id: int) -> tuple[CueDraft, CueDraft]:
+    """Split a multi-turn draft before turn `index`, because a third line cannot exist.
+
+    A cue holds at most two speaker turns (two dialogue lines). The word index is taken at
+    the same proportional place the clause splitter uses, since translated text and source
+    word times are not character-aligned.
+    """
+    if not 1 <= index < len(item.turns):
+        raise FitError(f"cue {item.id} cannot be split at turn {index} of {len(item.turns)}")
+    cut = sum(len(turn.text) + 1 for turn in item.turns[:index])
+    if not 0 < cut < len(item.text):
+        raise FitError(f"cue {item.id} has no turn boundary to split at")
+    word_index = round(len(item.words) * cut / len(item.text))
+    word_index = max(1, min(len(item.words) - 1, word_index))
+    return split(item, word_index, right_id=right_id, boundary=cut)
 
 
 def _split_plan(item: CueDraft, policy: CuePolicy) -> tuple[int, int] | None:
@@ -530,6 +726,10 @@ def condense(
     """
     if replacement is None:
         return None
+    if len(item.turns) > 1:
+        # A condense rewrites the whole text; keeping two speaker lines through that is
+        # guesswork, so a two-turn cue is split instead of silently collapsing its turns.
+        return None
     candidate = normalize_text(replacement)
     if not candidate or candidate == item.text:
         return None
@@ -540,7 +740,11 @@ def condense(
     if not _keeps_terms(item.text, candidate, glossary):
         return None
     return _with_adjustment(
-        replace(item, text=candidate),
+        replace(
+            item,
+            text=candidate,
+            turns=(CueTurn(text=candidate, speaker=item.speaker),),
+        ),
         "condense",
         f"{len(item.text)} -> {len(candidate)} chars",
     )
@@ -556,15 +760,37 @@ def _hard_trim(text: str, policy: CuePolicy, duration_ms: int) -> str:
     return normalize_text(text[: min(characters, capacity)])
 
 
+def _turns_prefix(turns: Sequence[CueTurn], length: int) -> tuple[CueTurn, ...]:
+    """The turns that survive when the joined text is cut to `length` characters."""
+    kept: list[CueTurn] = []
+    offset = 0
+    for turn in turns:
+        start = offset
+        end = offset + len(turn.text)
+        offset = end + 1
+        if start >= length:
+            break
+        piece = normalize_text(turn.text[: max(0, length - start)])
+        if piece:
+            kept.append(CueTurn(text=piece, speaker=turn.speaker))
+    return _coalesce_turns(kept)
+
+
 def trim(item: CueDraft, policy: CuePolicy) -> CueDraft:
     """The last resort: shorten the text until it fits, keeping both times.
 
     Whole words go first, so a cut lands on a word boundary whenever one exists. The
-    original and final lengths are logged; nothing is cut silently (FT5.2).
+    original and final lengths are logged; nothing is cut silently (FT5.2). A turn
+    boundary survives the cut for as long as its text does (FT5.10).
     """
     before = len(item.text)
-    text = normalize_text(item.text)
-    while not text_fits(text, item.duration_ms, policy):
+    text = item.text
+    while True:
+        turns = _turns_prefix(item.turns, len(text))
+        if not turns:
+            raise FitError(f"cue {item.id} has nothing left after trimming")
+        if _turns_fit(turns, text, item.duration_ms, policy):
+            break
         tokens = text.split(" ")
         if len(tokens) <= 1:
             text = _hard_trim(text, policy, item.duration_ms)
@@ -573,10 +799,13 @@ def trim(item: CueDraft, policy: CuePolicy) -> CueDraft:
     text = normalize_text(text)
     if not text:
         raise FitError(f"cue {item.id} has nothing left after trimming")
-    if text == item.text:
+    turns = _turns_prefix(item.turns, len(text))
+    if not turns:
+        turns = (CueTurn(text=text, speaker=item.speaker),)
+    if text == item.text and turns == item.turns:
         return item
     return _with_adjustment(
-        replace(item, text=text),
+        replace(item, text=text, speaker=turns[0].speaker, turns=turns),
         "trim",
         f"{before} -> {len(text)} chars",
     )
@@ -597,6 +826,18 @@ def _fit_one(
     # minimum-duration extension runs before the split attempt; it only lengthens.
     if item.duration_ms < policy.min_duration_ms:
         item = extend(item, next_start_ms=next_start_ms, policy=policy)
+    # Two dialogue lines is the ceiling, so more than two turns (or two turns that cannot
+    # share two lines) are divided at a turn boundary instead of growing a third line.
+    if len(item.turns) > 2:
+        left, right = split_at_turns(item, 2, right_id=new_id())
+        return _fit_one(left, policy, right.start_ms, condenser, glossary, new_id) + _fit_one(
+            right, policy, next_start_ms, condenser, glossary, new_id
+        )
+    if len(item.turns) == 2 and not _fits(item, policy):
+        left, right = split_at_turns(item, 1, right_id=new_id())
+        return _fit_one(left, policy, right.start_ms, condenser, glossary, new_id) + _fit_one(
+            right, policy, next_start_ms, condenser, glossary, new_id
+        )
     if _fits(item, policy):
         return [item]
     plan = _split_plan(item, policy)
@@ -643,7 +884,7 @@ def _finalize(drafts: Sequence[CueDraft], policy: CuePolicy) -> FitResult:
     mapping = {item.id: position + 1 for position, item in enumerate(ordered)}
     cues: list[Cue] = []
     for position, item in enumerate(ordered):
-        lines = wrap_text(item.text, policy)
+        lines = wrap_turns(item.turns, policy)
         if len(lines) > policy.max_lines:
             raise FitError(
                 f"cue {item.id} still needs {len(lines)} lines after shaping;"
@@ -696,6 +937,7 @@ def fit_cues(
             len(pieces) == 1
             and pieces[0].duration_ms < policy.min_duration_ms
             and index + 1 < len(drafts)
+            and can_merge(pieces[0], drafts[index + 1])
         ):
             joined = merge(pieces[0], drafts[index + 1])
             if _fits(joined, policy):
@@ -708,12 +950,15 @@ def fit_cues(
 
 
 __all__ = [
+    "DIALOGUE_PREFIX",
     "CondenseHook",
     "CueDraft",
     "CuePolicy",
+    "CueTurn",
     "FitError",
     "FitResult",
     "build_drafts",
+    "can_merge",
     "characters_per_second",
     "condense",
     "extend",
@@ -722,8 +967,11 @@ __all__ = [
     "merge",
     "normalize_text",
     "split",
+    "split_at_turns",
     "split_candidates",
     "text_fits",
     "trim",
     "wrap_text",
+    "wrap_text_width",
+    "wrap_turns",
 ]

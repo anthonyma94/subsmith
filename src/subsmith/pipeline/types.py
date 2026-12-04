@@ -142,12 +142,17 @@ class Segment:
     text: str
     words: tuple[Word, ...] = ()
     pass_index: int = PASS_ONE
+    # Who said it, when a turn identity is known (FT5.10). The producer is a later lane;
+    # the fit lane only consumes the value, and a segment without one is a valid segment.
+    speaker: str | None = None
 
     def __post_init__(self) -> None:
         _ms(self.id, "segment.id")
         _ms(self.start_ms, "segment.start_ms")
         _ms(self.end_ms, "segment.end_ms")
         _text(self.text, "segment.text")
+        if self.speaker is not None:
+            _text(self.speaker, "segment.speaker")
         if self.end_ms < self.start_ms:
             raise FieldError(
                 f"segment.end_ms {self.end_ms} is before segment.start_ms {self.start_ms}"
@@ -179,11 +184,16 @@ class Segment:
             "text": self.text,
             "words": [word.to_dict() for word in self.words],
             "pass_index": self.pass_index,
+            "speaker": self.speaker,
         }
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any], where: str = "segment") -> Segment:
-        _reject_unknown(data, ("id", "start_ms", "end_ms", "text", "words", "pass_index"), where)
+        _reject_unknown(
+            data,
+            ("id", "start_ms", "end_ms", "text", "words", "pass_index", "speaker"),
+            where,
+        )
         raw_words = data.get("words", [])
         if not isinstance(raw_words, list):
             raise FieldError(f"{where}.words must be a list")
@@ -197,6 +207,7 @@ class Segment:
                 for index, word in enumerate(raw_words)
             ),
             pass_index=data.get("pass_index", PASS_ONE),
+            speaker=data.get("speaker"),
         )
 
 

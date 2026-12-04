@@ -74,30 +74,29 @@ def test_a_translation_endpoint_that_is_not_http_is_refused() -> None:
     assert list(validator(SETTINGS_SCHEMA).iter_errors(data))
 
 
-def test_a_profile_without_its_cue_numbers_is_refused() -> None:
-    data = {
-        "code": "xx",
-        "name": "Example",
-        "whisper_language": "xx",
-        "cue": {"max_chars_per_line": 42},
-    }
+def test_a_profile_needs_only_its_name() -> None:
+    data = {"name": "Example"}
+    assert not list(validator(PROFILE_SCHEMA).iter_errors(data))
+
+
+def test_a_profile_may_override_one_cue_number() -> None:
+    data = {"name": "Example", "cue": {"max_chars_per_line": 30}}
+    assert not list(validator(PROFILE_SCHEMA).iter_errors(data))
+
+
+def test_a_line_count_is_refused_in_a_profile() -> None:
+    data = {"name": "Example", "cue": {"max_lines": 2}}
     assert list(validator(PROFILE_SCHEMA).iter_errors(data))
 
 
-def test_a_profile_may_not_ask_for_more_than_two_dialogue_lines() -> None:
-    data = {
-        "code": "xx",
-        "name": "Example",
-        "whisper_language": "xx",
-        "cue": {
-            "max_chars_per_line": 42,
-            "max_lines": 3,
-            "max_cps": 21,
-            "min_duration_ms": 800,
-            "max_duration_ms": 7000,
-        },
-    }
+def test_a_bad_whisper_token_is_refused() -> None:
+    data = {"name": "Example", "codes": {"whisper": "korean"}}
     assert list(validator(PROFILE_SCHEMA).iter_errors(data))
+
+
+def test_an_alias_list_is_accepted() -> None:
+    data = {"name": "Example", "codes": {"whisper": "jw", "aliases": ["jav", "jw"]}}
+    assert not list(validator(PROFILE_SCHEMA).iter_errors(data))
 
 
 def test_every_shipped_profile_matches_the_schema() -> None:
@@ -108,3 +107,21 @@ def test_every_shipped_profile_matches_the_schema() -> None:
     for profile in profiles:
         errors = sorted(schema.iter_errors(load_toml(profile)), key=str)
         assert not errors, [f"{profile.name}: {error.message}" for error in errors]
+
+
+def test_a_language_prompt_override_is_accepted() -> None:
+    data = load_toml(EXAMPLE)
+    data["language"] = {"zh-hant": {"prompt": {"target_rules": "Write Taiwan Mandarin."}}}
+    assert not list(validator(SETTINGS_SCHEMA).iter_errors(data))
+
+
+def test_a_cue_override_under_a_language_is_refused() -> None:
+    data = load_toml(EXAMPLE)
+    data["language"] = {"ko": {"cue": {"max_chars_per_line": 30}}}
+    assert list(validator(SETTINGS_SCHEMA).iter_errors(data))
+
+
+def test_a_language_key_that_is_not_a_tag_is_refused() -> None:
+    data = load_toml(EXAMPLE)
+    data["language"] = {"not a tag": {"prompt": {"source_rules": "x"}}}
+    assert list(validator(SETTINGS_SCHEMA).iter_errors(data))

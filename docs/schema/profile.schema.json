@@ -2,26 +2,15 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://subsmith.invalid/schema/profile.schema.json",
   "title": "subsmith language profile",
-  "description": "One language per file, loaded by src/subsmith/languages/profile.py. Taplo and any editor that reads a #:schema directive validate against this. TOML has no schema key of its own, so the directive is a comment and the loader ignores it. The ordering rule min_duration_ms <= max_duration_ms is checked by the loader, not here.",
+  "description": "One language per file, named by its canonical lowercase BCP 47 tag (en.toml, zh-hant.toml). The tag is the identity, so the file does not repeat it. Loaded by src/subsmith/languages/profile.py. Taplo and any editor that reads a #:schema directive validate against this. The ordering rule min_duration_ms <= max_duration_ms is checked by the loader, not here, and so is the whisper token against faster-whisper's own list.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["code", "name", "whisper_language", "cue"],
+  "required": ["name"],
   "properties": {
-    "code": {
-      "type": "string",
-      "minLength": 1,
-      "pattern": "^[^\\s]+$",
-      "description": "Single token, matching the file name and the language pair selection."
-    },
     "name": {
       "type": "string",
       "minLength": 1,
-      "description": "Human name shown in the language pickers."
-    },
-    "whisper_language": {
-      "type": "string",
-      "minLength": 1,
-      "description": "Language code handed to faster-whisper."
+      "description": "Human name shown in the language pickers, for example \"Chinese (Traditional)\"."
     },
     "prompt": {
       "type": "object",
@@ -41,25 +30,12 @@
     "cue": {
       "type": "object",
       "additionalProperties": false,
-      "description": "The cue policy this language is shaped to (lane 05). All five are required.",
-      "required": [
-        "max_chars_per_line",
-        "max_lines",
-        "max_cps",
-        "min_duration_ms",
-        "max_duration_ms"
-      ],
+      "description": "Overrides for the numbers in _defaults.toml. Every key is optional and usually a profile overrides none. A line count is not a language property, so max_lines is absent and refused here.",
       "properties": {
         "max_chars_per_line": {
           "type": "integer",
           "minimum": 1,
           "description": "Characters per display line, after wrapping."
-        },
-        "max_lines": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 2,
-          "description": "Dialogue lines per cue. The screen budget leaves room for one graphics line above two dialogue lines (FT5.9)."
         },
         "max_cps": {
           "type": "number",
@@ -75,6 +51,27 @@
           "type": "integer",
           "minimum": 1,
           "description": "Longest cue before it is split."
+        }
+      }
+    },
+    "codes": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The two vocabularies where a language is not written as its tag. Both keys are optional and the table is usually absent.",
+      "properties": {
+        "whisper": {
+          "type": "string",
+          "pattern": "^[a-z]{2,3}$",
+          "description": "The token faster-whisper needs when it differs from the language subtag: jv.toml carries \"jw\". Checked against the model's own list by the test suite."
+        },
+        "aliases": {
+          "type": "array",
+          "uniqueItems": true,
+          "description": "Spellings containers write (ISO 639-2/B, 639-2/T, deprecated forms). Inbound only: they match a track to this profile and never reach a deliverable.",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z]{2,3}(-[a-z]{2})?$"
+          }
         }
       }
     }
