@@ -8,8 +8,10 @@ The final cue list, the job directory, the display offset.
 
 ## Outputs
 
-`<stem>.<target>.srt`, `<stem>.<target>.ass`, `qa.json`, and the retained artifacts:
-`segments.json`, `onscreen.json`, `glossary.tsv`, `translated.json`.
+`<stem>.<tag>.srt`, `<stem>.<tag>.ass`, `qa.json`, and the retained artifacts:
+`segments.json`, `onscreen.json`, `glossary.tsv`, `translated.json`. The tag is the target
+profile's canonical BCP 47 tag, lowercased, so two scripts of one language cannot collide
+in a folder.
 
 ## Design notes
 
@@ -38,8 +40,8 @@ to both files at write time.
 `qa.json` carries: cue count, covered duration, average characters per second, longest
 line, overlap count, maximum cue-to-word delta, count of trims, count of condenses,
 glossary audit warnings, first speech onset versus first cue start, the device and model
-used, the OCR engine and its execution provider, the number of on-screen cards, and the
-number of attribution cards left untranslated.
+used, the OCR engine and its execution provider, the number of on-screen cards, the number
+of attribution cards left untranslated, and the resolved source and target tags.
 
 ## Acceptance assertions
 
@@ -54,7 +56,9 @@ number of attribution cards left untranslated.
   the job directory after a successful run.
 - OUT6.6 Hours beyond 99 do not break the SRT time format, verified with a synthetic
   cue at 100 hours.
-- OUT6.7 The output filename uses the source stem and the target language code.
+- OUT6.7 The output filename uses the source stem and the target profile's tag,
+  lowercased, and the cost of a hyphenated suffix (player language selection is by two or
+  three letter code) is stated in the release notes or the UI, not implied.
 - OUT6.8 A cue carrying both kinds writes its graphics lines before its dialogue lines in
   both files, and no block exceeds three lines.
 - OUT6.9 A generated ASS declares both styles, and a mixed event carries the inline

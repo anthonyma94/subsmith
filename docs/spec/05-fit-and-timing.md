@@ -13,8 +13,12 @@ adjustments that were made.
 
 ## Design notes
 
-Cue policy per target language: characters per line, maximum lines, maximum characters
-per second, minimum duration, maximum duration. English defaults 42, 2, 21, 0.8 s, 7 s.
+Cue policy per target language: characters per line, characters per second, minimum
+duration, maximum duration. The shipped defaults live in `_defaults.toml` and a profile
+overrides any of them; English's are 42, 21, 0.8 s, 7 s. Line counts are not part of the
+policy: how many lines a subtitle may occupy is a screen rule (FT5.9), not a property of a
+language, and the policy is read from the target profile because it describes how the
+output language reads.
 
 **Screen budget.** The unit that must not be exceeded is the frame, not the cue: at most
 three text lines at any instant. Dialogue takes one or two of them, on-screen graphics
@@ -50,8 +54,8 @@ offset; the offset is applied only at write time.
 ## Acceptance assertions
 
 - FT5.1 After shaping, no two cues overlap and every cue has `end_ms > start_ms`.
-- FT5.2 Every cue has at most the profile's lines and characters per line, or carries a
-  logged trim.
+- FT5.2 Every cue has at most two dialogue lines and the profile's characters per line, or
+  carries a logged trim.
 - FT5.3 A merge's start equals the earliest contained word start and its end equals the
   latest contained word end.
 - FT5.4 For every unsplit, unmerged cue, `abs(cue.start_ms - first_word.start_ms)` and
