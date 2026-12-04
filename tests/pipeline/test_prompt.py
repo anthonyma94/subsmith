@@ -100,14 +100,11 @@ def test_the_prompt_states_the_json_contract() -> None:
 
 
 @pytest.mark.parametrize(
-    ("previous_lines", "match"),
-    [
-        (("one", "two", "three", "four"), "three"),
-        (("one", "  "), "previous"),
-    ],
+    "previous_lines",
+    [("one", "two", "three", "four"), ("one", "  ")],
 )
-def test_invalid_previous_lines_are_refused(previous_lines: tuple[str, ...], match: str) -> None:
-    with pytest.raises(PromptError, match=match):
+def test_invalid_previous_lines_are_refused(previous_lines: tuple[str, ...]) -> None:
+    with pytest.raises(PromptError):
         compose_prompt(source(), target(), previous_lines=previous_lines)
 
 

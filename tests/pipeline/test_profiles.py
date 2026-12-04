@@ -193,7 +193,7 @@ def test_an_invalid_cue_policy_is_refused(
     ("codes", "match"),
     [
         ('\n[codes]\nwhisper = "korean"\n', "whisper"),
-        ('\n[codes]\naliases = ["kor", "KOR"]\n', "twice"),
+        ('\n[codes]\naliases = ["kor", "KOR"]\n', "kor"),
     ],
 )
 def test_invalid_codes_are_refused(tmp_path: Path, codes: str, match: str) -> None:

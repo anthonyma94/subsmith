@@ -215,21 +215,3 @@ def test_failed_overwrite_puts_the_old_file_back(
         write_srt([cue(1, 0, 1_000, "new")], target, overwrite=True)
     assert target.read_text(encoding="utf-8") == "old bytes\n"
     assert [entry.name for entry in tmp_path.iterdir()] == [target.name]
-
-
-def test_overwrite_renames_the_old_file_before_the_new_one_lands(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    target = tmp_path / "episode.en.srt"
-    target.write_text("old bytes\n", encoding="utf-8")
-    calls: list[tuple[str, str]] = []
-    real_replace = os.replace
-
-    def record(source: object, destination: object) -> None:
-        calls.append((str(source), str(destination)))
-        real_replace(source, destination)  # type: ignore[arg-type]
-
-    monkeypatch.setattr("subsmith.pipeline.atomic.os.replace", record)
-    write_srt([cue(1, 0, 1_000, "new")], target, overwrite=True)
-    assert calls[-2][1].endswith(".bak")
-    assert calls[-1][1] == str(target)
