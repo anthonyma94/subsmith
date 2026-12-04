@@ -1,3 +1,4 @@
+#:schema ../../../docs/schema/profile.schema.json
 code = "en"
 name = "English"
 whisper_language = "en"
