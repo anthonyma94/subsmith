@@ -98,3 +98,18 @@ def test_an_ambiguous_alias_is_listed_once_per_profile(tmp_path: Path) -> None:
     registry = LanguageRegistry.load(tmp_path)
 
     assert registry.aliases == {"eng": ("en",), "kor": ("ko",)}
+
+
+def test_every_shipped_whisper_token_is_one_the_model_accepts() -> None:
+    """The token is only useful if faster-whisper will take it (LG11.5)."""
+    from faster_whisper import tokenizer as whisper_tokenizer  # type: ignore[import-untyped]
+
+    accepted = set(getattr(whisper_tokenizer, "_LANGUAGE_CODES", ()))
+    assert accepted, "faster-whisper must expose its accepted language tokens"
+    registry = LanguageRegistry.load()
+    rejected = {
+        profile.tag: profile.whisper
+        for profile in registry.profiles.values()
+        if profile.whisper not in accepted
+    }
+    assert not rejected, rejected
