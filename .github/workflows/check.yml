@@ -13,16 +13,28 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
-      - name: install media and Qt runtime libraries
+      - name: install media, speech and Qt runtime libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg libegl1 libgl1 libxkbcommon0
+          sudo apt-get install -y --no-install-recommends ffmpeg espeak-ng libegl1 libgl1 libxkbcommon0
       - name: install dev tools and the project
         run: |
           uv venv --python 3.14
           VIRTUAL_ENV=.venv uv pip install ruff mypy pytest
           VIRTUAL_ENV=.venv uv pip install -e '.[dev]'
+      - name: cache the speech model
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface/hub
+          key: hf-faster-whisper-tiny-v1
+      - name: provision the tiny model for the slow test
+        run: |
+          .venv/bin/python -c "from huggingface_hub import snapshot_download as d; d('Systran/faster-whisper-tiny')"
       - name: make check
         env:
           QT_QPA_PLATFORM: offscreen
         run: PATH="$PWD/.venv/bin:$PATH" make check
+      - name: slow end-to-end test on CPU
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: PATH="$PWD/.venv/bin:$PATH" pytest -q -m slow tests/pipeline/test_e2e.py
