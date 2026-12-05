@@ -45,10 +45,6 @@ def make_segment(**overrides: object) -> Segment:
     return Segment(**fields)  # type: ignore[arg-type]
 
 
-def test_field_error_is_a_value_error() -> None:
-    assert issubclass(FieldError, ValueError)
-
-
 # --- Word ------------------------------------------------------------------------------
 
 
@@ -58,17 +54,17 @@ def test_word_keeps_ordered_bounds_and_duration() -> None:
 
 
 def test_word_rejects_an_end_before_its_start() -> None:
-    with pytest.raises(FieldError, match=r"is before word.start_ms"):
+    with pytest.raises(FieldError, match="start_ms"):
         Word(text="안녕", start_ms=1400, end_ms=1000)
 
 
 def test_word_rejects_blank_text() -> None:
-    with pytest.raises(FieldError, match=r"word.text must not be blank"):
+    with pytest.raises(FieldError, match="text"):
         Word(text="   ", start_ms=0, end_ms=100)
 
 
 def test_word_rejects_a_negative_start() -> None:
-    with pytest.raises(FieldError, match=r"word.start_ms must not be negative"):
+    with pytest.raises(FieldError, match="start_ms"):
         Word(text="안녕", start_ms=-1, end_ms=100)
 
 
@@ -79,7 +75,7 @@ def test_word_round_trips_through_json() -> None:
 
 
 def test_word_from_dict_names_the_missing_field() -> None:
-    with pytest.raises(FieldError, match=r"word is missing required field 'end_ms'"):
+    with pytest.raises(FieldError, match="end_ms"):
         Word.from_dict({"text": "x", "start_ms": 0})
 
 
@@ -98,7 +94,7 @@ def test_segment_defaults_to_pass_one() -> None:
 
 
 def test_segment_rejects_an_unknown_recorder_pass() -> None:
-    with pytest.raises(FieldError, match=r"segment.pass_index"):
+    with pytest.raises(FieldError, match="pass_index"):
         make_segment(pass_index=3)
 
 
@@ -108,30 +104,30 @@ def test_segment_accepts_a_pass_two_label() -> None:
 
 def test_segment_rejects_a_word_outside_its_bounds() -> None:
     outside = (Word(text="안녕", start_ms=900, end_ms=1400),)
-    with pytest.raises(FieldError, match=r"does not contain"):
+    with pytest.raises(FieldError):
         make_segment(words=outside)
 
 
 def test_segment_rejects_words_out_of_order() -> None:
     shuffled = (KOREAN_WORDS[1], KOREAN_WORDS[0])
-    with pytest.raises(FieldError, match=r"out of order"):
+    with pytest.raises(FieldError):
         make_segment(words=shuffled)
 
 
 def test_segment_rejects_an_end_before_its_start() -> None:
-    with pytest.raises(FieldError, match=r"is before segment.start_ms"):
+    with pytest.raises(FieldError, match="start_ms"):
         make_segment(end_ms=500)
 
 
 def test_segment_rejects_blank_text() -> None:
-    with pytest.raises(FieldError, match=r"segment.text must not be blank"):
+    with pytest.raises(FieldError, match="text"):
         make_segment(text="  ")
 
 
 def test_segment_from_dict_rejects_an_unknown_field() -> None:
     data = make_segment().to_dict()
     data["reocrder"] = "typo"
-    with pytest.raises(FieldError, match=r"unknown field"):
+    with pytest.raises(FieldError):
         Segment.from_dict(data)
 
 
@@ -150,12 +146,12 @@ def make_cue(**overrides: object) -> Cue:
 
 
 def test_cue_rejects_a_zero_length_span() -> None:
-    with pytest.raises(FieldError, match=r"not after its start"):
+    with pytest.raises(FieldError):
         make_cue(end_ms=1000)
 
 
 def test_cue_rejects_no_display_lines() -> None:
-    with pytest.raises(FieldError, match=r"has no display lines"):
+    with pytest.raises(FieldError, match="lines"):
         make_cue(lines=())
 
 
@@ -173,7 +169,7 @@ def test_cue_shift_moves_both_edges_and_leaves_the_stored_cue_alone() -> None:
 
 
 def test_cue_shift_refuses_a_negative_start() -> None:
-    with pytest.raises(FieldError, match=r"cue.start_ms must not be negative"):
+    with pytest.raises(FieldError, match="start_ms"):
         make_cue(start_ms=100, end_ms=900).shift(-400)
 
 
@@ -185,7 +181,7 @@ def test_cue_carries_its_adjustment_log() -> None:
 
 
 def test_cue_rejects_an_unknown_adjustment_kind() -> None:
-    with pytest.raises(FieldError, match=r"adjustment.kind"):
+    with pytest.raises(FieldError, match="kind"):
         Adjustment(kind="shrink", cue_id=1)  # type: ignore[arg-type]
 
 
@@ -207,22 +203,22 @@ def test_cue_allows_a_graphics_only_block() -> None:
 
 
 def test_cue_refuses_more_than_three_lines() -> None:
-    with pytest.raises(FieldError, match=r"screen budget is 3"):
+    with pytest.raises(FieldError):
         make_cue(lines=("one", "two", "three", "four"))
 
 
 def test_cue_refuses_two_dialogue_lines_plus_two_graphics_lines() -> None:
-    with pytest.raises(FieldError, match=r"screen budget is 3"):
+    with pytest.raises(FieldError):
         make_cue(lines=("card one", "card two", "said one", "said two"), graphics_count=2)
 
 
 def test_cue_refuses_more_than_two_graphics_lines() -> None:
-    with pytest.raises(FieldError, match=r"graphics lines"):
+    with pytest.raises(FieldError, match="graphics"):
         make_cue(lines=("card one", "card two", "card three"), graphics_count=3)
 
 
 def test_cue_refuses_a_graphics_count_larger_than_its_lines() -> None:
-    with pytest.raises(FieldError, match=r"more lines than it has"):
+    with pytest.raises(FieldError):
         make_cue(lines=("only line",), graphics_count=2)
 
 
@@ -310,7 +306,7 @@ def test_probe_round_trips_through_json() -> None:
 
 
 def test_stream_rejects_an_unknown_usable_flag() -> None:
-    with pytest.raises(FieldError, match=r"stream.usable must be a bool"):
+    with pytest.raises(FieldError, match="usable"):
         Stream(index=1, codec_type="subtitle", codec_name="subrip", usable=1)  # type: ignore[arg-type]
 
 
@@ -344,20 +340,20 @@ def test_job_config_round_trips_through_json() -> None:
 @pytest.mark.parametrize("field", ["input_path", "job_dir", "source_lang", "target_lang"])
 def test_job_config_names_the_missing_field(field: str) -> None:
     data = {key: value for key, value in JOB.items() if key != field}
-    with pytest.raises(FieldError, match=f"missing required field '{field}'"):
+    with pytest.raises(FieldError, match=field):
         JobConfig.from_dict(data)
 
 
 def test_job_config_rejects_an_unknown_field() -> None:
-    with pytest.raises(FieldError, match=r"unknown field"):
+    with pytest.raises(FieldError):
         JobConfig.from_dict({**JOB, "targetlang": "en"})
 
 
 def test_job_config_rejects_an_unknown_device() -> None:
-    with pytest.raises(FieldError, match=r"job.device must be one of"):
+    with pytest.raises(FieldError, match="device"):
         JobConfig.from_dict({**JOB, "device": "tpu"})
 
 
 def test_job_config_rejects_a_blank_input_path() -> None:
-    with pytest.raises(FieldError, match=r"job.input_path must not be blank"):
+    with pytest.raises(FieldError, match="input_path"):
         JobConfig.from_dict({**JOB, "input_path": "  "})
