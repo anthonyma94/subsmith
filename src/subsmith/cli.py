@@ -39,7 +39,7 @@ from subsmith.pipeline.openai_client import (
 from subsmith.pipeline.output import OutputError
 from subsmith.pipeline.protocols import TermNominator, Transcriber, Translator
 from subsmith.pipeline.run import RunError, run_job
-from subsmith.pipeline.srt import SrtError
+from subsmith.pipeline.srt import SrtError, SrtExistsError
 from subsmith.pipeline.transcribe import FasterWhisperTranscriber, TranscriptionError
 from subsmith.pipeline.translate import TranslationError
 from subsmith.pipeline.types import FieldError, JobConfig
@@ -171,10 +171,17 @@ def main(
             pair=pair,
             runner=runner,
             on_stage=lambda stage, status: print(f"{stage}: {status}"),
+            source_path=arguments.job,
         )
     except (ConfigurationError, ProfileError) as error:
         print(f"subsmith-cli: {error}", file=sys.stderr)
         return 2
+    except SrtExistsError as error:
+        print(
+            f"subsmith-cli: {error.path} already exists; pass --overwrite to replace it",
+            file=sys.stderr,
+        )
+        return 1
     except PIPELINE_ERRORS as error:
         print(f"subsmith-cli: {error}", file=sys.stderr)
         return 1

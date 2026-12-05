@@ -154,12 +154,18 @@ def _run_job(
     runner: Runner | None = None,
     condenser: CondenseHook | None = None,
     on_stage: StageCallback | None = None,
+    source_path: Path | None = None,
 ) -> RunResult:
     """Run the whole chain for one job description and return what it wrote."""
     job_dir = job.job_dir
     job_dir.mkdir(parents=True, exist_ok=True)
     report = _reporter(on_stage)
-    write_json(job_dir / JOB_FILENAME, job.to_dict())
+    snapshot = (job_dir / JOB_FILENAME).resolve()
+    source = source_path.resolve() if source_path is not None else None
+    if source != snapshot:
+        payload = job.to_dict()
+        payload.pop("overwrite", None)  # a CLI switch, not job state
+        write_json(snapshot, payload)
 
     # Probe and extraction are one call because ingest commits them together: probe.json
     # exists only if the audio beside it passed verification (IN1.4, IN1.6, IN1.7).
@@ -284,6 +290,7 @@ def run_job(
     runner: Runner | None = None,
     condenser: CondenseHook | None = None,
     on_stage: StageCallback | None = None,
+    source_path: Path | None = None,
 ) -> RunResult:
     """Run one job under its directory's lock, refusing a second live run."""
     if job.source_lang != pair.source.tag or job.target_lang != pair.target.tag:
@@ -303,6 +310,7 @@ def run_job(
                 runner=runner,
                 condenser=condenser,
                 on_stage=on_stage,
+                source_path=source_path,
             )
     except JobLockedError as error:
         raise RunError(str(error)) from error

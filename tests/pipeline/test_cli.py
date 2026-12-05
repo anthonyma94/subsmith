@@ -218,3 +218,63 @@ def test_a_fixture_with_no_speech_exits_one_with_the_reason(
     err = capsys.readouterr().err
     assert code == 1
     assert "input.mkv" in err
+
+
+def test_a_second_run_refuses_the_existing_srt_with_the_cli_flag(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path, _ = write_job(tmp_path)
+    first, _, _ = run_main(path, capsys)
+    assert first == 0
+    second, _, err = run_main(path, capsys)
+    assert second == 1
+    assert "--overwrite" in err
+    assert "overwrite=True" not in err
+
+
+def test_overwrite_is_not_persisted_into_the_snapshot(tmp_path: Path) -> None:
+    path, job = write_job(tmp_path)
+    code = main(
+        [str(path), "--overwrite"],
+        transcriber=FakeTranscriber(),
+        translator=FakeTranslator(),
+        runner=FakeMediaRunner(),
+    )
+    assert code == 0
+    snapshot = json.loads((job.job_dir / "job.json").read_text(encoding="utf-8"))
+    assert "overwrite" not in snapshot
+
+
+def test_a_source_job_inside_its_job_dir_is_not_rewritten(tmp_path: Path) -> None:
+    source = tmp_path / "input.mkv"
+    source.write_bytes(b"not really media")
+    path = tmp_path / "job.json"
+    path.write_text(
+        json.dumps(
+            {
+                "input_path": "input.mkv",
+                "job_dir": ".",
+                "source_lang": "ko",
+                "target_lang": "en",
+                "model": "tiny",
+                "device": "cpu",
+            }
+        ),
+        encoding="utf-8",
+    )
+    original = path.read_text(encoding="utf-8")
+    first = main(
+        [str(path), "--overwrite"],
+        transcriber=FakeTranscriber(),
+        translator=FakeTranslator(),
+        runner=FakeMediaRunner(),
+    )
+    assert first == 0
+    assert path.read_text(encoding="utf-8") == original
+    second = main(
+        [str(path)],
+        transcriber=FakeTranscriber(),
+        translator=FakeTranslator(),
+        runner=FakeMediaRunner(),
+    )
+    assert second == 1

@@ -137,7 +137,11 @@ def test_the_job_description_is_snapshotted_into_the_job_directory(
 ) -> None:
     job = make_job(source, tmp_path)
     run(job)
-    assert read_json(job.job_dir / "job.json") == job.to_dict()
+    snapshot = read_json(job.job_dir / "job.json")
+    expected = job.to_dict()
+    expected.pop("overwrite", None)
+    assert snapshot == expected
+    assert "overwrite" not in snapshot
 
 
 def test_probe_json_records_the_device_and_model_that_ran(source: Path, tmp_path: Path) -> None:
