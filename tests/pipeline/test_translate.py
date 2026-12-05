@@ -129,6 +129,8 @@ def run(
 
 
 # --- XL4.1: chunks of twenty, the exact id set ----------------------------------------
+# This is the only test that asserts the documented default; every other test passes its
+# own `chunk_size` so tuning the default does not move their boundaries.
 
 
 def test_forty_five_segments_split_into_20_20_5_and_cover_every_id_once() -> None:
@@ -330,18 +332,18 @@ def test_fallback_requests_ask_for_one_id_each_without_the_chunk_error(
 
 def test_the_job_continues_after_a_failed_chunk(tmp_path: Path) -> None:
     path = tmp_path / "translated.json"
-    source_segments = segments(45)
-    translator = FakeTranslator(mode="missing", broken_ids=[25])
+    source_segments = segments(25)
+    translator = FakeTranslator(mode="missing", broken_ids=[15])
 
-    result = run(source_segments, translator, path)
+    result = run(source_segments, translator, path, chunk_size=10)
 
     assert result.translations[1] == "[en] line 1"
-    assert result.translations[45] == "[en] line 45"
-    assert result.translations[25] == "line 25"
-    assert result.failed_ids == (25,)
+    assert result.translations[25] == "[en] line 25"
+    assert result.translations[15] == "line 15"
+    assert result.failed_ids == (15,)
     written = document(path)
     assert [record["status"] for record in written["chunks"]] == ["ok", "failed", "ok"]
-    assert len(written["translations"]) == 45
+    assert len(written["translations"]) == 25
 
 
 def test_a_dead_endpoint_leaves_the_chunk_in_source_and_finishes(tmp_path: Path) -> None:
@@ -383,7 +385,7 @@ def test_each_chunk_is_written_to_translated_json_as_it_finishes(tmp_path: Path)
     path = tmp_path / "translated.json"
     translator = PeekingTranslator(path, FakeTranslator())
 
-    run(segments(25), translator, path)
+    run(segments(25), translator, path, chunk_size=10)
 
     first, second = translator.snapshots[:2]
     assert first is None
@@ -399,16 +401,21 @@ def test_the_second_chunk_carries_the_previous_three_finished_lines(tmp_path: Pa
     path = tmp_path / "translated.json"
     translator = PeekingTranslator(path, FakeTranslator())
 
-    run(segments(25), translator, path)
+    run(segments(25), translator, path, chunk_size=10)
 
-    assert translator.requests[1].previous_lines == ("[en] line 18", "[en] line 19", "[en] line 20")
+    # Chunk 0 is lines 1 to 10, so the lookbehind is its last three translations.
+    assert translator.requests[1].previous_lines == (
+        "[en] line 8",
+        "[en] line 9",
+        "[en] line 10",
+    )
 
 
 def test_calls_are_counted_across_chunks(tmp_path: Path) -> None:
     path = tmp_path / "translated.json"
     translator = FakeTranslator()
 
-    result = run(segments(45), translator, path)
+    result = run(segments(25), translator, path, chunk_size=10)
 
     assert result.calls == 3
     assert translator.call_count == 3
