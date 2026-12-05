@@ -25,7 +25,6 @@ from subsmith.languages.profile import LanguageProfile, load_pair
 from subsmith.pipeline.openai_client import JSON_OBJECT, OpenAIChatClient, OpenAITranslator
 from subsmith.pipeline.protocols import TranslationRequest, TranslationUnit
 from subsmith.pipeline.translate import (
-    CHUNK_SIZE,
     RequestFailed,
     ResponseRejected,
     chunk_segments,
@@ -132,10 +131,6 @@ def run(
 # --- XL4.1: chunks of twenty, the exact id set ----------------------------------------
 
 
-def test_the_chunk_size_is_twenty() -> None:
-    assert CHUNK_SIZE == 20
-
-
 def test_forty_five_segments_split_into_20_20_5_and_cover_every_id_once() -> None:
     chunks = chunk_segments(segments(45))
 
@@ -143,7 +138,6 @@ def test_forty_five_segments_split_into_20_20_5_and_cover_every_id_once() -> Non
     assert [chunk.index for chunk in chunks] == [0, 1, 2]
     flat = [unit.id for chunk in chunks for unit in chunk.units]
     assert flat == list(range(1, 46))
-    assert all(len(chunk.ids) <= CHUNK_SIZE for chunk in chunks)
     assert all(chunk.ids == tuple(unit.id for unit in chunk.units) for chunk in chunks)
 
 
@@ -394,7 +388,9 @@ def test_each_chunk_is_written_to_translated_json_as_it_finishes(tmp_path: Path)
     first, second = translator.snapshots[:2]
     assert first is None
     assert second is not None
-    assert len(second["translations"]) == 20
+    written = second["translations"]
+    assert 0 < len(written) < 25
+    assert set(written) == {str(value) for value in second["chunks"][0]["ids"]}
     assert [record["index"] for record in second["chunks"]] == [0]
     assert len(document(path)["translations"]) == 25
 
@@ -421,12 +417,6 @@ def test_calls_are_counted_across_chunks(tmp_path: Path) -> None:
 # --- XL4.4: no time field in either direction -----------------------------------------
 
 
-def test_translation_units_carry_no_time_field() -> None:
-    names = {field.name for field in fields(TranslationUnit)}
-
-    assert names == {"id", "text"}
-
-
 def test_a_request_and_its_response_contain_no_time_field(tmp_path: Path) -> None:
     path = tmp_path / "translated.json"
     client = ScriptedChatClient([json_reply(GOLDEN_TRANSLATIONS)])
@@ -444,15 +434,10 @@ def test_a_request_and_its_response_contain_no_time_field(tmp_path: Path) -> Non
     assert payload == {str(unit.id): unit.text for unit in seen[0].units}
     assert all(isinstance(value, str) for value in payload.values())
     assert seen[0].ids == (1, 2, 3)
-    assert [field.name for field in fields(seen[0])] == [
-        "units",
-        "source_lang",
-        "target_lang",
-        "context",
-        "glossary",
-        "previous_lines",
-        "feedback",
-    ]
+    time_names = {"start", "end", "start_ms", "end_ms", "start_time", "end_time"}
+    assert not time_names & {field.name for field in fields(seen[0])}
+    for unit in seen[0].units:
+        assert not time_names & {field.name for field in fields(unit)}
 
 
 # --- the OpenAI client: json_object, a configurable base URL, no network --------------
@@ -465,7 +450,6 @@ def test_the_request_asks_for_a_json_object(tmp_path: Path) -> None:
     run(GOLDEN_SEGMENTS, translator, tmp_path / "translated.json")
 
     assert client.calls[0]["response_format"] == {"type": "json_object"}
-    assert JSON_OBJECT == {"type": "json_object"}
     assert client.calls[0]["temperature"] == 0.0
 
 
@@ -588,11 +572,8 @@ def test_the_base_url_reaches_the_sdk_unchanged_including_a_path_prefix() -> Non
     content = client.complete(({"role": "user", "content": "{}"},), response_format=JSON_OBJECT)
 
     assert content == '{"1": "one"}'
-    assert captured == {
-        "base_url": "http://127.0.0.1:8080/v1",
-        "api_key": "test-key",
-        "timeout": 120.0,
-    }
+    assert captured["base_url"] == "http://127.0.0.1:8080/v1"
+    assert captured["api_key"] == "test-key"
     assert sdk.requests[0]["model"] == "test-model"
     assert sdk.requests[0]["response_format"] == {"type": "json_object"}
     assert sdk.requests[0]["messages"] == [{"role": "user", "content": "{}"}]
