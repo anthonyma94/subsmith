@@ -30,7 +30,7 @@ VIRTUAL_ENV=.venv uv pip install -e '.[dev]'
 | contract | `SPEC.md`, `docs/spec/`, `AGENTS.md`, `Makefile`, `scripts/check.sh` | changing an acceptance assertion needs maintainer agreement |
 | pipeline | `src/subsmith/pipeline/`, `tests/pipeline/` | pure functions, no Qt imports |
 | onscreen | `src/subsmith/onscreen/`, `tests/onscreen/` | OCR adapters behind a protocol; models are fetched, never committed |
-| languages | `src/subsmith/languages/` | one TOML file per language, named by its tag, plus the loader and registry; data only in the files |
+| languages | `src/subsmith/languages/` | one TOML file per language under `profiles/`, named by its tag, plus the loader and registry; data only in the files |
 | worker | `src/subsmith/worker/` | process boundary, JSON-lines protocol |
 | ui | `src/subsmith/ui/` | Qt widgets only, no pipeline logic |
 | packaging | `packaging/`, `.github/workflows/`, `flake.nix` | release artifacts |
