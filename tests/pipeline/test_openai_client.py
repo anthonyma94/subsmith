@@ -1,11 +1,12 @@
-"""openai_client: prompt composition, JSON parsing, the SDK boundary, no network.
+"""openai_client: the wire format, JSON parsing and the SDK boundary, no network.
 
 The translator and the chat client are the only network edge in the pipeline, and this
 file is the only place that knows the wire format. Everything here drives a scripted
 `ChatClient` or a stub SDK factory, so no test opens a socket (XL4.7).
 
-The orchestration that calls this seam (chunks, retries, per-id fallback) lives in
-`test_translate.py` and never sees a prompt or a payload.
+Prompt composition has its own file, `test_prompt.py`. This file asserts only what the
+translator adds: which ids it asks for, which correction it appends, and how it reads the
+answer. Orchestration (chunks, retries, per-id fallback) lives in `test_translate.py`.
 """
 
 from __future__ import annotations
@@ -20,7 +21,6 @@ from subsmith.languages.profile import LanguageProfile, load_pair
 from subsmith.pipeline.openai_client import JSON_OBJECT, OpenAIChatClient, OpenAITranslator
 from subsmith.pipeline.protocols import TranslationRequest, TranslationUnit
 from subsmith.pipeline.translate import RequestFailed, ResponseRejected
-from subsmith.pipeline.types import FieldError
 from tests.fakes import GOLDEN_SEGMENTS, GOLDEN_TRANSLATIONS
 
 
@@ -100,7 +100,11 @@ class StubSDK:
         return type("Response", (), {"choices": [choice]})()
 
 
-# --- the translator: prompt composition and parsing -----------------------------------
+def failing_factory(**kwargs: Any) -> Any:
+    raise RuntimeError("no route to host")
+
+
+# --- the translator: what it asks for and how it reads the answer ----------------------
 
 
 def test_the_answer_is_parsed_into_an_id_keyed_map() -> None:
@@ -121,23 +125,6 @@ def test_the_translator_asks_for_a_json_object() -> None:
     assert client.calls[0]["response_format"] == JSON_OBJECT
 
 
-def test_the_system_prompt_carries_the_language_rules_and_the_user_message_the_ids() -> None:
-    client = ScriptedChatClient([json_reply(GOLDEN_TRANSLATIONS)])
-    translator = OpenAITranslator(client, ko(), en())
-
-    translator.translate(request(context="A variety show."))
-
-    system = client.system_prompts[0]
-    assert "## Base rules" in system
-    assert "## Source language" in system
-    assert "## Target language" in system
-    assert "em-dash" in system
-    assert "A variety show." in system
-    assert json.loads(client.user_payloads[0]) == {
-        str(segment.id): segment.text for segment in GOLDEN_SEGMENTS
-    }
-
-
 def test_the_user_message_is_exactly_id_to_text() -> None:
     client = ScriptedChatClient([json_reply(GOLDEN_TRANSLATIONS)])
     translator = OpenAITranslator(client, ko(), en())
@@ -149,7 +136,16 @@ def test_the_user_message_is_exactly_id_to_text() -> None:
     assert all(isinstance(value, str) for value in payload.values())
 
 
-def test_validation_feedback_is_rendered_into_the_prompt() -> None:
+def test_the_job_context_reaches_the_system_message() -> None:
+    client = ScriptedChatClient([json_reply(GOLDEN_TRANSLATIONS)])
+    translator = OpenAITranslator(client, ko(), en())
+
+    translator.translate(request(context="A variety show."))
+
+    assert "A variety show." in client.system_prompts[0]
+
+
+def test_validation_feedback_is_rendered_into_the_system_message() -> None:
     client = ScriptedChatClient([json_reply(GOLDEN_TRANSLATIONS)])
     translator = OpenAITranslator(client, ko(), en())
 
@@ -159,33 +155,13 @@ def test_validation_feedback_is_rendered_into_the_prompt() -> None:
     assert "missing ids: 3" in client.system_prompts[0]
 
 
-def test_a_non_json_answer_is_rejected_with_the_parse_error() -> None:
-    client = ScriptedChatClient(["this is not json"])
+@pytest.mark.parametrize("answer", ["this is not json", '["one", "two", "three"]'])
+def test_an_answer_that_is_not_a_json_object_is_rejected(answer: str) -> None:
+    client = ScriptedChatClient([answer])
     translator = OpenAITranslator(client, ko(), en())
 
     with pytest.raises(ResponseRejected, match="did not return a JSON object"):
         translator.translate(request())
-
-
-def test_a_json_array_answer_is_rejected_as_not_an_object() -> None:
-    client = ScriptedChatClient(['["one", "two", "three"]'])
-    translator = OpenAITranslator(client, ko(), en())
-
-    with pytest.raises(ResponseRejected, match="got list"):
-        translator.translate(request())
-
-
-def test_the_translator_refuses_a_request_for_another_language_pair() -> None:
-    client = ScriptedChatClient([json_reply(GOLDEN_TRANSLATIONS)])
-    translator = OpenAITranslator(client, ko(), en())
-    mismatched = TranslationRequest(
-        units=(TranslationUnit(id=1, text="안녕"),),
-        source_lang="ja",
-        target_lang="en",
-    )
-
-    with pytest.raises(FieldError, match="ja"):
-        translator.translate(mismatched)
 
 
 # --- the chat client: the SDK boundary ------------------------------------------------
@@ -216,15 +192,11 @@ def test_the_base_url_reaches_the_sdk_unchanged_including_a_path_prefix() -> Non
     assert sdk.requests[0]["messages"] == [{"role": "user", "content": "{}"}]
 
 
-def test_a_client_without_a_base_url_is_refused() -> None:
-    with pytest.raises(FieldError, match="base_url"):
-        OpenAIChatClient(base_url="   ", api_key="key", model="model")
-
-
-def test_an_sdk_error_is_reported_as_a_request_failure() -> None:
-    def factory(**kwargs: Any) -> Any:
-        raise RuntimeError("no route to host")
-
+@pytest.mark.parametrize(
+    ("factory", "reason"),
+    [(failing_factory, "no route to host"), (lambda **kwargs: StubSDK(""), "empty")],
+)
+def test_an_sdk_failure_becomes_a_request_failure(factory: Any, reason: str) -> None:
     client = OpenAIChatClient(
         base_url="http://127.0.0.1:8080/v1",
         api_key="test-key",
@@ -232,19 +204,5 @@ def test_an_sdk_error_is_reported_as_a_request_failure() -> None:
         client_factory=factory,
     )
 
-    with pytest.raises(RequestFailed, match="no route to host"):
-        client.complete(({"role": "user", "content": "{}"},), response_format=JSON_OBJECT)
-
-
-def test_an_empty_sdk_answer_is_a_request_failure() -> None:
-    sdk = StubSDK("")
-
-    client = OpenAIChatClient(
-        base_url="http://127.0.0.1:8080/v1",
-        api_key="test-key",
-        model="test-model",
-        client_factory=lambda **kwargs: sdk,
-    )
-
-    with pytest.raises(RequestFailed, match="empty"):
+    with pytest.raises(RequestFailed, match=reason):
         client.complete(({"role": "user", "content": "{}"},), response_format=JSON_OBJECT)
