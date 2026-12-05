@@ -342,7 +342,7 @@ def test_a_thirty_second_video_becomes_a_clean_srt_on_cpu(
     assert probe["device"] == "cpu"
     assert probe["model"] == MODEL_NAME
     assert 29_500 <= probe["duration_ms"] <= 30_500
-    glossary_lines = (job.job_dir / GLOSSARY_FILENAME).read_text(encoding="utf-8").splitlines()
+    glossary_lines = (job.job_dir / GLOSSARY_FILENAME).read_text(encoding="utf-8-sig").splitlines()
     assert glossary_lines[0] == "source_term\ttarget_term\tnote"
     hotwords = transcriber.calls[1]["hotwords"]
     assert set(hotwords) == {line.split("\t")[0] for line in glossary_lines[1:] if line}

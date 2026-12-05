@@ -37,3 +37,6 @@ hard block in every translation prompt, and as a final audit over the SRT.
   absent or spelled differently, as a QA warning.
 - GL3.5 No glossary surface appears in the UI in v1.
 - GL3.6 Deleting the glossary and re-running produces a valid job without a crash.
+- GL3.7 `glossary.tsv` is UTF-8 with a BOM, and every field escapes backslash, tab,
+  newline and carriage return (`\\`, `\t`, `\n`, `\r`), so a note can be a sentence
+  without breaking the one-row-per-line shape.

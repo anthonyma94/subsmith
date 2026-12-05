@@ -9,6 +9,11 @@ Candidate extraction is a heuristic, and the design leaves which heuristics work
 builder: capitalized Latin tokens that are not sentence-initial, quoted strings, and
 anything the caller supplies. A candidate with no target rendering stays in the file as
 context only, which is why `pairs` and `hotwords` are not the same list.
+
+The file is UTF-8 with a BOM, because Excel on Windows reads BOM-less UTF-8 as ANSI and
+would show a Korean target as mojibake to the person editing it. Fields escape backslash,
+tab, newline and carriage return (`\\\\`, `\\t`, `\\n`, `\\r`), so a note can be a sentence
+without breaking the one-row-per-line shape.
 """
 
 from __future__ import annotations
@@ -43,9 +48,27 @@ class GlossaryError(ValueError):
 def _check_field(value: str, name: str) -> str:
     if not isinstance(value, str):
         raise GlossaryError(f"glossary {name} must be a str, got {type(value).__name__}")
-    if any(character in value for character in "\t\r\n"):
-        raise GlossaryError(f"glossary {name} must not contain a tab or a newline")
+    if "\x00" in value:
+        raise GlossaryError(f"glossary {name} must not contain a null character")
     return value
+
+
+_ESCAPES = {"\\": "\\\\", "\t": "\\t", "\n": "\\n", "\r": "\\r"}
+_UNESCAPES = {"\\": "\\", "t": "\t", "n": "\n", "r": "\r"}
+_ESCAPE = re.compile(r"\\(.)")
+
+
+def _escape(value: str) -> str:
+    """One field on one physical line: backslash, tab, newline and CR are escaped."""
+    return "".join(_ESCAPES.get(character, character) for character in value)
+
+
+def _unescape(value: str) -> str:
+    """Reverse `_escape`, leaving an unknown or trailing escape as written."""
+    return _ESCAPE.sub(
+        lambda match: _UNESCAPES.get(match.group(1), match.group(0)),
+        value,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,19 +179,20 @@ def merge_glossary(existing: Glossary, candidates: Sequence[str]) -> Glossary:
 
 
 def write_glossary(path: Path, glossary: Glossary) -> Path:
-    """Write the header and one row per term, atomically (GL3.1)."""
+    """Write the BOM-prefixed header and one escaped row per term, atomically (GL3.1)."""
     destination = Path(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
     rows = ["\t".join(HEADER)]
     rows.extend(
-        "\t".join((entry.source_term, entry.target_term, entry.note)) for entry in glossary.entries
+        "\t".join(_escape(field) for field in (entry.source_term, entry.target_term, entry.note))
+        for entry in glossary.entries
     )
     body = "\n".join(rows) + "\n"
     handle, temporary = tempfile.mkstemp(
         prefix=f".{destination.name}-", suffix=".tmp", dir=destination.parent
     )
     try:
-        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as stream:
+        with os.fdopen(handle, "w", encoding="utf-8-sig", newline="\n") as stream:
             stream.write(body)
             stream.flush()
             os.fsync(stream.fileno())
@@ -185,22 +209,28 @@ def load_glossary(path: Path) -> Glossary:
     if not source.is_file():
         return Glossary()
     try:
-        lines = source.read_text(encoding="utf-8").splitlines()
+        lines = source.read_text(encoding="utf-8-sig").splitlines()
     except OSError as error:
         raise GlossaryError(f"cannot read glossary {source}: {error}") from error
     entries: list[GlossaryEntry] = []
     for number, line in enumerate(lines, start=1):
         if not line.strip():
             continue
-        if number == 1 and tuple(line.split("\t")) == HEADER:
-            continue
         parts = line.split("\t")
+        if number == 1 and tuple(parts) == HEADER:
+            continue
         if len(parts) != len(HEADER):
             raise GlossaryError(
                 f"{source.name} line {number} has {len(parts)} columns, expected"
                 f" {len(HEADER)} (source_term, target_term, note)"
             )
-        entries.append(GlossaryEntry(source_term=parts[0], target_term=parts[1], note=parts[2]))
+        entries.append(
+            GlossaryEntry(
+                source_term=_unescape(parts[0]),
+                target_term=_unescape(parts[1]),
+                note=_unescape(parts[2]),
+            )
+        )
     return Glossary(entries=tuple(entries))
 
 
