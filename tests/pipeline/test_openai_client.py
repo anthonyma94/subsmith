@@ -1,8 +1,10 @@
-"""openai_client: the wire format, JSON parsing and the SDK boundary, no network.
+"""openai_client: the wire format, JSON parsing and the SDK boundary.
 
 The translator and the chat client are the only network edge in the pipeline, and this
-file is the only place that knows the wire format. Everything here drives a scripted
-`ChatClient` or a stub SDK factory, so no test opens a socket (XL4.7).
+file is the only place that knows the wire format. Translator tests drive a scripted
+`ChatClient` (our own seam). The three client tests at the bottom run the real
+`openai.OpenAI` with its HTTP transport stubbed by `httpx2.MockTransport`, so the URL
+joining, body serialisation and error mapping are the SDK's own code and no socket opens.
 
 Prompt composition has its own file, `test_prompt.py`. This file asserts only what the
 translator adds: which ids it asks for, which correction it appends, and how it reads the
@@ -12,9 +14,11 @@ answer. Orchestration (chunks, retries, per-id fallback) lives in `test_translat
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+import httpx2
+import openai
 import pytest
 
 from subsmith.languages.profile import LanguageProfile, load_pair
@@ -84,26 +88,6 @@ class ScriptedChatClient:
         return [call["messages"][-1]["content"] for call in self.calls]
 
 
-class StubSDK:
-    """The shape of `openai.OpenAI` this lane uses, recording every create call."""
-
-    def __init__(self, content: str) -> None:
-        self.content = content
-        self.requests: list[dict[str, Any]] = []
-        self.chat = self
-        self.completions = self
-
-    def create(self, **kwargs: Any) -> Any:
-        self.requests.append(kwargs)
-        message = type("Message", (), {"content": self.content})()
-        choice = type("Choice", (), {"message": message})()
-        return type("Response", (), {"choices": [choice]})()
-
-
-def failing_factory(**kwargs: Any) -> Any:
-    raise RuntimeError("no route to host")
-
-
 # --- the translator: what it asks for and how it reads the answer ----------------------
 
 
@@ -164,45 +148,87 @@ def test_an_answer_that_is_not_a_json_object_is_rejected(answer: str) -> None:
         translator.translate(request())
 
 
-# --- the chat client: the SDK boundary ------------------------------------------------
+# --- the chat client: the real SDK, with its HTTP transport stubbed -------------------
 
 
-def test_the_base_url_reaches_the_sdk_unchanged_including_a_path_prefix() -> None:
-    sdk = StubSDK('{"1": "one"}')
-    captured: dict[str, Any] = {}
+def sdk_factory(handler: Callable[[Any], Any]) -> Callable[..., Any]:
+    """A factory for the real `openai.OpenAI`, with only its transport stubbed."""
 
     def factory(**kwargs: Any) -> Any:
-        captured.update(kwargs)
-        return sdk
+        return openai.OpenAI(
+            max_retries=0,
+            http_client=httpx2.Client(transport=httpx2.MockTransport(handler)),
+            **kwargs,
+        )
+
+    return factory
+
+
+def answer(content: str) -> dict[str, Any]:
+    return {
+        "id": "chatcmpl-test",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "test-model",
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": content},
+                "finish_reason": "stop",
+            }
+        ],
+    }
+
+
+def test_the_sdk_posts_to_the_base_url_with_its_path_prefix() -> None:
+    seen: dict[str, Any] = {}
+
+    def handler(request: Any) -> Any:
+        seen["url"] = str(request.url)
+        seen["body"] = json.loads(request.content)
+        return httpx2.Response(200, json=answer('{"1": "one"}'))
 
     client = OpenAIChatClient(
         base_url="http://127.0.0.1:8080/v1",
         api_key="test-key",
         model="test-model",
-        client_factory=factory,
+        client_factory=sdk_factory(handler),
     )
 
     content = client.complete(({"role": "user", "content": "{}"},), response_format=JSON_OBJECT)
 
     assert content == '{"1": "one"}'
-    assert captured["base_url"] == "http://127.0.0.1:8080/v1"
-    assert captured["api_key"] == "test-key"
-    assert sdk.requests[0]["model"] == "test-model"
-    assert sdk.requests[0]["response_format"] == {"type": "json_object"}
-    assert sdk.requests[0]["messages"] == [{"role": "user", "content": "{}"}]
+    assert seen["url"] == "http://127.0.0.1:8080/v1/chat/completions"
+    assert seen["body"]["model"] == "test-model"
+    assert seen["body"]["messages"] == [{"role": "user", "content": "{}"}]
+    assert seen["body"]["response_format"] == {"type": "json_object"}
 
 
-@pytest.mark.parametrize(
-    ("factory", "reason"),
-    [(failing_factory, "no route to host"), (lambda **kwargs: StubSDK(""), "empty")],
-)
-def test_an_sdk_failure_becomes_a_request_failure(factory: Any, reason: str) -> None:
+def test_a_rejected_key_is_a_request_failure() -> None:
+    def handler(request: Any) -> Any:
+        return httpx2.Response(401, json={"error": {"message": "invalid key"}})
+
+    client = OpenAIChatClient(
+        base_url="http://127.0.0.1:8080/v1",
+        api_key="wrong",
+        model="test-model",
+        client_factory=sdk_factory(handler),
+    )
+
+    with pytest.raises(RequestFailed, match="401"):
+        client.complete(({"role": "user", "content": "{}"},), response_format=JSON_OBJECT)
+
+
+def test_an_empty_answer_is_a_request_failure() -> None:
+    def handler(request: Any) -> Any:
+        return httpx2.Response(200, json=answer(""))
+
     client = OpenAIChatClient(
         base_url="http://127.0.0.1:8080/v1",
         api_key="test-key",
         model="test-model",
-        client_factory=factory,
+        client_factory=sdk_factory(handler),
     )
 
-    with pytest.raises(RequestFailed, match=reason):
+    with pytest.raises(RequestFailed, match="empty"):
         client.complete(({"role": "user", "content": "{}"},), response_format=JSON_OBJECT)
