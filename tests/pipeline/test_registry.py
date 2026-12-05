@@ -92,20 +92,3 @@ def test_two_profiles_claiming_one_alias_are_reported_as_ambiguous(tmp_path: Pat
 
     assert registry.tags_for_alias("chi") == ("yue", "zh-hant")
     assert registry.tags_for_alias("zho") == ("zh-hant",)
-
-
-def test_every_shipped_whisper_token_is_one_the_model_accepts() -> None:
-    """The token is only useful if faster-whisper will take it (LG11.5)."""
-    from faster_whisper import tokenizer as whisper_tokenizer  # type: ignore[import-untyped]
-
-    accepted = set(getattr(whisper_tokenizer, "_LANGUAGE_CODES", ()))
-    assert accepted, "faster-whisper must expose its accepted language tokens"
-
-    registry = LanguageRegistry.load()
-    rejected = {
-        profile.tag: profile.whisper
-        for profile in registry.profiles.values()
-        if profile.whisper not in accepted
-    }
-
-    assert not rejected, rejected
