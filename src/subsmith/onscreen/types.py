@@ -19,9 +19,10 @@ ONSCREEN_FILENAME = "onscreen.json"
 CardKind = Literal["graphic", "attribution"]
 CARD_KINDS: tuple[CardKind, ...] = ("graphic", "attribution")
 
-# The markers that make a card an attribution. Matched case-insensitively; `Video:` keeps
-# its colon because a bare "video" is an ordinary word and not a credit.
-ATTRIBUTION_MARKERS: tuple[str, ...] = ("출처", "Source", "Credit", "Photo", "Video:")
+# The labels that open an attribution card. Matched case-insensitively, and only at the
+# start of the card followed by a separator, `by`, or the end: `Resource Center` and
+# `Photo Zone` are graphics, not credits.
+ATTRIBUTION_MARKERS: tuple[str, ...] = ("출처", "Source", "Credit", "Photo", "Video")
 
 
 def _reject_unknown(data: Mapping[str, Any], allowed: tuple[str, ...], where: str) -> None:

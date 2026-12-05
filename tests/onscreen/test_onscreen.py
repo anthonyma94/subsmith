@@ -23,6 +23,7 @@ from subsmith.onscreen import (
     ONSCREEN_FILENAME,
     attribution_cards,
     is_attribution,
+    is_dialogue_caption,
     run_onscreen,
     sample_times,
     translated_cards,
@@ -111,6 +112,27 @@ def test_a_dialogue_caption_survives_case_and_punctuation_differences(
     )
 
     assert [card.text for card in result.cards] == ["SOURCE: MBC 뉴스"]
+
+
+def test_a_caption_split_across_two_segments_matches_the_joined_speech() -> None:
+    split = (
+        Segment(id=1, start_ms=0, end_ms=500, text="구독과"),
+        Segment(id=2, start_ms=500, end_ms=1000, text="좋아요"),
+    )
+
+    assert is_dialogue_caption(fragment("구독과 좋아요"), split, 0) is True
+
+
+def test_a_graphic_whose_text_occurs_inside_speech_is_kept(tmp_path: Path) -> None:
+    spoken = Segment(id=1, start_ms=0, end_ms=1500, text="Kim arrived at the station.")
+    engine = FakeEngine({0: (fragment("Kim"),)})
+
+    result = run_onscreen(
+        probe(), (spoken,), tmp_path, engine="local", ocr=engine, frames=FakeFrameSource()
+    )
+
+    assert [card.text for card in result.cards] == ["Kim"]
+    assert result.qa.dialogue_discarded == 0
 
 
 # --- OS10.2: grouping ------------------------------------------------------------------
@@ -212,6 +234,24 @@ def test_a_card_stops_100_ms_before_the_next_card_starts(tmp_path: Path) -> None
     assert (second.start_ms, second.end_ms) == (1000, 3200)
 
 
+def test_same_frame_cards_each_stop_before_a_later_card(tmp_path: Path) -> None:
+    engine = FakeEngine(
+        {
+            0: (fragment("첫 번째 안내문"), fragment("두 번째 안내문")),
+            1000: (fragment("세 번째 안내문"),),
+        }
+    )
+    result = run_onscreen(
+        probe(), (), tmp_path, engine="local", ocr=engine, frames=FakeFrameSource()
+    )
+
+    assert [(card.text, card.start_ms, card.end_ms) for card in result.cards] == [
+        ("첫 번째 안내문", 0, 900),
+        ("두 번째 안내문", 0, 900),
+        ("세 번째 안내문", 1000, 3200),
+    ]
+
+
 # --- OS10.9: attribution ----------------------------------------------------------------
 
 
@@ -249,6 +289,14 @@ def test_every_attribution_marker_matches_case_insensitively() -> None:
     for marker in ATTRIBUTION_MARKERS:
         assert is_attribution(f"{marker.upper()}: nobody") is True, marker
     assert is_attribution(NOTICE_TEXT) is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Resource Center", "Photo Zone", "Photography Class", "Credit card accepted"],
+)
+def test_a_caption_that_only_contains_a_credit_word_is_a_graphic(text: str) -> None:
+    assert is_attribution(text) is False
 
 
 # --- OS10.5: engine off -----------------------------------------------------------------

@@ -2,8 +2,9 @@
 
 Case, spaces and punctuation are dropped on both sides before comparing, because OCR and
 speech recognition disagree about exactly those and almost never about the words. A
-fragment that lands inside the speech heard in the same second is a dialogue caption and
-is discarded: lane 02 already carries that text. Everything else is on-screen content.
+fragment equal to the speech heard in the same second is a dialogue caption and is
+discarded: lane 02 already carries that text. A fragment whose words merely appear inside
+a longer segment is on-screen content of its own, so it stays.
 """
 
 from __future__ import annotations
@@ -23,6 +24,15 @@ MIN_MATCH_CHARS = 2
 # `\W` keeps Hangul, Latin and digits and drops punctuation; `_` is a word character in
 # the regex engine but punctuation in a caption.
 _NON_WORD = re.compile(r"[\W_]+", re.UNICODE)
+
+# A credit label opens the card and is followed by a separator, `by`, or the end of the
+# card. A word inside a longer caption ("Resource Center", "Photo Zone") is not a credit.
+# The fullwidth colon is escaped so the linter does not read it as a typo.
+_ATTRIBUTION = re.compile(
+    rf"^(?:{'|'.join(re.escape(marker) for marker in ATTRIBUTION_MARKERS)})"
+    r"(?:\s*[:\uff1a-]|\s+by\b|\s*$)",
+    re.IGNORECASE,
+)
 
 
 def normalise(text: str) -> str:
@@ -51,21 +61,22 @@ def is_dialogue_caption(
     segments: Sequence[Segment],
     sample_ms: int,
 ) -> bool:
-    """True when `fragment` only repeats speech from the second it was sampled in.
+    """True when `fragment` repeats speech from the second it was sampled in.
 
-    A caption line that the recogniser split into two segments still matches, because the
-    segments of the second are joined and searched as one string as well.
+    Equality after normalisation, not containment: a nameplate `Kim` is not the caption of
+    a segment saying `Kim arrived at the station.`. A caption line the recogniser split
+    into two segments still matches, because the segments of the second are joined and
+    compared as one string as well.
     """
     needle = normalise(fragment.text)
     if len(needle) < MIN_MATCH_CHARS:
         return False
     heard = speech_in_second(segments, sample_ms)
-    if any(needle in text for text in heard):
+    if needle in heard:
         return True
-    return len(heard) > 1 and needle in "".join(heard)
+    return len(heard) > 1 and needle == "".join(heard)
 
 
 def is_attribution(text: str) -> bool:
-    """True for a credit line: `출처`, `Source`, `Credit`, `Photo`, `Video:` (OS10.9)."""
-    folded = text.casefold()
-    return any(marker.casefold() in folded for marker in ATTRIBUTION_MARKERS)
+    """True for a card opened by a credit label: `출처`, `Source`, `Credit`, `Photo`, `Video`."""
+    return _ATTRIBUTION.match(text.strip()) is not None
