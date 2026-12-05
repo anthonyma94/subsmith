@@ -34,11 +34,15 @@ provider, and why the app must run without a Python installation.
    context field, a glossary block, and rules loaded from language profile files.
 6. Shape cues to a per-target-language policy, fitting text by splitting, extending
    into silence, then condensing, and trimming only as a logged last resort.
-7. Write an SRT plus the artifacts: segments, glossary, translated text, QA report.
-8. Run the pipeline in a worker process that can be cancelled and resumed per stage.
-9. Present a Qt job screen (input, languages, context, progress, cue table) and a
-   settings screen.
-10. Ship as a PyInstaller build for Windows and Linux through GitHub Actions, with a
+7. Write an SRT and a styled ASS from one cue list, plus the artifacts: segments,
+   onscreen, glossary, translated text, QA report.
+8. Read on-screen text with a local OCR engine, discard the fragments that match
+   recognised speech, and treat the rest as content: translated, timed to the frame it
+   appeared on, and placed above the dialogue.
+9. Run the pipeline in a worker process that can be cancelled and resumed per stage.
+10. Present a Qt job screen (input, languages, context, progress, cue table) and a
+    settings screen.
+11. Ship as a PyInstaller build for Windows and Linux through GitHub Actions, with a
     Nix flake for the maintainer's own machine.
 
 ## What v1 must not do
@@ -48,8 +52,8 @@ provider, and why the app must run without a Python installation.
   system player at a cue's timestamp.
 - No user-facing glossary editing. The glossary is a working file.
 - No subtitle editing, keyframes, waveform, or timeline.
-- No burned-in subtitle OCR. Deferred; the source hierarchy documents where it would
-  slot in.
+- No OCR of arbitrary picture content: no object detection, no scene description, no
+  reading of text that the detector did not find. On-screen text only.
 - No diarization, no speaker labels.
 - No macOS build. The transcriber interface leaves room for a Metal backend later.
 - No language pack beyond Korean source and English target. The profile mechanism is
@@ -58,6 +62,7 @@ provider, and why the app must run without a Python installation.
 ## Definition of done for v1
 
 `make check` exits 0 on both CI runners. A 45 minute Korean video produces an English
-SRT with no overlapping cues, no cue more than 200 ms from its word boundaries, a QA
-report listing any trim or condense, and a Windows artifact that runs on a machine
+SRT and ASS with no overlapping cues, no cue more than 200 ms from its word boundaries,
+no cue longer than three lines, on-screen cards translated and placed above the dialogue,
+a QA report listing any trim or condense, and a Windows artifact that runs on a machine
 with no Python installed.

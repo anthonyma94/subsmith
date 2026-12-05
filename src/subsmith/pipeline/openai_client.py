@@ -140,13 +140,13 @@ class OpenAITranslator:
         The answer is parsed but not validated here: the id-set check belongs to the
         caller, so a bad answer is retried rather than trusted (XL4.2, XL4.3).
         """
-        if request.source_lang != self.source.code:
+        if request.source_lang != self.source.tag:
             raise FieldError(
-                f"this translator carries {self.source.code!r}, not {request.source_lang!r}"
+                f"this translator carries {self.source.tag!r}, not {request.source_lang!r}"
             )
-        if request.target_lang != self.target.code:
+        if request.target_lang != self.target.tag:
             raise FieldError(
-                f"this translator carries {self.target.code!r}, not {request.target_lang!r}"
+                f"this translator carries {self.target.tag!r}, not {request.target_lang!r}"
             )
         system = compose_prompt(
             self.source,

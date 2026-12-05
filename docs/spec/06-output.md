@@ -8,23 +8,38 @@ The final cue list, the job directory, the display offset.
 
 ## Outputs
 
-`<stem>.<target>.srt`, `qa.json`, and the retained artifacts: `segments.json`,
-`glossary.tsv`, `translated.json`.
+`<stem>.<target>.srt`, `<stem>.<target>.ass`, `qa.json`, and the retained artifacts:
+`segments.json`, `onscreen.json`, `glossary.tsv`, `translated.json`.
 
 ## Design notes
 
-SRT only in v1. Numbering is sequential from one with no gaps. Times are
-`HH:MM:SS,mmm` with hours unbounded. A trailing newline ends the file, and each cue is
-separated by a blank line.
+Two files from one cue list. The SRT is the portable copy; the ASS is the copy that keeps
+the difference between dialogue and on-screen graphics visible.
 
-Writes are atomic: write to a temporary name in the same directory, then rename. An
-existing output file is never overwritten without an explicit overwrite flag, in which
-case the previous file is renamed with a `.bak` suffix first.
+**SRT.** Numbering is sequential from one with no gaps. Times are `HH:MM:SS,mmm` with
+hours unbounded. A trailing newline ends the file, and each cue is separated by a blank
+line. A cue carries up to three lines: graphics lines first, dialogue lines last. SRT has
+no styling, so a mixed cue reads as plain text and the order is the only signal.
+
+**ASS.** Script info and two styles in a V4+ styles block. `Dialogue` is the target
+language's normal subtitle style. `ScreenText` is smaller, italic, a different colour, and
+drawn with a translucent backing plate so it stays legible over the picture. A mixed cue
+is one event whose graphics lines carry an inline override (`{\i1\c...}`) and reset before
+the dialogue lines, because a style applies per event and the distinction is per line.
+Placement follows the cue policy: graphics above dialogue, both bottom anchored by default,
+with the alignment field left to the profile so a player that anchors at the top keeps
+graphics above dialogue.
+
+**Both.** Writes are atomic: write to a temporary name in the same directory, then rename.
+An existing output file is never overwritten without an explicit overwrite flag, in which
+case the previous file is renamed with a `.bak` suffix first. The display offset is applied
+to both files at write time.
 
 `qa.json` carries: cue count, covered duration, average characters per second, longest
 line, overlap count, maximum cue-to-word delta, count of trims, count of condenses,
-glossary audit warnings, first speech onset versus first cue start, and the device and
-model used.
+glossary audit warnings, first speech onset versus first cue start, the device and model
+used, the OCR engine and its execution provider, the number of on-screen cards, and the
+number of attribution cards left untranslated.
 
 ## Acceptance assertions
 
@@ -35,8 +50,16 @@ model used.
 - OUT6.3 A file that already exists is not overwritten unless the overwrite flag is
   set, and then the old file is preserved as `.bak`.
 - OUT6.4 `qa.json` contains every field listed above and validates against the schema.
-- OUT6.5 `segments.json`, `glossary.tsv`, and `translated.json` remain in the job
-  directory after a successful run.
+- OUT6.5 `segments.json`, `onscreen.json`, `glossary.tsv`, and `translated.json` remain in
+  the job directory after a successful run.
 - OUT6.6 Hours beyond 99 do not break the SRT time format, verified with a synthetic
   cue at 100 hours.
 - OUT6.7 The output filename uses the source stem and the target language code.
+- OUT6.8 A cue carrying both kinds writes its graphics lines before its dialogue lines in
+  both files, and no block exceeds three lines.
+- OUT6.9 A generated ASS declares both styles, and a mixed event carries the inline
+  override on its graphics lines only, with the style reset before the dialogue lines.
+- OUT6.10 The ASS parses as a valid script: one script info block, a styles block with
+  `Dialogue` and `ScreenText`, and events whose start is before their end.
+- OUT6.11 The same cue list and offset produce an SRT and an ASS whose event times agree
+  to the millisecond.

@@ -46,7 +46,14 @@ from subsmith.pipeline.output import (
 from subsmith.pipeline.protocols import Transcriber, Translator
 from subsmith.pipeline.srt import write_srt
 from subsmith.pipeline.translate import TRANSLATED_FILENAME, TranslationResult, translate_segments
-from subsmith.pipeline.types import PASS_ONE, PASS_TWO, JobConfig, Probe, Segment
+from subsmith.pipeline.types import (
+    MAX_DIALOGUE_LINES,
+    PASS_ONE,
+    PASS_TWO,
+    JobConfig,
+    Probe,
+    Segment,
+)
 
 JOB_FILENAME = "job.json"
 
@@ -146,10 +153,10 @@ def run_job(
     on_stage: StageCallback | None = None,
 ) -> RunResult:
     """Run the whole chain for one job description and return what it wrote."""
-    if job.source_lang != pair.source.code or job.target_lang != pair.target.code:
+    if job.source_lang != pair.source.tag or job.target_lang != pair.target.tag:
         raise RunError(
             f"the job asks for {job.source_lang}->{job.target_lang}, but this pair is"
-            f" {pair.source.code}->{pair.target.code}"
+            f" {pair.source.tag}->{pair.target.tag}"
         )
     job_dir = job.job_dir
     job_dir.mkdir(parents=True, exist_ok=True)
@@ -168,7 +175,7 @@ def run_job(
     report("probe")
     report("extract")
 
-    language = pair.source.whisper_language
+    language = pair.source.whisper
     first_pass = tuple(
         transcriber.transcribe(ingested.audio.path, language=language, pass_index=PASS_ONE)
     )
@@ -207,7 +214,7 @@ def run_job(
     )
     report("translate")
 
-    policy = CuePolicy(**pair.target.cue.model_dump())
+    policy = CuePolicy(max_lines=MAX_DIALOGUE_LINES, **pair.target.cue.model_dump())
     fitted = fit_cues(
         segments,
         translation.translations,

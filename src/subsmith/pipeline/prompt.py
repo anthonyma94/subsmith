@@ -76,17 +76,19 @@ def compose_prompt(
     refused here as well as in `load_pair`, so a hand-built profile cannot drop a rule.
     """
     if not source.prompt.source_rules.strip():
-        raise PromptError(f"{source.code}.toml has no prompt.source_rules for a source profile")
+        raise PromptError(f"{source.tag}.toml has no prompt.source_rules for a source profile")
     if not target.prompt.target_rules.strip():
-        raise PromptError(f"{target.code}.toml has no prompt.target_rules for a target profile")
+        raise PromptError(f"{target.tag}.toml has no prompt.target_rules for a target profile")
 
+    source_heading = f"## Source language: {source.name} [{source.display}]"
+    target_heading = f"## Target language: {target.name} [{target.display}]"
     blocks = [
         "## Base rules\n"
-        f"You are translating subtitles from {source.name} ({source.code}) into"
-        f" {target.name} ({target.code}).\n"
+        f"You are translating subtitles from {source.name} [{source.display}] into"
+        f" {target.name} [{target.display}].\n"
         f"{BASE_RULES.strip()}",
-        f"## Source language: {source.name} ({source.code})\n{source.prompt.source_rules.strip()}",
-        f"## Target language: {target.name} ({target.code})\n{target.prompt.target_rules.strip()}",
+        f"{source_heading}\n{source.prompt.source_rules.strip()}",
+        f"{target_heading}\n{target.prompt.target_rules.strip()}",
     ]
 
     if context.strip():
