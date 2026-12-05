@@ -1,0 +1,296 @@
+"""openai_client: the wire format, JSON parsing and the SDK boundary.
+
+The translator and the chat client are the only network edge in the pipeline, and this
+file is the only place that knows the wire format. Translator tests drive a scripted
+`ChatClient` (our own seam). The three client tests at the bottom run the real
+`openai.OpenAI` with its HTTP transport stubbed by `httpx2.MockTransport`, so the URL
+joining, body serialisation and error mapping are the SDK's own code and no socket opens.
+
+Prompt composition has its own file, `test_prompt.py`. This file asserts only what the
+translator adds: which ids it asks for, which correction it appends, and how it reads the
+answer. Orchestration (chunks, retries, per-id fallback) lives in `test_translate.py`.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any
+
+import httpx2
+import openai
+import pytest
+
+from subsmith.languages.profile import LanguageProfile, load_pair
+from subsmith.pipeline.glossary import NominatedTerm, NominatorError
+from subsmith.pipeline.openai_client import (
+    JSON_OBJECT,
+    OpenAIChatClient,
+    OpenAITermNominator,
+    OpenAITranslator,
+)
+from subsmith.pipeline.protocols import TranslationRequest, TranslationUnit
+from subsmith.pipeline.translate import RequestFailed, ResponseRejected
+from tests.fakes import GOLDEN_SEGMENTS, GOLDEN_TRANSLATIONS
+
+
+def ko() -> LanguageProfile:
+    return load_pair("ko", "en").source
+
+
+def en() -> LanguageProfile:
+    return load_pair("ko", "en").target
+
+
+def json_reply(pairs: Mapping[int, str]) -> str:
+    return json.dumps({str(key): value for key, value in pairs.items()}, ensure_ascii=False)
+
+
+def request(*, context: str = "", feedback: str = "") -> TranslationRequest:
+    return TranslationRequest(
+        units=tuple(
+            TranslationUnit(id=segment.id, text=segment.text) for segment in GOLDEN_SEGMENTS
+        ),
+        source_lang="ko",
+        target_lang="en",
+        context=context,
+        feedback=feedback,
+    )
+
+
+class ScriptedChatClient:
+    """A `ChatClient` that answers from a script and records every call."""
+
+    def __init__(self, replies: Sequence[str | Exception]) -> None:
+        assert replies, "a scripted client needs at least one reply"
+        self.replies = list(replies)
+        self.calls: list[dict[str, Any]] = []
+
+    def complete(
+        self,
+        messages: Sequence[Mapping[str, str]],
+        *,
+        response_format: Mapping[str, str] | None = None,
+        temperature: float = 0.0,
+    ) -> str:
+        self.calls.append(
+            {
+                "messages": [dict(message) for message in messages],
+                "response_format": response_format,
+                "temperature": temperature,
+            }
+        )
+        reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    @property
+    def system_prompts(self) -> list[str]:
+        return [call["messages"][0]["content"] for call in self.calls]
+
+    @property
+    def user_payloads(self) -> list[str]:
+        return [call["messages"][-1]["content"] for call in self.calls]
+
+
+# --- the translator: what it asks for and how it reads the answer ----------------------
+
+
+def test_the_answer_is_parsed_into_an_id_keyed_map() -> None:
+    client = ScriptedChatClient([json_reply(GOLDEN_TRANSLATIONS)])
+    translator = OpenAITranslator(client, ko(), en())
+
+    answer = translator.translate(request())
+
+    assert answer == {str(key): value for key, value in GOLDEN_TRANSLATIONS.items()}
+
+
+def test_the_translator_asks_for_a_json_object() -> None:
+    client = ScriptedChatClient([json_reply(GOLDEN_TRANSLATIONS)])
+    translator = OpenAITranslator(client, ko(), en())
+
+    translator.translate(request())
+
+    assert client.calls[0]["response_format"] == JSON_OBJECT
+
+
+def test_the_user_message_is_exactly_id_to_text() -> None:
+    client = ScriptedChatClient([json_reply(GOLDEN_TRANSLATIONS)])
+    translator = OpenAITranslator(client, ko(), en())
+
+    translator.translate(request())
+
+    payload = json.loads(client.user_payloads[0])
+    assert payload == {str(segment.id): segment.text for segment in GOLDEN_SEGMENTS}
+    assert all(isinstance(value, str) for value in payload.values())
+
+
+def test_the_job_context_reaches_the_system_message() -> None:
+    client = ScriptedChatClient([json_reply(GOLDEN_TRANSLATIONS)])
+    translator = OpenAITranslator(client, ko(), en())
+
+    translator.translate(request(context="A variety show."))
+
+    assert "A variety show." in client.system_prompts[0]
+
+
+def test_validation_feedback_is_rendered_into_the_system_message() -> None:
+    client = ScriptedChatClient([json_reply(GOLDEN_TRANSLATIONS)])
+    translator = OpenAITranslator(client, ko(), en())
+
+    translator.translate(request(feedback="missing ids: 3"))
+
+    assert "Correction" in client.system_prompts[0]
+    assert "missing ids: 3" in client.system_prompts[0]
+
+
+@pytest.mark.parametrize("answer", ["this is not json", '["one", "two", "three"]'])
+def test_an_answer_that_is_not_a_json_object_is_rejected(answer: str) -> None:
+    client = ScriptedChatClient([answer])
+    translator = OpenAITranslator(client, ko(), en())
+
+    with pytest.raises(ResponseRejected, match="did not return a JSON object"):
+        translator.translate(request())
+
+
+# --- the nominator: terms and renderings ----------------------------------------------
+
+
+def test_the_nominator_reads_a_terms_object() -> None:
+    client = ScriptedChatClient(
+        [
+            json.dumps(
+                {"terms": [{"term": "지효", "rendering": "Jihyo", "kind": "person"}]},
+                ensure_ascii=False,
+            )
+        ]
+    )
+    nominator = OpenAITermNominator(client=client, source=ko())
+    terms = nominator.nominate(GOLDEN_SEGMENTS, context="a show interview")
+
+    assert terms == (NominatedTerm("지효", "Jihyo", "person"),)
+    system = client.calls[0]["messages"][0]["content"]
+    user = client.calls[0]["messages"][1]["content"]
+    assert "dictionary form" in system
+    assert "a show interview" in user
+    assert "[1]" in user
+
+
+def test_the_nominator_retries_once_on_a_bad_answer() -> None:
+    client = ScriptedChatClient(["not json", json.dumps({"terms": []})])
+    nominator = OpenAITermNominator(client=client, source=ko())
+
+    assert nominator.nominate(GOLDEN_SEGMENTS) == ()
+    assert len(client.calls) == 2
+    assert "Correction" in client.calls[1]["messages"][0]["content"]
+
+
+def test_the_nominator_raises_after_two_bad_answers() -> None:
+    client = ScriptedChatClient(["not json", "still not json"])
+    nominator = OpenAITermNominator(client=client, source=ko())
+
+    with pytest.raises(NominatorError, match="not JSON"):
+        nominator.nominate(GOLDEN_SEGMENTS)
+
+
+def test_a_transport_failure_is_a_nominator_error() -> None:
+    client = ScriptedChatClient([RequestFailed("endpoint down")])
+    nominator = OpenAITermNominator(client=client, source=ko())
+
+    with pytest.raises(NominatorError, match="endpoint down"):
+        nominator.nominate(GOLDEN_SEGMENTS)
+
+
+def test_an_empty_transcript_makes_no_call() -> None:
+    client = ScriptedChatClient([json.dumps({"terms": []})])
+    nominator = OpenAITermNominator(client=client, source=ko())
+
+    assert nominator.nominate(()) == ()
+    assert client.calls == []
+
+
+# --- the chat client: the real SDK, with its HTTP transport stubbed -------------------
+
+
+def sdk_factory(handler: Callable[[Any], Any]) -> Callable[..., Any]:
+    """A factory for the real `openai.OpenAI`, with only its transport stubbed."""
+
+    def factory(**kwargs: Any) -> Any:
+        return openai.OpenAI(
+            max_retries=0,
+            http_client=httpx2.Client(transport=httpx2.MockTransport(handler)),
+            **kwargs,
+        )
+
+    return factory
+
+
+def answer(content: str) -> dict[str, Any]:
+    return {
+        "id": "chatcmpl-test",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "test-model",
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": content},
+                "finish_reason": "stop",
+            }
+        ],
+    }
+
+
+def test_the_sdk_posts_to_the_base_url_with_its_path_prefix() -> None:
+    seen: dict[str, Any] = {}
+
+    def handler(request: Any) -> Any:
+        seen["url"] = str(request.url)
+        seen["body"] = json.loads(request.content)
+        return httpx2.Response(200, json=answer('{"1": "one"}'))
+
+    client = OpenAIChatClient(
+        base_url="http://127.0.0.1:8080/v1",
+        api_key="test-key",
+        model="test-model",
+        client_factory=sdk_factory(handler),
+    )
+
+    content = client.complete(({"role": "user", "content": "{}"},), response_format=JSON_OBJECT)
+
+    assert content == '{"1": "one"}'
+    assert seen["url"] == "http://127.0.0.1:8080/v1/chat/completions"
+    assert seen["body"]["model"] == "test-model"
+    assert seen["body"]["messages"] == [{"role": "user", "content": "{}"}]
+    assert seen["body"]["response_format"] == {"type": "json_object"}
+
+
+def test_a_rejected_key_is_a_request_failure() -> None:
+    def handler(request: Any) -> Any:
+        return httpx2.Response(401, json={"error": {"message": "invalid key"}})
+
+    client = OpenAIChatClient(
+        base_url="http://127.0.0.1:8080/v1",
+        api_key="wrong",
+        model="test-model",
+        client_factory=sdk_factory(handler),
+    )
+
+    with pytest.raises(RequestFailed, match="401"):
+        client.complete(({"role": "user", "content": "{}"},), response_format=JSON_OBJECT)
+
+
+def test_an_empty_answer_is_a_request_failure() -> None:
+    def handler(request: Any) -> Any:
+        return httpx2.Response(200, json=answer(""))
+
+    client = OpenAIChatClient(
+        base_url="http://127.0.0.1:8080/v1",
+        api_key="test-key",
+        model="test-model",
+        client_factory=sdk_factory(handler),
+    )
+
+    with pytest.raises(RequestFailed, match="empty"):
+        client.complete(({"role": "user", "content": "{}"},), response_format=JSON_OBJECT)

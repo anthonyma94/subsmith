@@ -34,8 +34,8 @@ provider, and why the app must run without a Python installation.
    context field, a glossary block, and rules loaded from language profile files.
 6. Shape cues to a per-target-language policy, fitting text by splitting, extending
    into silence, then condensing, and trimming only as a logged last resort.
-7. Write an SRT and a styled ASS from one cue list, plus the artifacts: segments,
-   onscreen, glossary, translated text, QA report.
+7. Write an SRT and a styled ASS from one cue list, with the QA report and the working
+   files kept inside the job directory rather than offered as outputs.
 8. Read on-screen text with a local OCR engine, discard the fragments that match
    recognised speech, and treat the rest as content: translated, timed to the frame it
    appeared on, and placed above the dialogue.
