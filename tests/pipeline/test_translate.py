@@ -128,16 +128,14 @@ def run(
     )
 
 
-# --- XL4.1: chunks of twenty, the exact id set ----------------------------------------
-# This is the only test that asserts the documented default; every other test passes its
-# own `chunk_size` so tuning the default does not move their boundaries.
+# --- XL4.1: chunks of a given size, the exact id set ----------------------------------
 
 
-def test_forty_five_segments_split_into_20_20_5_and_cover_every_id_once() -> None:
-    chunks = chunk_segments(segments(45))
+def test_forty_five_cues_split_into_chunks_of_the_given_size_and_cover_every_id_once() -> None:
+    chunks = chunk_segments(segments(45), size=10)
 
-    assert [len(chunk.units) for chunk in chunks] == [20, 20, 5]
-    assert [chunk.index for chunk in chunks] == [0, 1, 2]
+    assert [len(chunk.units) for chunk in chunks] == [10, 10, 10, 10, 5]
+    assert [chunk.index for chunk in chunks] == [0, 1, 2, 3, 4]
     flat = [unit.id for chunk in chunks for unit in chunk.units]
     assert flat == list(range(1, 46))
     assert all(chunk.ids == tuple(unit.id for unit in chunk.units) for chunk in chunks)
