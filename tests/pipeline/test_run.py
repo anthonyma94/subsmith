@@ -20,6 +20,7 @@ import pytest
 
 from subsmith.languages.profile import load_pair
 from subsmith.paths import JobLock
+from subsmith.pipeline.glossary import GlossaryEntry, NominatedTerm, load_glossary
 from subsmith.pipeline.run import EmptyTranscriptError, RunError, RunResult, merge_passes, run_job
 from subsmith.pipeline.srt import SrtExistsError
 from subsmith.pipeline.types import JobConfig, Segment
@@ -27,6 +28,7 @@ from tests.fakes import (
     GOLDEN_SEGMENTS,
     GOLDEN_SEGMENTS_PASS_TWO,
     FakeMediaRunner,
+    FakeNominator,
     FakeTranscriber,
     FakeTranslator,
 )
@@ -68,6 +70,7 @@ def run(
     *,
     translator: FakeTranslator | None = None,
     segments: Sequence[Segment] | None = None,
+    nominator: FakeNominator | None = None,
 ) -> tuple[RunResult, list[str]]:
     stages: list[str] = []
     transcriber = FakeTranscriber() if segments is None else FakeTranscriber(segments)
@@ -75,6 +78,7 @@ def run(
         job,
         transcriber=transcriber,
         translator=translator or FakeTranslator(),
+        nominator=nominator,
         pair=load_pair("ko", "en"),
         runner=FakeMediaRunner(),
         on_stage=lambda stage, status: stages.append(stage),
@@ -166,6 +170,26 @@ def test_glossary_tsv_is_written_after_pass_one_with_a_header(source: Path, tmp_
     result, _ = run(make_job(source, tmp_path))
     lines = (result.job.job_dir / "glossary.tsv").read_text(encoding="utf-8-sig").splitlines()
     assert lines[0] == "source_term\ttarget_term\tnote"
+
+
+def test_the_glossary_gets_the_nominated_terms(source: Path, tmp_path: Path) -> None:
+    nominator = FakeNominator((NominatedTerm("일찍", "early", "term"),))
+    result, _ = run(make_job(source, tmp_path), nominator=nominator)
+    glossary = load_glossary(result.job.job_dir / "glossary.tsv")
+    assert glossary.entries == (GlossaryEntry("일찍", "early", "term"),)
+    assert read_json(result.qa_path)["glossary_warning"] == ""
+
+
+def test_a_nominator_failure_leaves_the_job_green_and_notes_it(
+    source: Path, tmp_path: Path
+) -> None:
+    result, _ = run(
+        make_job(source, tmp_path), nominator=FakeNominator(error="the endpoint refused")
+    )
+    assert result.srt_path.is_file()
+    body = (result.job.job_dir / "glossary.tsv").read_text(encoding="utf-8-sig")
+    assert body == "source_term\ttarget_term\tnote\n"
+    assert read_json(result.qa_path)["glossary_warning"] == "the endpoint refused"
 
 
 def test_a_pass_two_disagreement_keeps_the_pass_two_spelling() -> None:

@@ -15,9 +15,10 @@ import pytest
 
 from subsmith.cli import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, build_translator, load_job, main
 from subsmith.languages.profile import load_pair
+from subsmith.pipeline.glossary import NominatedTerm
 from subsmith.pipeline.openai_client import OpenAIChatClient, OpenAITranslator
 from subsmith.pipeline.types import JobConfig
-from tests.fakes import FakeMediaRunner, FakeTranscriber, FakeTranslator
+from tests.fakes import FakeMediaRunner, FakeNominator, FakeTranscriber, FakeTranslator
 
 
 def write_job(tmp_path: Path, **overrides: object) -> tuple[Path, JobConfig]:
@@ -42,10 +43,12 @@ def run_main(
     path: Path, capsys: pytest.CaptureFixture[str], **kwargs: object
 ) -> tuple[int, str, str]:
     translator = kwargs.pop("translator", FakeTranslator())
+    nominator = kwargs.pop("nominator", None)
     code = main(
         [str(path)],
         transcriber=FakeTranscriber(),
         translator=translator,  # type: ignore[arg-type]
+        nominator=nominator,  # type: ignore[arg-type]
         runner=FakeMediaRunner(),
         **kwargs,  # type: ignore[arg-type]
     )
@@ -90,6 +93,16 @@ def test_a_job_description_runs_to_an_srt_and_exits_zero(
     assert "probe: ok" in out
     assert "write: ok" in out
     assert "wrote " in out
+
+
+def test_the_command_wires_the_nominator_into_the_glossary(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path, job = write_job(tmp_path)
+    nominator = FakeNominator((NominatedTerm("일찍", "early", "term"),))
+    code, _, err = run_main(path, capsys, nominator=nominator)
+    assert code == 0, err
+    assert "일찍\tearly\tterm" in (job.job_dir / "glossary.tsv").read_text(encoding="utf-8-sig")
 
 
 def test_the_stage_lines_name_every_stage_in_order(

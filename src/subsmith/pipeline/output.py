@@ -145,6 +145,7 @@ def measure_qa(
     disagreements: Sequence[int] = (),
     onset_ms: int | None = None,
     offset_ms: int = 0,
+    glossary_warning: str = "",
 ) -> dict[str, Any]:
     """OUT6.4: every field of the report, computed from the artifacts they describe."""
     cue_list = tuple(cues)
@@ -169,6 +170,7 @@ def measure_qa(
         "trims": sum(1 for adjustment in adjustments if adjustment.kind == "trim"),
         "condenses": sum(1 for adjustment in adjustments if adjustment.kind == "condense"),
         "glossary_warnings": list(glossary_audit(cue_list, segment_list, glossary)),
+        "glossary_warning": glossary_warning,
         "first_speech_onset_ms": onset_ms,
         "first_cue_start_ms": cue_list[0].start_ms if cue_list else None,
         "untranslated_count": len(untranslated),

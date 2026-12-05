@@ -5,10 +5,11 @@ Lane 03. Generated after the first recognition pass, used as hotwords for the se
 finished cues (GL3.4). It is also loaded and extended rather than replaced, so a later
 revision of the same series inherits the spellings a person already agreed to (GL3.2).
 
-Candidate extraction is a heuristic, and the design leaves which heuristics work to the
-builder: capitalized Latin tokens that are not sentence-initial, quoted strings, and
-anything the caller supplies. A candidate with no target rendering stays in the file as
-context only, which is why `pairs` and `hotwords` are not the same list.
+Candidate extraction is one endpoint call after pass one: it nominates the names, places,
+works, dishes and recurring terms whose English rendering has to stay consistent, with a
+headword and a rendering for each. The caller keeps only terms that occur literally in
+the pass-one text, so a model cannot invent one. A term with no rendering stays in the
+file as context only, which is why `pairs` and `hotwords` are not the same list.
 
 The file is UTF-8 with a BOM, because Excel on Windows reads BOM-less UTF-8 as ANSI and
 would show a Korean target as mojibake to the person editing it. Fields escape backslash,
@@ -21,28 +22,26 @@ from __future__ import annotations
 import os
 import re
 import tempfile
-from collections import Counter
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from subsmith.pipeline.types import Segment
-
 GLOSSARY_FILENAME = "glossary.tsv"
 HEADER: tuple[str, str, str] = ("source_term", "target_term", "note")
 
-# The design's three sources: quoted strings, then capitalized Latin tokens that cannot
-# simply be a sentence opening.
-QUOTED = re.compile(r'"([^"\n]{1,60})"')
-SINGLE_QUOTED = re.compile(r"'([^'\n]{2,60})'")
-CAPITALIZED = re.compile(r"[A-Z][A-Za-z'\u2019-]{1,}")
-WORD = re.compile(r"[^\W\d_]+", re.UNICODE)
-SENTENCE_ENDS: frozenset[str] = frozenset(".!?\u2026")
-OPENERS = " \t\"'\u201c\u201d\u2018\u2019([{"
+# A bound on new rows per job, not a measured optimum: every row is injected into every
+# translation chunk, so the list has to stay short enough to read.
+MAX_TERMS = 40
+MAX_TERM_CHARS = 40
 
 
 class GlossaryError(ValueError):
     """A glossary file or entry cannot be read or written as tab-separated rows."""
+
+
+class NominatorError(ValueError):
+    """The endpoint could not produce a usable term list."""
 
 
 def _check_field(value: str, name: str) -> str:
@@ -129,52 +128,61 @@ class Glossary:
         return tuple(target for _, target in self.pairs)
 
 
-def _sentence_opening(text: str, position: int) -> bool:
-    """True when the token at `position` opens a sentence rather than sitting inside one."""
-    prefix = text[:position].rstrip(OPENERS)
-    return not prefix or prefix[-1] in SENTENCE_ENDS
+@dataclass(frozen=True, slots=True)
+class NominatedTerm:
+    """One term an endpoint proposed, with the rendering it proposed for it."""
+
+    term: str
+    rendering: str = ""
+    kind: str = ""
+
+    def __post_init__(self) -> None:
+        for name in ("term", "rendering", "kind"):
+            _check_field(getattr(self, name), name)
+        if not self.term.strip():
+            raise GlossaryError("a nominated term must not be blank")
+        object.__setattr__(self, "term", self.term.strip())
+        object.__setattr__(self, "rendering", self.rendering.strip())
+        object.__setattr__(self, "kind", self.kind.strip())
 
 
-def extract_candidates(segments: Sequence[Segment]) -> tuple[str, ...]:
-    """Terms worth tracking, in first-seen order, deduplicated.
+def merge_glossary(
+    existing: Glossary,
+    nominated: Sequence[NominatedTerm],
+    *,
+    transcript: str,
+) -> Glossary:
+    """Append literal terms without touching a row that already exists (GL3.2).
 
-    Three filters keep the file usable as hotwords: a token that also appears lowercase
-    somewhere in the pass-one text is a sentence capital rather than a name; a sentence
-    opening is taken only when the same spelling opens a sentence more than once, which
-    is how a name said at the start of one line survives; and quoted strings are taken
-    as written. The rules trade recall for precision deliberately: a wrong hotword is
-    injected into every translation prompt, a missed one costs a consistent spelling.
+    A term is normalised to NFC and deduplicated casefolded, so two spellings of one word
+    do not become two rows. The literal check is what makes an endpoint answer safe: a term
+    the model invented cannot enter the file. The cap keeps the prompt block readable, not
+    because a longer list would be wrong.
     """
-    joined = " ".join(segment.text for segment in segments)
-    lowercase = {token.casefold() for token in WORD.findall(joined) if token[:1].islower()}
-    openings = Counter(match.group(0) for match in CAPITALIZED.finditer(joined))
-    found: dict[str, None] = {}
-    for segment in segments:
-        for pattern in (QUOTED, SINGLE_QUOTED):
-            for match in pattern.finditer(segment.text):
-                candidate = match.group(1).strip()
-                if candidate:
-                    found.setdefault(candidate, None)
-        for match in CAPITALIZED.finditer(segment.text):
-            token = match.group(0)
-            if token.casefold() in lowercase:
-                continue
-            if _sentence_opening(segment.text, match.start()) and openings[token] < 2:
-                continue
-            found.setdefault(token, None)
-    return tuple(found)
-
-
-def merge_glossary(existing: Glossary, candidates: Sequence[str]) -> Glossary:
-    """Append new terms without touching a row that already exists (GL3.2)."""
-    known = {entry.source_term for entry in existing.entries}
+    joined = unicodedata.normalize("NFC", transcript).casefold()
+    known = {
+        unicodedata.normalize("NFC", entry.source_term).casefold() for entry in existing.entries
+    }
     added: list[GlossaryEntry] = []
-    for candidate in candidates:
-        term = candidate.strip()
-        if not term or term in known:
+    for item in nominated:
+        if not isinstance(item, NominatedTerm):
+            raise GlossaryError(f"nominated terms must be NominatedTerm, got {type(item).__name__}")
+        term = unicodedata.normalize("NFC", item.term).strip()
+        if not term or len(term) > MAX_TERM_CHARS:
             continue
-        known.add(term)
-        added.append(GlossaryEntry(term))
+        key = term.casefold()
+        if key in known or key not in joined:
+            continue
+        known.add(key)
+        added.append(
+            GlossaryEntry(
+                source_term=term,
+                target_term=unicodedata.normalize("NFC", item.rendering),
+                note=item.kind,
+            )
+        )
+        if len(added) >= MAX_TERMS:
+            break
     return Glossary(entries=(*existing.entries, *added))
 
 
@@ -237,10 +245,13 @@ def load_glossary(path: Path) -> Glossary:
 __all__ = [
     "GLOSSARY_FILENAME",
     "HEADER",
+    "MAX_TERMS",
+    "MAX_TERM_CHARS",
     "Glossary",
     "GlossaryEntry",
     "GlossaryError",
-    "extract_candidates",
+    "NominatedTerm",
+    "NominatorError",
     "load_glossary",
     "merge_glossary",
     "write_glossary",

@@ -29,7 +29,8 @@ from subsmith.pipeline.cues import CondenseHook, CuePolicy, FitResult, fit_cues
 from subsmith.pipeline.glossary import (
     GLOSSARY_FILENAME,
     Glossary,
-    extract_candidates,
+    NominatedTerm,
+    NominatorError,
     load_glossary,
     merge_glossary,
     write_glossary,
@@ -44,7 +45,7 @@ from subsmith.pipeline.output import (
     write_artifacts,
     write_json,
 )
-from subsmith.pipeline.protocols import Transcriber, Translator
+from subsmith.pipeline.protocols import TermNominator, Transcriber, Translator
 from subsmith.pipeline.srt import write_srt
 from subsmith.pipeline.translate import TRANSLATED_FILENAME, TranslationResult, translate_segments
 from subsmith.pipeline.types import (
@@ -148,6 +149,7 @@ def _run_job(
     *,
     transcriber: Transcriber,
     translator: Translator,
+    nominator: TermNominator | None = None,
     pair: LanguagePair,
     runner: Runner | None = None,
     condenser: CondenseHook | None = None,
@@ -182,8 +184,18 @@ def _run_job(
         )
     report("transcribe")
 
+    glossary = load_glossary(job_dir / GLOSSARY_FILENAME)
+    nominated: Sequence[NominatedTerm] = ()
+    glossary_warning = ""
+    if nominator is not None:
+        try:
+            nominated = tuple(nominator.nominate(first_pass, context=job.context))
+        except NominatorError as error:
+            glossary_warning = str(error)
     glossary = merge_glossary(
-        load_glossary(job_dir / GLOSSARY_FILENAME), extract_candidates(first_pass)
+        glossary,
+        nominated,
+        transcript=" ".join(segment.text for segment in first_pass),
     )
     write_glossary(job_dir / GLOSSARY_FILENAME, glossary)
     report("glossary")
@@ -244,6 +256,7 @@ def _run_job(
         disagreements=disagreements,
         onset_ms=first_speech_onset_ms(ingested.audio.path),
         offset_ms=ingested.probe.start_offset_ms,
+        glossary_warning=glossary_warning,
     )
     qa_path = write_json(job_dir / QA_FILENAME, qa)
 
@@ -266,6 +279,7 @@ def run_job(
     *,
     transcriber: Transcriber,
     translator: Translator,
+    nominator: TermNominator | None = None,
     pair: LanguagePair,
     runner: Runner | None = None,
     condenser: CondenseHook | None = None,
@@ -284,6 +298,7 @@ def run_job(
                 job,
                 transcriber=transcriber,
                 translator=translator,
+                nominator=nominator,
                 pair=pair,
                 runner=runner,
                 condenser=condenser,

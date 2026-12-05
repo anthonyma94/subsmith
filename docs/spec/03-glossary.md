@@ -17,10 +17,15 @@ No UI in v1. The file is generated, used, and kept next to the output so a later
 revision can reuse it. If a file already exists in the job directory or is supplied by
 the user, it is loaded and extended rather than replaced.
 
-Candidate extraction looks for capitalized Latin tokens, quoted strings, and
-transliterated names in the pass-one output, then asks the translation endpoint once
-per batch to propose a target rendering for each candidate. A candidate with no clear
-rendering stays in the file with an empty target and is treated as context only.
+Candidate extraction is one call to the translation endpoint after pass one. It receives
+the job context and the pass-one transcript and nominates the names, places,
+organisations, works, dishes and recurring terms whose English rendering has to stay the
+same, with a dictionary headword and one English rendering for each. The pipeline keeps
+only terms that occur literally in the pass-one text, normalises them to NFC, deduplicates
+them and caps the new rows, so a model cannot invent a term. An entry is a stem: the
+source language's honorifics and particles stay attached in the line. A term with no
+rendering stays in the file with an empty target and is treated as context only. A
+nomination that fails leaves the job valid and records the error in `qa.json`.
 
 The glossary is applied three ways: as `hotwords` for the second recognition pass, as a
 hard block in every translation prompt, and as a final audit over the SRT.
@@ -40,3 +45,9 @@ hard block in every translation prompt, and as a final audit over the SRT.
 - GL3.7 `glossary.tsv` is UTF-8 with a BOM, and every field escapes backslash, tab,
   newline and carriage return (`\\`, `\t`, `\n`, `\r`), so a note can be a sentence
   without breaking the one-row-per-line shape.
+- GL3.8 A nominated term is written only when it occurs literally in the pass-one text;
+  a term that does not is absent from the file.
+- GL3.9 A nomination that fails leaves the job valid, writes no new terms, and records the
+  error in `qa.json`.
+- GL3.10 The glossary block in the translation prompt says that an entry is a stem and
+  that the source language's honorifics and particles stay attached.

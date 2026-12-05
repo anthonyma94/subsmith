@@ -1,78 +1,32 @@
-"""Glossary: the hidden working file, its candidates, and its two consumption forms.
+"""Glossary: the hidden working file, the nomination gate, and its two consumption forms.
 
 Named after the lane assertions it protects: GL3.1 a header row and one row per term,
 GL3.2 an existing file is loaded and never overwritten by generation, GL3.4 the audit,
 and GL3.6 a job runs with no glossary at all.
 
-The extraction rules are the design's three sources (capitalized Latin tokens, quoted
-strings, transliterated names) applied to pass-one text. They are heuristics, so the
-tests state the rule rather than one recording's outcome.
+The endpoint nominates terms; `merge_glossary` is the gate. These tests state that gate
+(literal in the pass-one text, NFC, deduplicated, capped) rather than one recording's
+outcome.
 """
 
 from __future__ import annotations
 
+import unicodedata
 from pathlib import Path
 
 import pytest
 
 from subsmith.pipeline.glossary import (
     GLOSSARY_FILENAME,
+    MAX_TERMS,
     Glossary,
     GlossaryEntry,
     GlossaryError,
-    extract_candidates,
+    NominatedTerm,
     load_glossary,
     merge_glossary,
     write_glossary,
 )
-from subsmith.pipeline.types import Segment, Word
-
-
-def segment(id: int, text: str, *, start_ms: int = 0) -> Segment:
-    words = tuple(
-        Word(text=token, start_ms=start_ms + index * 100, end_ms=start_ms + index * 100 + 90)
-        for index, token in enumerate(text.split())
-    )
-    return Segment(
-        id=id,
-        start_ms=start_ms,
-        end_ms=start_ms + len(words) * 100 + 1,
-        text=text,
-        words=words,
-    )
-
-
-# --- Candidates -----------------------------------------------------------------------
-
-
-def test_a_capitalized_token_inside_a_sentence_is_a_candidate() -> None:
-    candidates = extract_candidates([segment(1, "I met Minjun at the station.")])
-    assert candidates == ("Minjun",)
-
-
-def test_a_sentence_initial_capital_is_not_a_candidate() -> None:
-    candidates = extract_candidates([segment(1, "Yesterday we left early.")])
-    assert candidates == ()
-
-
-def test_a_quoted_string_is_a_candidate_whole() -> None:
-    candidates = extract_candidates([segment(1, 'He said "see you soon" twice.')])
-    assert candidates == ("see you soon",)
-
-
-def test_candidates_are_deduplicated_in_first_seen_order() -> None:
-    candidates = extract_candidates(
-        [
-            segment(1, "I met Minjun."),
-            segment(2, "Minjun knows Seoul.", start_ms=1000),
-        ]
-    )
-    assert candidates == ("Minjun", "Seoul")
-
-
-def test_a_segment_with_no_candidates_contributes_nothing() -> None:
-    assert extract_candidates([segment(1, "we left early.")]) == ()
-
 
 # --- The file -------------------------------------------------------------------------
 
@@ -151,21 +105,67 @@ def test_a_file_with_only_a_header_is_empty(tmp_path: Path) -> None:
     assert load_glossary(path) == Glossary()
 
 
-# --- Merge: GL3.2 ---------------------------------------------------------------------
+# --- The nomination gate: GL3.1 and GL3.2 ---------------------------------------------
 
 
-def test_generation_never_overwrites_an_existing_row() -> None:
+def test_a_nominated_term_is_added_with_its_rendering() -> None:
+    merged = merge_glossary(
+        Glossary(),
+        (NominatedTerm("Minjun", "민준", "person"),),
+        transcript="I met Minjun at the station.",
+    )
+    assert merged.entries == (GlossaryEntry("Minjun", "민준", "person"),)
+
+
+def test_a_term_the_transcript_does_not_contain_is_dropped() -> None:
+    merged = merge_glossary(
+        Glossary(),
+        (NominatedTerm("Seoul", "서울"),),
+        transcript="I met Minjun at the station.",
+    )
+    assert merged == Glossary()
+
+
+def test_an_existing_row_is_never_touched() -> None:
     existing = Glossary(entries=(GlossaryEntry("Minjun", "민준", "kept"),))
-    merged = merge_glossary(existing, ("Minjun", "Seoul"))
+    merged = merge_glossary(
+        existing,
+        (NominatedTerm("Minjun", "Min-jun", "person"), NominatedTerm("Seoul", "서울")),
+        transcript="Minjun knows Seoul.",
+    )
     assert merged.entries[0] == GlossaryEntry("Minjun", "민준", "kept")
     assert [entry.source_term for entry in merged.entries] == ["Minjun", "Seoul"]
-    assert merged.entries[1].target_term == ""
+    assert merged.entries[1].target_term == "서울"
 
 
-def test_a_merged_glossary_keeps_the_existing_order() -> None:
-    existing = Glossary(entries=(GlossaryEntry("Seoul"), GlossaryEntry("Minjun")))
-    merged = merge_glossary(existing, ("Busan",))
-    assert [entry.source_term for entry in merged.entries] == ["Seoul", "Minjun", "Busan"]
+def test_a_duplicate_is_skipped_case_insensitively() -> None:
+    merged = merge_glossary(
+        Glossary(),
+        (NominatedTerm("JYP", "JYP"), NominatedTerm("jyp", "JYP Entertainment")),
+        transcript="JYP was mentioned.",
+    )
+    assert [entry.source_term for entry in merged.entries] == ["JYP"]
+
+
+def test_nfc_forms_are_merged() -> None:
+    decomposed = unicodedata.normalize("NFD", "민준")
+    merged = merge_glossary(
+        Glossary(),
+        (NominatedTerm(decomposed, "Minjun"),),
+        transcript="민준 arrived.",
+    )
+    assert merged.entries[0].source_term == "민준"
+
+
+def test_the_new_terms_are_capped() -> None:
+    terms = tuple(NominatedTerm(f"term{number}", "x") for number in range(MAX_TERMS + 5))
+    merged = merge_glossary(Glossary(), terms, transcript=" ".join(term.term for term in terms))
+    assert len(merged) == MAX_TERMS
+
+
+def test_a_blank_nominated_term_is_refused() -> None:
+    with pytest.raises(GlossaryError, match="blank"):
+        NominatedTerm("  ")
 
 
 # --- Consumption: hotwords and prompt pairs -------------------------------------------
@@ -180,15 +180,3 @@ def test_only_rows_with_a_target_reach_the_translation_prompt() -> None:
     glossary = Glossary(entries=(GlossaryEntry("Minjun", "민준"), GlossaryEntry("Seoul")))
     assert glossary.pairs == (("Minjun", "민준"),)
     assert glossary.targets == ("민준",)
-
-
-def test_a_word_that_is_also_lowercase_elsewhere_is_not_a_name() -> None:
-    candidates = extract_candidates(
-        [segment(1, "We left early. We waited."), segment(2, "we are tired.", start_ms=2000)]
-    )
-    assert candidates == ()
-
-
-def test_a_name_repeated_at_sentence_starts_is_kept() -> None:
-    candidates = extract_candidates([segment(1, "Minjun left early. Minjun waited.")])
-    assert candidates == ("Minjun",)

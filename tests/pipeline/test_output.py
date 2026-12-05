@@ -115,6 +115,11 @@ def test_an_empty_run_reports_zero_rather_than_a_crash() -> None:
     assert qa["max_cue_to_word_delta_ms"] == 0
 
 
+def test_a_glossary_nomination_warning_is_reported() -> None:
+    qa = measure_qa([], (), device="cpu", model="tiny", glossary_warning="the endpoint refused")
+    assert qa["glossary_warning"] == "the endpoint refused"
+
+
 # --- GL3.4: the glossary audit --------------------------------------------------------
 
 

@@ -96,7 +96,11 @@ def compose_prompt(
 
     glossary_lines = _glossary_lines(glossary)
     if glossary_lines:
-        blocks.append("## Glossary\n" + "\n".join(glossary_lines))
+        blocks.append(
+            "## Glossary\n"
+            "Each entry is a stem. Keep the source language's inflections, honorifics and "
+            "particles attached when the source uses them.\n" + "\n".join(glossary_lines)
+        )
 
     previous = _previous_lines(previous_lines)
     if previous:

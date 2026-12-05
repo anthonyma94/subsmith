@@ -75,6 +75,13 @@ def test_a_glossary_row_without_a_rendering_is_context_only() -> None:
     assert DROPPED_TERM not in prompt
 
 
+def test_the_glossary_block_says_an_entry_is_a_stem() -> None:
+    prompt = compose_prompt(source(), target(), glossary=((TERM_MARK, RENDER_MARK),))
+
+    assert "Each entry is a stem." in prompt
+    assert "honorifics" in prompt
+
+
 @pytest.mark.parametrize(
     "previous_lines",
     [("one", "two", "three", "four"), ("one", "  ")],

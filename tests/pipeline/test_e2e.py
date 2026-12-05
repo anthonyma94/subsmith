@@ -32,7 +32,7 @@ from typing import Any
 import pytest
 
 from subsmith.languages.profile import DEFAULTS_FILE, PROFILE_DIR, LanguagePair, load_pair
-from subsmith.pipeline.glossary import GLOSSARY_FILENAME
+from subsmith.pipeline.glossary import GLOSSARY_FILENAME, NominatedTerm
 from subsmith.pipeline.protocols import TranslationRequest
 from subsmith.pipeline.run import run_job
 from subsmith.pipeline.transcribe import FasterWhisperTranscriber
@@ -88,6 +88,25 @@ class CannedTranslator:
         return {
             str(unit.id): KOREAN_LINES[(unit.id - 1) % len(KOREAN_LINES)] for unit in request.units
         }
+
+
+class CannedNominator:
+    """Nominates a word the fixture's pass-one text actually contains.
+
+    The tiny model mishears the scripted name ("Minjun" came back as "Mind and"), so a
+    fixed name would be dropped by the literal gate. The test is about the path, not the
+    spelling: it picks a term the recognizer produced and asserts that exact term.
+    """
+
+    def __init__(self) -> None:
+        self.term = ""
+
+    def nominate(
+        self, segments: Sequence[Segment], *, context: str = ""
+    ) -> tuple[NominatedTerm, ...]:
+        text = " ".join(segment.text for segment in segments).casefold()
+        self.term = "today" if "today" in text else "the"
+        return (NominatedTerm(self.term, self.term, "term"),)
 
 
 class RecordingTranscriber:
@@ -265,6 +284,7 @@ def test_a_thirty_second_video_becomes_a_clean_srt_on_cpu(
         )
     )
     translator = CannedTranslator()
+    nominator = CannedNominator()
     stages: list[str] = []
 
     started = time.monotonic()
@@ -272,6 +292,7 @@ def test_a_thirty_second_video_becomes_a_clean_srt_on_cpu(
         job,
         transcriber=transcriber,
         translator=translator,
+        nominator=nominator,
         pair=profile_pair,
         on_stage=lambda stage, status: stages.append(stage),
     )
@@ -345,6 +366,7 @@ def test_a_thirty_second_video_becomes_a_clean_srt_on_cpu(
     glossary_lines = (job.job_dir / GLOSSARY_FILENAME).read_text(encoding="utf-8-sig").splitlines()
     assert glossary_lines[0] == "source_term\ttarget_term\tnote"
     hotwords = transcriber.calls[1]["hotwords"]
+    assert nominator.term in hotwords
     assert set(hotwords) == {line.split("\t")[0] for line in glossary_lines[1:] if line}
 
     # The translation answer was accepted whole, one entry per segment.

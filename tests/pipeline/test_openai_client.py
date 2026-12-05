@@ -22,7 +22,13 @@ import openai
 import pytest
 
 from subsmith.languages.profile import LanguageProfile, load_pair
-from subsmith.pipeline.openai_client import JSON_OBJECT, OpenAIChatClient, OpenAITranslator
+from subsmith.pipeline.glossary import NominatedTerm, NominatorError
+from subsmith.pipeline.openai_client import (
+    JSON_OBJECT,
+    OpenAIChatClient,
+    OpenAITermNominator,
+    OpenAITranslator,
+)
 from subsmith.pipeline.protocols import TranslationRequest, TranslationUnit
 from subsmith.pipeline.translate import RequestFailed, ResponseRejected
 from tests.fakes import GOLDEN_SEGMENTS, GOLDEN_TRANSLATIONS
@@ -146,6 +152,62 @@ def test_an_answer_that_is_not_a_json_object_is_rejected(answer: str) -> None:
 
     with pytest.raises(ResponseRejected, match="did not return a JSON object"):
         translator.translate(request())
+
+
+# --- the nominator: terms and renderings ----------------------------------------------
+
+
+def test_the_nominator_reads_a_terms_object() -> None:
+    client = ScriptedChatClient(
+        [
+            json.dumps(
+                {"terms": [{"term": "지효", "rendering": "Jihyo", "kind": "person"}]},
+                ensure_ascii=False,
+            )
+        ]
+    )
+    nominator = OpenAITermNominator(client=client, source=ko())
+    terms = nominator.nominate(GOLDEN_SEGMENTS, context="a show interview")
+
+    assert terms == (NominatedTerm("지효", "Jihyo", "person"),)
+    system = client.calls[0]["messages"][0]["content"]
+    user = client.calls[0]["messages"][1]["content"]
+    assert "dictionary headword" in system
+    assert "a show interview" in user
+    assert "[1]" in user
+
+
+def test_the_nominator_retries_once_on_a_bad_answer() -> None:
+    client = ScriptedChatClient(["not json", json.dumps({"terms": []})])
+    nominator = OpenAITermNominator(client=client, source=ko())
+
+    assert nominator.nominate(GOLDEN_SEGMENTS) == ()
+    assert len(client.calls) == 2
+    assert "Correction" in client.calls[1]["messages"][0]["content"]
+
+
+def test_the_nominator_raises_after_two_bad_answers() -> None:
+    client = ScriptedChatClient(["not json", "still not json"])
+    nominator = OpenAITermNominator(client=client, source=ko())
+
+    with pytest.raises(NominatorError, match="not JSON"):
+        nominator.nominate(GOLDEN_SEGMENTS)
+
+
+def test_a_transport_failure_is_a_nominator_error() -> None:
+    client = ScriptedChatClient([RequestFailed("endpoint down")])
+    nominator = OpenAITermNominator(client=client, source=ko())
+
+    with pytest.raises(NominatorError, match="endpoint down"):
+        nominator.nominate(GOLDEN_SEGMENTS)
+
+
+def test_an_empty_transcript_makes_no_call() -> None:
+    client = ScriptedChatClient([json.dumps({"terms": []})])
+    nominator = OpenAITermNominator(client=client, source=ko())
+
+    assert nominator.nominate(()) == ()
+    assert client.calls == []
 
 
 # --- the chat client: the real SDK, with its HTTP transport stubbed -------------------

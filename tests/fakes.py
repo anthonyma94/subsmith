@@ -15,6 +15,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
+from subsmith.pipeline.glossary import NominatedTerm, NominatorError
 from subsmith.pipeline.protocols import ProgressCallback, TranslationRequest
 from subsmith.pipeline.types import PASS_ONE, PASS_TWO, PASSES, FieldError, Segment, Word
 
@@ -156,6 +157,23 @@ class FakeTranscriber:
         if on_progress is not None and self._report_progress:
             on_progress(len(segments), len(segments))
         return segments
+
+
+class FakeNominator:
+    """Returns nominated terms, or an error, and records what the glossary stage asked."""
+
+    def __init__(self, terms: Sequence[NominatedTerm] = (), *, error: str | None = None) -> None:
+        self.terms = tuple(terms)
+        self.error = error
+        self.calls: list[dict[str, object]] = []
+
+    def nominate(
+        self, segments: Sequence[Segment], *, context: str = ""
+    ) -> Sequence[NominatedTerm]:
+        self.calls.append({"segments": tuple(segments), "context": context})
+        if self.error is not None:
+            raise NominatorError(self.error)
+        return self.terms
 
 
 class FakeTranslator:

@@ -31,9 +31,13 @@ from subsmith.paths import app_paths, configure_model_cache, resolve_user_path
 from subsmith.pipeline.cues import FitError
 from subsmith.pipeline.glossary import GlossaryError
 from subsmith.pipeline.ingest import IngestError, Runner
-from subsmith.pipeline.openai_client import OpenAIChatClient, OpenAITranslator
+from subsmith.pipeline.openai_client import (
+    OpenAIChatClient,
+    OpenAITermNominator,
+    OpenAITranslator,
+)
 from subsmith.pipeline.output import OutputError
-from subsmith.pipeline.protocols import Transcriber, Translator
+from subsmith.pipeline.protocols import TermNominator, Transcriber, Translator
 from subsmith.pipeline.run import RunError, run_job
 from subsmith.pipeline.srt import SrtError
 from subsmith.pipeline.transcribe import FasterWhisperTranscriber, TranscriptionError
@@ -88,20 +92,33 @@ def load_job(path: Path) -> JobConfig:
         raise ConfigurationError(f"{path}: cannot resolve a path: {error}") from error
 
 
-def build_translator(pair: LanguagePair, environ: Mapping[str, str]) -> Translator:
-    """Build the endpoint translator from the environment, naming what is missing."""
+def build_endpoint(environ: Mapping[str, str]) -> OpenAIChatClient:
+    """Build the chat client from the environment, naming every missing variable."""
     values = {name: environ.get(name, "").strip() for name in ENDPOINT_ENV}
     missing = [name for name, value in values.items() if not value]
     if missing:
         raise ConfigurationError(
             "the translation endpoint is not configured; set " + ", ".join(missing)
         )
-    client = OpenAIChatClient(
+    return OpenAIChatClient(
         base_url=values[BASE_URL_ENV],
         api_key=values[API_KEY_ENV],
         model=values[MODEL_ENV],
     )
-    return OpenAITranslator(client=client, source=pair.source, target=pair.target)
+
+
+def build_translator(pair: LanguagePair, environ: Mapping[str, str]) -> Translator:
+    """Build the endpoint translator from the environment, naming what is missing."""
+    return OpenAITranslator(
+        client=build_endpoint(environ),
+        source=pair.source,
+        target=pair.target,
+    )
+
+
+def build_nominator(pair: LanguagePair, environ: Mapping[str, str]) -> TermNominator:
+    """Build the glossary nominator from the same endpoint settings."""
+    return OpenAITermNominator(client=build_endpoint(environ), source=pair.source)
 
 
 def _parse(argv: Sequence[str] | None) -> argparse.Namespace:
@@ -123,6 +140,7 @@ def main(
     *,
     transcriber: Transcriber | None = None,
     translator: Translator | None = None,
+    nominator: TermNominator | None = None,
     runner: Runner | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> int:
@@ -138,15 +156,18 @@ def main(
         else:
             configure_model_cache(app_paths())
             engine = FasterWhisperTranscriber(job.model, device=job.device)
-        endpoint = (
-            translator
-            if translator is not None
-            else build_translator(pair, os.environ if environ is None else environ)
-        )
+        if translator is not None:
+            endpoint = translator
+        else:
+            client = build_endpoint(os.environ if environ is None else environ)
+            endpoint = OpenAITranslator(client=client, source=pair.source, target=pair.target)
+            if nominator is None:
+                nominator = OpenAITermNominator(client=client, source=pair.source)
         result = run_job(
             job,
             transcriber=engine,
             translator=endpoint,
+            nominator=nominator,
             pair=pair,
             runner=runner,
             on_stage=lambda stage, status: print(f"{stage}: {status}"),
@@ -171,6 +192,8 @@ __all__ = [
     "ENDPOINT_ENV",
     "MODEL_ENV",
     "ConfigurationError",
+    "build_endpoint",
+    "build_nominator",
     "build_translator",
     "load_job",
     "main",
