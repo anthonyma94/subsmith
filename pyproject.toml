@@ -8,6 +8,8 @@ license = { text = "MIT" }
 dependencies = [
     "PySide6",
     "faster-whisper",
+    "numpy>=2.0",
+    "onnxruntime>=1.20",
     "openai",
     "pydantic",
     "platformdirs",
@@ -47,6 +49,11 @@ no_implicit_optional = true
 check_untyped_defs = true
 disallow_untyped_defs = true
 files = ["src"]
+
+# onnxruntime ships no type information; the engine talks to it through a Protocol.
+[[tool.mypy.overrides]]
+module = ["onnxruntime", "onnxruntime.*"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
