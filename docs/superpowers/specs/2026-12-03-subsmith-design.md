@@ -12,7 +12,8 @@ nobody does.
 
 subsmith is that pipeline as a desktop application. A user picks a video, picks a source
 and a target language, optionally describes what the video is, presses start, and gets an
-SRT they can watch with plus the artifacts to revise it. Speech recognition runs locally.
+SRT and a styled ASS they can watch with; the working files stay in the job directory
+rather than being offered as outputs. Speech recognition runs locally.
 Translation is a request to whichever OpenAI-compatible endpoint they configure.
 
 The design is shaped by two failures an earlier run of the same pipeline produced, and
@@ -156,9 +157,13 @@ Job directory, one per job, named by timestamp and source stem:
   glossary.tsv      hidden working file
   translated.json   id to text, chunk and attempt
   cues.json         final cues plus adjustment log
-  qa.json           metrics and warnings
-  title.en.srt      the deliverable
+  qa.json           metrics and warnings, shown in the UI
+  title.en.srt      deliverable
+  title.en.ass      deliverable
 ```
+
+The two subtitle files are the deliverables. Every other file is job state that resume and
+the cue table read; none is offered as an output.
 
 ## Decisions
 

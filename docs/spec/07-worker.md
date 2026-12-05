@@ -26,6 +26,11 @@ each artifact against its schema, and skips stages whose outputs exist and valid
 Every artifact write is atomic (temporary file plus rename), so a kill can never leave a
 truncated JSON file that a later resume would trust.
 
+A job directory is a generated 32 character hex id under the app data `jobs` directory,
+not a video title, so a name cannot capture a path or a reserved Windows device name.
+The run holds an exclusive lock on the directory; a second run on the same id refuses
+with the directory named instead of interleaving writes.
+
 Cancel is `terminate()` then `kill()` after two seconds. Completed artifacts stay.
 
 ## Acceptance assertions
@@ -39,3 +44,5 @@ Cancel is `terminate()` then `kill()` after two seconds. Completed artifacts sta
 - WK7.6 Cancel returns within two seconds and the final event is `cancelled`.
 - WK7.7 A job description missing a required field exits 2 with the field named.
 - WK7.8 The UI never imports `faster_whisper` or the translation client directly.
+- WK7.9 A second run on a job directory already held refuses with the directory named,
+  and the first run's artifacts stay intact.
