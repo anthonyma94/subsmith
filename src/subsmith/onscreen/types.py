@@ -211,14 +211,6 @@ class Card:
         if self.kind not in CARD_KINDS:
             raise FieldError(f"card.kind must be one of {CARD_KINDS}, got {self.kind!r}")
 
-    @property
-    def duration_ms(self) -> int:
-        return self.end_ms - self.start_ms
-
-    @property
-    def is_attribution(self) -> bool:
-        return self.kind == "attribution"
-
     def to_dict(self) -> dict[str, Any]:
         return {
             "start_ms": self.start_ms,

@@ -210,7 +210,6 @@ def test_a_card_stops_100_ms_before_the_next_card_starts(tmp_path: Path) -> None
     first, second = result.cards
     assert (first.start_ms, first.end_ms) == (0, 900)
     assert (second.start_ms, second.end_ms) == (1000, 3200)
-    assert second.start_ms - first.end_ms == 100
 
 
 # --- OS10.9: attribution ----------------------------------------------------------------
@@ -279,6 +278,3 @@ def test_a_frame_with_no_text_produces_no_card_and_no_error(tmp_path: Path) -> N
     assert onscreen_json(tmp_path) == []
     assert result.qa.cards == 0
     assert len(engine.frames) == len(sample_times(DURATION_MS))
-
-
-# --- OS10.8: the fake engine drives the protocol ----------------------------------------
