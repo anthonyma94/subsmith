@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from subsmith.pipeline.glossary import NominatedTerm
 from subsmith.pipeline.types import PASS_ONE, PASS_TWO, FieldError, Segment
 
 # current, total. The worker turns these into JSON-line progress events (WK7.2).
@@ -135,12 +136,30 @@ class Translator(Protocol):
         ...
 
 
+class TermNominator(Protocol):
+    """Candidate extraction for the glossary, behind a seam.
+
+    The result is what the endpoint proposed, not what the file accepts. The caller keeps
+    only terms that occur literally in the pass-one text and applies the cap (GL3.1).
+    """
+
+    def nominate(
+        self,
+        segments: Sequence[Segment],
+        *,
+        context: str = "",
+    ) -> Sequence[NominatedTerm]:
+        """Return the terms the endpoint nominated for this transcript."""
+        ...
+
+
 # The two passes the transcriber may be asked for. Re-exported for callers that would
 # otherwise import them from types.
 __all__ = [
     "PASS_ONE",
     "PASS_TWO",
     "ProgressCallback",
+    "TermNominator",
     "Transcriber",
     "TranslationRequest",
     "TranslationUnit",

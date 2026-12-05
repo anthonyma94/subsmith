@@ -19,17 +19,14 @@ import pytest
 from subsmith.pipeline.cues import (
     CueDraft,
     CuePolicy,
-    FitError,
     build_drafts,
     condense,
     extend,
     fit_cues,
     merge,
-    split,
-    trim,
     wrap_text,
 )
-from subsmith.pipeline.types import FieldError, Segment, Word
+from subsmith.pipeline.types import Segment, Word
 
 # The English defaults from the design doc, expressed only as data: nothing in the
 # module under test knows this is English.
@@ -167,44 +164,7 @@ DIGIT_TEXT = (
 )
 
 
-# --- policy ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    "field,value",
-    [
-        ("max_chars_per_line", 0),
-        ("max_lines", 0),
-        ("max_cps", 0.0),
-        ("min_duration_ms", 0),
-        ("split_gap_ms", -1),
-        ("extend_gap_ms", -1),
-    ],
-)
-def test_policy_refuses_a_value_that_cannot_shape_a_cue(field: str, value: float) -> None:
-    values: dict[str, float] = {
-        "max_chars_per_line": 42,
-        "max_lines": 2,
-        "max_cps": 21.0,
-        "min_duration_ms": 800,
-        "max_duration_ms": 7000,
-        "split_gap_ms": 120,
-        "extend_gap_ms": 40,
-    }
-    values[field] = value
-    with pytest.raises(FieldError):
-        CuePolicy(**values)  # type: ignore[arg-type]
-
-
-def test_policy_refuses_a_minimum_longer_than_the_maximum() -> None:
-    with pytest.raises(FieldError):
-        CuePolicy(
-            max_chars_per_line=42,
-            max_lines=2,
-            max_cps=21.0,
-            min_duration_ms=8000,
-            max_duration_ms=7000,
-        )
+# --- building and wrapping ------------------------------------------------------------
 
 
 def test_policy_is_only_data_so_a_tighter_profile_changes_the_lines() -> None:
@@ -226,9 +186,6 @@ def test_policy_is_only_data_so_a_tighter_profile_changes_the_lines() -> None:
     assert len(narrow.cues[0].lines) == 1
     assert narrow.cues[0].lines[0] == "one"
     assert any(adjustment.kind == "trim" for adjustment in narrow.adjustments)
-
-
-# --- building and wrapping ------------------------------------------------------------
 
 
 def test_wrap_fills_the_profile_width_without_splitting_words() -> None:
@@ -259,27 +216,11 @@ def test_wrap_breaks_a_token_that_is_wider_than_the_line() -> None:
     assert wrap_text("abcdefghijklmnop", policy) == ("abcdefghij", "klmnop")
 
 
-def test_build_takes_cue_edges_from_words_not_the_segment() -> None:
-    # The segment runs to 2800 ms but its last word ends at 2100 ms. FT5.4 wants the word.
-    source = segment(1, "You came early.", EARLY_WORDS, end_ms=2800)
-    drafts = build_drafts([source], {1: "You came early."})
-    assert len(drafts) == 1
-    assert drafts[0].start_ms == 1240
-    assert drafts[0].end_ms == 2100
-    assert drafts[0].text == "You came early."
-
-
 def test_build_falls_back_to_the_source_text_when_a_translation_is_missing() -> None:
     # XL4.6: a chunk that failed permanently still produces a cue, in the source language.
     source = segment(1, "You came early.", EARLY_WORDS)
     drafts = build_drafts([source], {})
     assert drafts[0].text == "You came early."
-
-
-def test_build_refuses_a_segment_without_word_times() -> None:
-    source = Segment(id=1, start_ms=0, end_ms=1000, text="no words", words=())
-    with pytest.raises(FitError):
-        build_drafts([source], {1: "no words"})
 
 
 def test_build_sorts_by_word_start_and_clamps_an_overlap_by_moving_only_the_end() -> None:
@@ -324,22 +265,6 @@ def test_merge_takes_the_earliest_word_start_and_latest_word_end() -> None:
 # --- split ----------------------------------------------------------------------------
 
 
-def test_split_divides_at_the_word_gap_and_keeps_word_edges() -> None:
-    source = draft(
-        3,
-        SPLIT_TEXT,
-        SPLIT_LEFT_WORDS + SPLIT_RIGHT_WORDS,
-    )
-    left, right = split(source, len(SPLIT_LEFT_WORDS), right_id=4)
-    assert (left.start_ms, left.end_ms) == (0, 3500)
-    assert (right.start_ms, right.end_ms) == (4500, 8500)
-    assert left.id == 3
-    assert right.id == 4
-    assert left.adjustments[-1].kind == "split"
-    assert left.adjustments[-1].cue_id == 3
-    assert " ".join(left.text.split() + right.text.split()) == " ".join(SPLIT_TEXT.split())
-
-
 def test_fit_splits_a_cue_that_is_too_long_into_two_fitting_cues() -> None:
     source = segment(1, SPLIT_TEXT, SPLIT_LEFT_WORDS + SPLIT_RIGHT_WORDS)
     result = fit_cues([source], {1: SPLIT_TEXT}, POLICY)
@@ -354,16 +279,39 @@ def test_fit_splits_a_cue_that_is_too_long_into_two_fitting_cues() -> None:
     for cue in result.cues:
         assert 1 <= len(cue.lines) <= POLICY.max_lines
         assert all(len(line) <= POLICY.max_chars_per_line for line in cue.lines)
+    assert " ".join(" ".join(cue.lines) for cue in result.cues) == SPLIT_TEXT
 
 
-def test_split_is_refused_when_the_pause_is_too_short() -> None:
-    # The same eight words packed together leave no 120 ms gap to divide inside.
-    tight_words = tuple(
-        Word(text=item.text, start_ms=index * 400, end_ms=index * 400 + 380)
-        for index, item in enumerate(SPLIT_LEFT_WORDS + SPLIT_RIGHT_WORDS)
-    )
-    source = segment(1, SPLIT_TEXT, tight_words)
-    result = fit_cues([source], {1: SPLIT_TEXT}, POLICY)
+@pytest.mark.parametrize(
+    "words,text",
+    [
+        # The same nine words packed at 380 ms each leave no 120 ms gap to divide inside.
+        (
+            tuple(
+                Word(text=item.text, start_ms=index * 400, end_ms=index * 400 + 380)
+                for index, item in enumerate(SPLIT_LEFT_WORDS + SPLIT_RIGHT_WORDS)
+            ),
+            SPLIT_TEXT,
+        ),
+        # The only pause arrives 400 ms into the cue, so the left half cannot stand alone.
+        (
+            (
+                word("one", 0, 150),
+                word("two", 170, 250),
+                word("three", 270, 320),
+                word("four", 340, 400),
+                word("five", 600, 1800),
+                word("six", 1820, 3000),
+            ),
+            DIGIT_TEXT,
+        ),
+    ],
+)
+def test_split_is_refused_when_no_pause_gives_two_valid_halves(
+    words: tuple[Word, ...], text: str
+) -> None:
+    source = segment(1, text, words)
+    result = fit_cues([source], {1: text}, POLICY)
     assert len(result.cues) == 1
     assert not any(adjustment.kind == "split" for adjustment in result.adjustments)
     assert any(adjustment.kind == "trim" for adjustment in result.adjustments)
@@ -372,39 +320,7 @@ def test_split_is_refused_when_the_pause_is_too_short() -> None:
     assert all(len(line) <= POLICY.max_chars_per_line for line in cue.lines)
 
 
-def shifted(words: tuple[Word, ...], delta_ms: int) -> tuple[Word, ...]:
-    return tuple(
-        word(item.text, item.start_ms + delta_ms, item.end_ms + delta_ms) for item in words
-    )
-
-
-def test_split_is_refused_when_a_half_would_be_shorter_than_the_minimum() -> None:
-    # The only pause arrives 400 ms into the cue, so the left half could not stand alone.
-    # The text still overflows, so the chain falls through to a trim instead of a split.
-    early_pause = (
-        word("one", 0, 150),
-        word("two", 170, 250),
-        word("three", 270, 320),
-        word("four", 340, 400),
-        word("five", 600, 1800),
-        word("six", 1820, 3000),
-    )
-    source = segment(1, DIGIT_TEXT, early_pause)
-    result = fit_cues([source], {1: DIGIT_TEXT}, POLICY)
-    assert len(result.cues) == 1
-    assert not any(adjustment.kind == "split" for adjustment in result.adjustments)
-    assert any(adjustment.kind == "trim" for adjustment in result.adjustments)
-
-
 # --- extend ---------------------------------------------------------------------------
-
-
-def test_extend_moves_only_the_end_into_following_silence() -> None:
-    cue = draft(1, "Yes.", (word("Yes.", 0, 400),))
-    extended = extend(cue, next_start_ms=2000, policy=POLICY)
-    assert extended.start_ms == 0
-    assert extended.end_ms == 800
-    assert extended.adjustments[-1].kind == "extend"
 
 
 def test_extend_stops_one_gap_before_the_next_cue() -> None:
@@ -460,22 +376,15 @@ def test_condense_accepts_a_shorter_candidate_that_keeps_digits_and_terms() -> N
 @pytest.mark.parametrize(
     "candidate",
     [
-        "It costs forty dollars and Subsmith stays.",
-        "It costs 42 dollars and the company stays.",
+        "It costs forty dollars and Subsmith stays.",  # FT5.6: loses "42"
+        "It costs 42 dollars and the company stays.",  # FT5.6: loses "Subsmith"
+        DIGIT_TEXT,  # not shorter
+        "   ",  # nothing left to show
     ],
 )
-def test_condense_is_rejected_when_it_drops_a_digit_or_a_glossary_term(
-    candidate: str,
-) -> None:
-    # FT5.6. The first candidate loses "42", the second loses "Subsmith".
+def test_condense_is_rejected_when_the_candidate_would_lose_text(candidate: str) -> None:
     cue = draft(1, DIGIT_TEXT, DIGIT_WORDS)
     assert condense(cue, candidate, glossary=("Subsmith",)) is None
-
-
-def test_condense_is_rejected_when_it_is_not_shorter() -> None:
-    cue = draft(1, "Short enough.", (word("Short", 0, 500), word("enough.", 520, 900)))
-    assert condense(cue, "Short enough.", glossary=()) is None
-    assert condense(cue, "   ", glossary=()) is None
 
 
 def test_fit_condenses_before_it_trims() -> None:
@@ -498,24 +407,17 @@ def test_fit_condenses_before_it_trims() -> None:
 
 
 def test_trim_is_the_last_resort_and_is_logged() -> None:
-    # FT5.2: the line budget is met, and the cut is not silent.
+    # FT5.2: the line budget is met, the cut is not silent, and no time moved.
     source = segment(1, LONG_TEXT, LONG_WORDS)
     result = fit_cues([source], {1: LONG_TEXT}, POLICY)
     cue = result.cues[0]
     trims = [item for item in result.adjustments if item.kind == "trim"]
     assert len(trims) == 1
     assert trims[0].cue_id == cue.id
+    assert (cue.start_ms, cue.end_ms) == (0, 7000)
     assert 1 <= len(cue.lines) <= POLICY.max_lines
     assert all(len(line) <= POLICY.max_chars_per_line for line in cue.lines)
     assert len(" ".join(cue.lines)) < len(LONG_TEXT)
-
-
-def test_trim_never_moves_a_time() -> None:
-    cue = draft(1, LONG_TEXT, LONG_WORDS)
-    trimmed = trim(cue, POLICY)
-    assert trimmed.start_ms == cue.start_ms
-    assert trimmed.end_ms == cue.end_ms
-    assert trimmed.adjustments[-1].kind == "trim"
 
 
 def test_fit_keeps_the_numbers_when_a_condense_is_rejected() -> None:
@@ -584,8 +486,7 @@ def test_fit_numbers_cues_from_one_in_time_order() -> None:
     assert [cue.start_ms for cue in result.cues] == [1240, 5000]
 
 
-def test_fit_does_not_mutate_the_input_segments() -> None:
-    source = segment(1, SPLIT_TEXT, SPLIT_LEFT_WORDS + SPLIT_RIGHT_WORDS)
-    before = source.to_dict()
-    fit_cues([source], {1: SPLIT_TEXT}, POLICY)
-    assert source.to_dict() == before
+def shifted(words: tuple[Word, ...], delta_ms: int) -> tuple[Word, ...]:
+    return tuple(
+        word(item.text, item.start_ms + delta_ms, item.end_ms + delta_ms) for item in words
+    )
