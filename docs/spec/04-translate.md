@@ -39,8 +39,9 @@ The model produces no timestamps. Timing is untouched by this lane.
 - XL4.3 A response with an extra id, a renumbered id, or non-string values is rejected
   before it reaches `translated.json`.
 - XL4.4 No request or response contains a timestamp field.
-- XL4.5 Endpoint, model, and key come from settings or environment, and a base URL with
-  a path prefix (for example `/v1`) works unchanged.
+- XL4.5 Endpoint, model, and key come from the `[translate]` settings table, each of which
+  may be written as `{env:NAME}` or `{file:PATH}` and is resolved before the first request,
+  and a base URL with a path prefix (for example `/v1`) works unchanged.
 - XL4.6 A chunk that fails permanently is recorded with its ids and the job continues
   to the fit stage with those cues in the source language, flagged in the QA report.
 - XL4.7 A canned-response fake translator satisfies every assertion above with no
