@@ -49,7 +49,6 @@ from subsmith.pipeline.protocols import TermNominator, Transcriber, Translator
 from subsmith.pipeline.srt import write_srt
 from subsmith.pipeline.translate import TRANSLATED_FILENAME, TranslationResult, translate_segments
 from subsmith.pipeline.types import (
-    MAX_DIALOGUE_LINES,
     PASS_ONE,
     PASS_TWO,
     JobConfig,
@@ -228,7 +227,7 @@ def _run_job(
     )
     report("translate")
 
-    policy = CuePolicy(max_lines=MAX_DIALOGUE_LINES, **pair.target.cue.model_dump())
+    policy = CuePolicy(**pair.target.cue.model_dump())
     fitted = fit_cues(
         segments,
         translation.translations,

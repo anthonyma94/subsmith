@@ -17,11 +17,10 @@ import pytest
 
 from subsmith.pipeline.cues import CuePolicy, fit_cues
 from subsmith.pipeline.srt import render_srt
-from subsmith.pipeline.types import Segment, Word
+from subsmith.pipeline.types import MAX_DIALOGUE_LINES, Segment, Word
 
 POLICY = CuePolicy(
     max_chars_per_line=42,
-    max_lines=2,
     max_cps=21.0,
     min_duration_ms=800,
     max_duration_ms=7000,
@@ -29,7 +28,6 @@ POLICY = CuePolicy(
 
 NARROW = CuePolicy(
     max_chars_per_line=12,
-    max_lines=2,
     max_cps=21.0,
     min_duration_ms=800,
     max_duration_ms=7000,
@@ -150,7 +148,7 @@ def test_a_two_speaker_cue_keeps_the_whole_fit_invariants() -> None:
         assert earlier.end_ms <= later.start_ms
     for cue in result.cues:
         assert cue.end_ms > cue.start_ms
-        assert len(cue.lines) <= POLICY.max_lines
+        assert len(cue.lines) <= MAX_DIALOGUE_LINES
         assert all(len(line) <= POLICY.max_chars_per_line for line in cue.lines)
 
 
