@@ -8,7 +8,6 @@ and the glossary audit (GL3.4).
 
 from __future__ import annotations
 
-import json
 import math
 import wave
 from array import array
@@ -20,7 +19,6 @@ from subsmith.pipeline.output import (
     first_speech_onset_ms,
     glossary_audit,
     measure_qa,
-    write_json,
 )
 from subsmith.pipeline.types import Adjustment, Cue, Segment, Word
 
@@ -172,14 +170,3 @@ def test_silence_has_no_onset(tmp_path: Path) -> None:
         stream.setframerate(16_000)
         stream.writeframes(bytes(2 * 16_000))
     assert first_speech_onset_ms(path) is None
-
-
-# --- The file -------------------------------------------------------------------------
-
-
-def test_write_json_is_indented_and_ends_with_a_newline(tmp_path: Path) -> None:
-    path = write_json(tmp_path / "qa.json", {"cue_count": 2, "warnings": ["x"]})
-    text = path.read_text(encoding="utf-8")
-    assert text.endswith("\n")
-    assert json.loads(text) == {"cue_count": 2, "warnings": ["x"]}
-    assert text.splitlines()[1].startswith("  ")

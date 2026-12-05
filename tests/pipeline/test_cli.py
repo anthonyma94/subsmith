@@ -146,11 +146,6 @@ def test_a_translator_is_built_from_the_three_environment_variables() -> None:
     assert translator.client.model == "some-model"
 
 
-def test_a_missing_endpoint_names_all_three_variables() -> None:
-    with pytest.raises(Exception, match=f"{BASE_URL_ENV}.*{API_KEY_ENV}.*{MODEL_ENV}"):
-        build_translator(load_pair("ko", "en"), {})
-
-
 def test_a_job_with_no_endpoint_configured_exits_two_naming_the_variables(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -165,7 +160,8 @@ def test_a_job_with_no_endpoint_configured_exits_two_naming_the_variables(
     )
     err = capsys.readouterr().err
     assert code == 2
-    assert BASE_URL_ENV in err
+    for name in (BASE_URL_ENV, API_KEY_ENV, MODEL_ENV):
+        assert name in err
     assert not (job.job_dir / "input.en.srt").exists()
 
 

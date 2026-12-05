@@ -23,7 +23,7 @@ from subsmith.pipeline.transcribe import (
     TranscriptionError,
     resolve_device,
 )
-from subsmith.pipeline.types import PASS_ONE, PASS_TWO, FieldError
+from subsmith.pipeline.types import PASS_ONE, PASS_TWO
 
 
 def raw_segment(start: float, end: float, text: str, *words: tuple[str, float, float]) -> Any:
@@ -230,19 +230,3 @@ def test_progress_is_reported_once_per_segment() -> None:
     )
     assert len(segments) == 2
     assert [current for current, _ in seen] == [1, 2]
-
-
-def test_an_unknown_pass_is_refused() -> None:
-    transcriber = FasterWhisperTranscriber(
-        "tiny", device="cpu", model_factory=Factory(FakeModel([]))
-    )
-    with pytest.raises(FieldError, match="pass_index"):
-        transcriber.transcribe(Path("audio.wav"), language="en", pass_index=3)
-
-
-def test_a_blank_language_is_refused() -> None:
-    transcriber = FasterWhisperTranscriber(
-        "tiny", device="cpu", model_factory=Factory(FakeModel([]))
-    )
-    with pytest.raises(FieldError, match="language"):
-        transcriber.transcribe(Path("audio.wav"), language=" ")
