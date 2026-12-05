@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from subsmith.languages.profile import LanguagePair
+from subsmith.paths import JobLock, JobLockedError
 from subsmith.pipeline.cues import CondenseHook, CuePolicy, FitResult, fit_cues
 from subsmith.pipeline.glossary import (
     GLOSSARY_FILENAME,
@@ -142,7 +143,7 @@ def _reporter(on_stage: StageCallback | None) -> Callable[[str], None]:
     return report
 
 
-def run_job(
+def _run_job(
     job: JobConfig,
     *,
     transcriber: Transcriber,
@@ -153,11 +154,6 @@ def run_job(
     on_stage: StageCallback | None = None,
 ) -> RunResult:
     """Run the whole chain for one job description and return what it wrote."""
-    if job.source_lang != pair.source.tag or job.target_lang != pair.target.tag:
-        raise RunError(
-            f"the job asks for {job.source_lang}->{job.target_lang}, but this pair is"
-            f" {pair.source.tag}->{pair.target.tag}"
-        )
     job_dir = job.job_dir
     job_dir.mkdir(parents=True, exist_ok=True)
     report = _reporter(on_stage)
@@ -263,6 +259,38 @@ def run_job(
         qa_path=qa_path,
         disagreements=disagreements,
     )
+
+
+def run_job(
+    job: JobConfig,
+    *,
+    transcriber: Transcriber,
+    translator: Translator,
+    pair: LanguagePair,
+    runner: Runner | None = None,
+    condenser: CondenseHook | None = None,
+    on_stage: StageCallback | None = None,
+) -> RunResult:
+    """Run one job under its directory's lock, refusing a second live run."""
+    if job.source_lang != pair.source.tag or job.target_lang != pair.target.tag:
+        raise RunError(
+            f"the job asks for {job.source_lang}->{job.target_lang}, but this pair is"
+            f" {pair.source.tag}->{pair.target.tag}"
+        )
+    job.job_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        with JobLock(job.job_dir):
+            return _run_job(
+                job,
+                transcriber=transcriber,
+                translator=translator,
+                pair=pair,
+                runner=runner,
+                condenser=condenser,
+                on_stage=on_stage,
+            )
+    except JobLockedError as error:
+        raise RunError(str(error)) from error
 
 
 __all__ = [

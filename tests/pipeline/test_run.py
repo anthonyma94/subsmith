@@ -19,7 +19,8 @@ from pathlib import Path
 import pytest
 
 from subsmith.languages.profile import load_pair
-from subsmith.pipeline.run import EmptyTranscriptError, RunResult, merge_passes, run_job
+from subsmith.paths import JobLock
+from subsmith.pipeline.run import EmptyTranscriptError, RunError, RunResult, merge_passes, run_job
 from subsmith.pipeline.srt import SrtExistsError
 from subsmith.pipeline.types import JobConfig, Segment
 from tests.fakes import (
@@ -97,6 +98,20 @@ def test_a_run_leaves_every_artifact_the_design_lists(source: Path, tmp_path: Pa
     assert result.qa_path == result.job.job_dir / "qa.json"
 
 
+def test_a_second_run_on_the_same_job_directory_is_refused(source: Path, tmp_path: Path) -> None:
+    job = make_job(source, tmp_path)
+    job.job_dir.mkdir(parents=True, exist_ok=True)
+    lock = JobLock(job.job_dir)
+    lock.acquire()
+    try:
+        with pytest.raises(RunError, match="another run holds"):
+            run(job)
+    finally:
+        lock.release()
+    result, _ = run(job)
+    assert result.srt_path.is_file()
+
+
 def test_the_stages_run_in_order_and_transcribing_happens_twice(
     source: Path, tmp_path: Path
 ) -> None:
@@ -149,7 +164,7 @@ def test_the_second_pass_runs_with_the_glossary_hotwords(source: Path, tmp_path:
 
 def test_glossary_tsv_is_written_after_pass_one_with_a_header(source: Path, tmp_path: Path) -> None:
     result, _ = run(make_job(source, tmp_path))
-    lines = (result.job.job_dir / "glossary.tsv").read_text(encoding="utf-8").splitlines()
+    lines = (result.job.job_dir / "glossary.tsv").read_text(encoding="utf-8-sig").splitlines()
     assert lines[0] == "source_term\ttarget_term\tnote"
 
 
