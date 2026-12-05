@@ -322,7 +322,9 @@ def test_a_thirty_second_video_becomes_a_clean_srt_on_cpu(
         assert start >= previous_end
         assert lines and all(line.strip() for line in lines)
         previous_end = end
-        assert end <= FIXTURE_SECONDS * 1000 + 500
+        # A cue may be extended to the profile minimum duration, so its end can sit up to
+        # that minimum past the last word, and the last word can be at the media's edge.
+        assert end <= FIXTURE_SECONDS * 1000 + profile_pair.target.cue.min_duration_ms
 
     # The QA report measures the same cues and names the machine that ran them.
     qa = json.loads((job.job_dir / "qa.json").read_text(encoding="utf-8"))
