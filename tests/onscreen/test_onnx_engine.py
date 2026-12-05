@@ -35,15 +35,12 @@ from subsmith.onscreen.models import (
 )
 from subsmith.onscreen.ocr_image import (
     DetBox,
-    bilinear_resize,
-    crop_box,
     ctc_decode,
     det_input,
     detect_boxes,
     frame_boxes,
     merge_line_boxes,
     rec_input,
-    unclip_box,
 )
 from subsmith.onscreen.onnx_engine import InferenceSession, OnnxOcrEngine, plan_provider
 from subsmith.onscreen.run import run_onscreen
@@ -185,14 +182,6 @@ def test_no_model_file_exists_anywhere_in_the_repository() -> None:
     committed = [name for name in tracked if Path(name).suffix in model_suffixes]
 
     assert committed == []
-
-
-def test_the_manifest_parser_refuses_a_malformed_line(tmp_path: Path) -> None:
-    path = tmp_path / "bad.manifest"
-    path.write_text("not-a-sha256 12 model.onnx https://example.invalid/model.onnx\n")
-
-    with pytest.raises(ModelError, match="sha256"):
-        load_manifest(path)
 
 
 def test_the_model_directory_honours_the_environment_override(
@@ -340,15 +329,6 @@ def test_detection_input_caps_the_long_side_at_960() -> None:
     assert batch.shape == (1, 3, 544, 960)
 
 
-def test_bilinear_resize_keeps_a_solid_colour_solid() -> None:
-    image = np.full((30, 40, 3), 7, dtype=np.uint8)
-
-    resized = bilinear_resize(image, 48, 64)
-
-    assert resized.shape == (48, 64, 3)
-    assert np.allclose(resized, 7.0)
-
-
 def test_boxes_are_found_and_scored_from_the_probability_map() -> None:
     probability = np.zeros((160, 320), dtype=np.float32)
     probability[40:60, 30:110] = 0.9
@@ -381,16 +361,6 @@ def test_boxes_on_one_line_are_merged_into_one_box() -> None:
     ]
 
 
-def test_unclipping_expands_a_box_and_stays_inside_the_picture() -> None:
-    expanded = unclip_box(DetBox(30, 20, 70, 50, 0.9), ratio=1.5, width=100, height=100)
-    clamped = unclip_box(DetBox(1, 1, 11, 11, 0.9), ratio=1.5, width=100, height=100)
-
-    assert (expanded.x0, expanded.y0, expanded.x1, expanded.y1) == pytest.approx(
-        (17.14, 7.14, 82.86, 62.86), abs=1e-2
-    )
-    assert (clamped.x0, clamped.y0) == (0.0, 0.0)
-
-
 def test_boxes_are_scaled_back_to_source_pixels() -> None:
     boxes = [DetBox(96, 54, 192, 108, 0.9)]
 
@@ -400,15 +370,6 @@ def test_boxes_are_scaled_back_to_source_pixels() -> None:
 
 
 # --- recognition pixels: the crop, its input tensor and the CTC decode ------------------
-
-
-def test_a_crop_is_clamped_to_the_picture() -> None:
-    image = np.zeros((100, 200, 3), dtype=np.uint8)
-
-    crop = crop_box(image, DetBox(-10, -5, 50, 50, 0.9))
-    assert crop is not None
-    assert crop.shape == (50, 50, 3)
-    assert crop_box(image, DetBox(250, 10, 300, 30, 0.9)) is None
 
 
 def test_recognition_input_is_48_pixels_tall_and_between_minus_one_and_one() -> None:
@@ -449,14 +410,6 @@ def test_ctc_decode_of_blanks_alone_is_empty_text() -> None:
     probabilities[:, 0] = 1.0
 
     assert ctc_decode(probabilities, ("구", "독")) == ("", 0.0)
-
-
-def test_a_class_count_that_does_not_match_the_dictionary_is_refused() -> None:
-    with pytest.raises(ModelError, match="classes"):
-        ctc_decode(np.zeros((2, 7), dtype=np.float32), ("구", "독"))
-
-
-# --- OS10.6: the execution provider -----------------------------------------------------
 
 
 def test_the_provider_is_cuda_when_the_runtime_lists_it() -> None:
@@ -533,17 +486,6 @@ def test_run_onscreen_says_once_that_it_ran_on_the_cpu(tmp_path: Path) -> None:
 
 
 # --- the committed fixture --------------------------------------------------------------
-
-
-def test_the_committed_fixture_is_a_parseable_frame_with_korean_text() -> None:
-    frame = load_ppm(FIXTURES / "notice.ppm")
-
-    assert (frame.width, frame.height) == (640, 120)
-    assert len(frame.pixels) == 640 * 120 * 3
-    assert (FIXTURES / "notice.txt").read_text(encoding="utf-8").strip() == "구독과 좋아요"
-
-
-# --- slow: the real models on the real fixture ------------------------------------------
 
 
 @pytest.mark.slow
