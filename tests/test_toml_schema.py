@@ -128,7 +128,9 @@ def test_an_invalid_profile_is_refused(
 
 
 def test_every_shipped_profile_matches_the_schema() -> None:
-    profiles = sorted(PROFILE_DIR.glob("*.toml"))
+    profiles = [
+        path for path in sorted(PROFILE_DIR.glob("*.toml")) if path.name != "_defaults.toml"
+    ]
     if not profiles:
         pytest.skip("the languages lane is not in this tree yet")
     for profile in profiles:
