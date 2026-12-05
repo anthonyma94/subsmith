@@ -31,7 +31,7 @@ from typing import Any
 
 import pytest
 
-from subsmith.languages.profile import PROFILE_DIR, LanguagePair, load_pair
+from subsmith.languages.profile import DEFAULTS_FILE, PROFILE_DIR, LanguagePair, load_pair
 from subsmith.pipeline.glossary import GLOSSARY_FILENAME
 from subsmith.pipeline.protocols import TranslationRequest
 from subsmith.pipeline.run import run_job
@@ -238,6 +238,9 @@ def profile_pair(tmp_path_factory: pytest.TempPathFactory) -> LanguagePair:
     )
     (directory / "en.toml").write_text(english, encoding="utf-8")
     (directory / "ko.toml").write_text(korean, encoding="utf-8")
+    (directory / DEFAULTS_FILE).write_text(
+        (PROFILE_DIR / DEFAULTS_FILE).read_text(encoding="utf-8"), encoding="utf-8"
+    )
     return load_pair("en", "ko", directory=directory)
 
 
