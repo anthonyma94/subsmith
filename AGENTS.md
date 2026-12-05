@@ -23,6 +23,23 @@ PATH="$PWD/.venv/bin:$PATH" make check
 VIRTUAL_ENV=.venv uv pip install -e '.[dev]'
 ```
 
+## Code and tests
+
+The shared coding standards are the default; this section records only what is true here.
+
+- mypy is the typing gate and runs over `src` and `tests`, so every def is annotated.
+  Never relax `disallow_untyped_defs` to land a change.
+- Ruff is the only formatter and linter. `T20` (print), `PT` (pytest mistakes) and
+  `RUF100` (unused noqa) are candidates once the suite is clean under them; enabling a
+  rule is its own change.
+- A test is named after the acceptance assertion it protects (`OUT6.1`, `FT5.7`), not
+  the function under test. A changed function is not a test obligation; an assertion is.
+- Speech and translation stay behind the protocols with the fakes in `tests/fakes.py`:
+  no network, no API key and no GPU in the default suite. `slow` and `gpu` mark the
+  exceptions.
+- Python 3.14 syntax: `list[str]`, `X | None`, no `from __future__ import annotations`.
+- No coverage gate and no test-count target.
+
 ## Ownership lanes
 
 | lane | paths | notes |
@@ -30,7 +47,7 @@ VIRTUAL_ENV=.venv uv pip install -e '.[dev]'
 | contract | `SPEC.md`, `docs/spec/`, `AGENTS.md`, `Makefile`, `scripts/check.sh` | changing an acceptance assertion needs maintainer agreement |
 | pipeline | `src/subsmith/pipeline/`, `tests/pipeline/` | pure functions, no Qt imports |
 | onscreen | `src/subsmith/onscreen/`, `tests/onscreen/` | OCR adapters behind a protocol; models are fetched, never committed |
-| languages | `src/subsmith/languages/profiles/*.toml` | data only; adding a language is a TOML file and needs no test edit |
+| languages | `src/subsmith/languages/` | one TOML file per language under `profiles/`, named by its tag, plus the loader and registry; data only in the files |
 | worker | `src/subsmith/worker/` | process boundary, JSON-lines protocol |
 | ui | `src/subsmith/ui/` | Qt widgets only, no pipeline logic |
 | packaging | `packaging/`, `.github/workflows/`, `flake.nix` | release artifacts |
@@ -53,4 +70,11 @@ VIRTUAL_ENV=.venv uv pip install -e '.[dev]'
 - No silent truncation. Every trim and every condense is logged with its cue id.
 - No network in tests. Speech and translation go behind protocols with fakes.
 - Never commit a model file, an audio file, or a generated SRT.
+- A user-editable TOML names its JSON Schema with a `#:schema` directive on its first
+  line, and CI validates it. TOML has no schema key of its own, so the directive is a
+  comment that editors read and the loader ignores.
+- A language profile is named by its canonical lowercase BCP 47 tag, and the tag is its
+  identity: filenames, settings keys and deliverables all use it. The only codes a profile
+  stores are the ones that differ from the tag, under `[codes]`: `whisper` for the model's
+  token and `aliases` for the spellings containers write. No ISO code is stored.
 - Never push to the default branch. Branch, push, open a PR, a human merges.

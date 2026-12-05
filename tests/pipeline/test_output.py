@@ -1,0 +1,177 @@
+"""QA: the numbers that turn "the subtitles look off" into a measurement (OUT6.4).
+
+The report is the only place drift is visible after a run, so every field here is
+computed from the finished cues and the recognized words, never from a stage's own
+claim about what it did. `qa.json` also carries the device and model that ran (TR2.5)
+and the glossary audit (GL3.4).
+"""
+
+from __future__ import annotations
+
+import math
+import wave
+from array import array
+from pathlib import Path
+
+import pytest
+
+from subsmith.pipeline.output import (
+    first_speech_onset_ms,
+    glossary_audit,
+    measure_qa,
+)
+from subsmith.pipeline.types import Adjustment, Cue, Segment, Word
+
+
+def segment(id: int, text: str, *words: tuple[str, int, int]) -> Segment:
+    return Segment(
+        id=id,
+        start_ms=words[0][1],
+        end_ms=words[-1][2],
+        text=text,
+        words=tuple(Word(text=text, start_ms=start, end_ms=end) for text, start, end in words),
+    )
+
+
+SEGMENTS = (
+    segment(1, "hello there", ("hello", 1000, 1500), ("there", 1600, 2000)),
+    segment(2, "Minjun left", ("Minjun", 2000, 2500), ("left", 2600, 3000)),
+)
+
+
+def cue(
+    id: int, start_ms: int, end_ms: int, *lines: str, adjustments: tuple[Adjustment, ...] = ()
+) -> Cue:
+    return Cue(id=id, start_ms=start_ms, end_ms=end_ms, lines=lines, adjustments=adjustments)
+
+
+# --- The measurement ------------------------------------------------------------------
+
+
+def test_cue_and_duration_counts_come_from_the_cues() -> None:
+    qa = measure_qa(
+        [cue(1, 1000, 2000, "안녕하세요"), cue(2, 2000, 3000, "거기")],
+        SEGMENTS,
+        device="cpu",
+        model="tiny",
+    )
+    assert qa["cue_count"] == 2
+    assert qa["covered_duration_ms"] == 2000
+    assert qa["first_cue_start_ms"] == 1000
+    assert qa["longest_line"] == len("안녕하세요")
+    assert qa["device"] == "cpu"
+    assert qa["model"] == "tiny"
+
+
+def test_average_characters_per_second_is_the_mean_over_cues() -> None:
+    qa = measure_qa(
+        [cue(1, 0, 1000, "abcde"), cue(2, 1000, 2000, "ab")], (), device="cpu", model="tiny"
+    )
+    assert qa["average_cps"] == pytest.approx((5.0 + 2.0) / 2)
+
+
+def test_an_overlapping_pair_is_counted() -> None:
+    qa = measure_qa([cue(1, 0, 2000, "a"), cue(2, 1500, 3000, "b")], (), device="cpu", model="x")
+    assert qa["overlap_count"] == 1
+
+
+def test_a_cue_edge_at_the_previous_end_is_not_an_overlap() -> None:
+    qa = measure_qa([cue(1, 0, 2000, "a"), cue(2, 2000, 3000, "b")], (), device="cpu", model="x")
+    assert qa["overlap_count"] == 0
+
+
+def test_the_cue_to_word_delta_measures_the_furthest_edge() -> None:
+    # Cue one starts on its first word and ends 150 ms past its last: an extension.
+    qa = measure_qa([cue(1, 1000, 2150, "안녕")], SEGMENTS[:1], device="cpu", model="tiny")
+    assert qa["max_cue_to_word_delta_ms"] == 150
+
+
+def test_trims_and_condenses_are_counted_from_the_cue_log() -> None:
+    trimmed = cue(
+        1, 0, 1000, "짧게", adjustments=(Adjustment(kind="trim", cue_id=1, detail="cut"),)
+    )
+    condensed = cue(2, 1000, 2000, "짧게 더", adjustments=(Adjustment(kind="condense", cue_id=2),))
+    qa = measure_qa([trimmed, condensed], (), device="cpu", model="tiny")
+    assert (qa["trims"], qa["condenses"]) == (1, 1)
+
+
+def test_untranslated_lines_and_pass_disagreements_are_reported() -> None:
+    qa = measure_qa(
+        [cue(1, 0, 1000, "a")],
+        (),
+        device="cpu",
+        model="tiny",
+        untranslated=(4,),
+        disagreements=(2,),
+    )
+    assert qa["untranslated_count"] == 1
+    assert qa["pass_disagreements"] == [2]
+
+
+def test_an_empty_run_reports_zero_rather_than_a_crash() -> None:
+    qa = measure_qa([], (), device="cpu", model="tiny")
+    assert qa["cue_count"] == 0
+    assert qa["average_cps"] == 0.0
+    assert qa["max_cue_to_word_delta_ms"] == 0
+
+
+def test_a_glossary_nomination_warning_is_reported() -> None:
+    qa = measure_qa([], (), device="cpu", model="tiny", glossary_warning="the endpoint refused")
+    assert qa["glossary_warning"] == "the endpoint refused"
+
+
+# --- GL3.4: the glossary audit --------------------------------------------------------
+
+
+def test_a_source_term_missing_its_target_is_flagged_by_cue() -> None:
+    warnings = glossary_audit(
+        [cue(1, 2000, 3000, "그는 떠났다")],
+        SEGMENTS,
+        (("Minjun", "민준"),),
+    )
+    assert warnings == ("cue 1: Minjun should read 민준",)
+
+
+def test_a_source_term_with_its_target_present_is_not_flagged() -> None:
+    warnings = glossary_audit(
+        [cue(1, 2000, 3000, "민준은 떠났다")], SEGMENTS, (("Minjun", "민준"),)
+    )
+    assert warnings == ()
+
+
+def test_a_term_with_no_target_is_context_only_and_never_flagged() -> None:
+    warnings = glossary_audit([cue(1, 2000, 3000, "그는 떠났다")], SEGMENTS, (("Minjun", ""),))
+    assert warnings == ()
+
+
+# --- Energy onset: a measurement, not speech detection --------------------------------
+
+
+def write_wav(path: Path, *, lead_ms: int, tone_ms: int = 400, rate: int = 16_000) -> Path:
+    """`lead_ms` of silence then a 440 Hz tone, 16 kHz mono s16le."""
+    samples = array("h", bytes(2 * (lead_ms * rate // 1000)))
+    for index in range(tone_ms * rate // 1000):
+        samples.append(int(12_000 * math.sin(2 * math.pi * 440 * index / rate)))
+    with wave.open(str(path), "wb") as stream:
+        stream.setnchannels(1)
+        stream.setsampwidth(2)
+        stream.setframerate(rate)
+        stream.writeframes(samples.tobytes())
+    return path
+
+
+def test_onset_is_the_first_window_above_the_energy_threshold(tmp_path: Path) -> None:
+    path = write_wav(tmp_path / "onset.wav", lead_ms=500)
+    onset = first_speech_onset_ms(path)
+    assert onset is not None
+    assert 480 <= onset <= 540
+
+
+def test_silence_has_no_onset(tmp_path: Path) -> None:
+    path = tmp_path / "silence.wav"
+    with wave.open(str(path), "wb") as stream:
+        stream.setnchannels(1)
+        stream.setsampwidth(2)
+        stream.setframerate(16_000)
+        stream.writeframes(bytes(2 * 16_000))
+    assert first_speech_onset_ms(path) is None

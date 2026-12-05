@@ -23,6 +23,15 @@ execution. The Windows build lists them as an optional download, and the app rep
 clear message when GPU libraries are missing and falls back to CPU. Models are never
 bundled; they download on first use into the app data directory.
 
+App data lives under one `subsmith` directory per platform. `platformdirs` is called with
+`appname="subsmith"` and `appauthor=False`, so Windows gets `%LOCALAPPDATA%\subsmith`
+rather than a vendor level or a repeated app name, and Linux gets the XDG data, config
+and state roots (`~/.local/share/subsmith`, `~/.config/subsmith`,
+`~/.local/state/subsmith`). The leaves are `settings.toml`, `jobs/`, `models/` and
+`logs/`; job directories are generated 32 character hex ids and carry a lock. Models
+download under `models/`, never a separate cache root. Nothing is written beside the
+executable, which on Windows is read-only under `Program Files`.
+
 CI matrix: `windows-latest` and `ubuntu-latest`, each running `make check` and then the
 build. macOS is absent until asked for.
 
@@ -41,3 +50,6 @@ nixpkgs. `python3Packages.pyside6` is available in nixpkgs.
 - PK9.6 `make check` runs in CI on both runners and its exit code gates the build.
 - PK9.7 The Linux artifact declares its webkit or Qt dependency set in the release notes,
   or bundles it; the choice is stated, not implied.
+- PK9.8 The app writes only under one `subsmith` directory per platform
+  (`%LOCALAPPDATA%\subsmith` on Windows; the XDG data, config and state roots on Linux),
+  with no vendor level and no state beside the executable.
