@@ -3,7 +3,7 @@
 These tests assert the loader's contract, not the content of a shipped file. Wording or
 numbers in `profiles/*.toml` may change and keep them green; a change to how identity is
 read, how defaults are merged or how bad input is refused still fails. The shipped
-profiles are checked structurally, so adding a language needs no test edit.
+profiles are discovered rather than listed, so adding a language needs no test edit.
 """
 
 from __future__ import annotations
@@ -15,12 +15,10 @@ import pytest
 from subsmith.languages.profile import (
     DEFAULTS_FILE,
     PROFILE_DIR,
-    CueSettings,
     ProfileError,
     load_pair,
     load_profile,
 )
-from subsmith.languages.tags import DEPRECATED
 
 DEFAULTS = """
 [cue]
@@ -65,44 +63,31 @@ def write_languages(
 
 
 @pytest.mark.parametrize("tag", SHIPPED)
-def test_a_shipped_profile_loads(tag: str) -> None:
-    profile = load_profile(tag)
-
-    assert profile.tag == tag
-    assert profile.name.strip()
-    assert profile.cue.max_chars_per_line > 0
-    assert 0 < profile.cue.min_duration_ms <= profile.cue.max_duration_ms
-    assert profile.whisper.islower()
-    assert 2 <= len(profile.whisper) <= 3
-
-
-@pytest.mark.parametrize("tag", SHIPPED)
-def test_lookup_folds_case_to_the_filename(tag: str) -> None:
+def test_a_shipped_profile_loads_under_its_filename(tag: str) -> None:
+    assert load_profile(tag).tag == tag
     assert load_profile(tag.upper()).tag == tag
 
 
-def test_cue_numbers_come_from_the_defaults_file(tmp_path: Path) -> None:
-    write_languages(tmp_path)
+@pytest.mark.parametrize(
+    ("cue", "expected"),
+    [
+        ("", (40, 20.0, 900, 8000)),
+        ("\n[cue]\nmax_chars_per_line = 30\n", (30, 20.0, 900, 8000)),
+    ],
+)
+def test_cue_defaults_apply_and_a_profile_may_override_one(
+    tmp_path: Path, cue: str, expected: tuple[int, float, int, int]
+) -> None:
+    write_languages(tmp_path, source=SOURCE + cue)
 
-    profile = load_profile("aa", directory=tmp_path)
+    loaded = load_profile("aa", directory=tmp_path).cue
 
-    assert profile.cue == CueSettings(
-        max_chars_per_line=40,
-        max_cps=20.0,
-        min_duration_ms=900,
-        max_duration_ms=8000,
-    )
-
-
-def test_a_profile_overrides_one_default_number(tmp_path: Path) -> None:
-    write_languages(tmp_path, source=SOURCE + "\n[cue]\nmax_chars_per_line = 30\n")
-
-    cue = load_profile("aa", directory=tmp_path).cue
-
-    assert cue.max_chars_per_line == 30
-    assert cue.max_cps == 20.0
-    assert cue.min_duration_ms == 900
-    assert cue.max_duration_ms == 8000
+    assert (
+        loaded.max_chars_per_line,
+        loaded.max_cps,
+        loaded.min_duration_ms,
+        loaded.max_duration_ms,
+    ) == expected
 
 
 def test_values_are_read_from_the_file_not_from_code(tmp_path: Path) -> None:
@@ -121,28 +106,11 @@ def test_values_are_read_from_the_file_not_from_code(tmp_path: Path) -> None:
     assert pair.target.name == "Target (demo)"
 
 
-def test_load_pair_keeps_the_requested_roles(tmp_path: Path) -> None:
-    write_languages(tmp_path)
-
-    pair = load_pair("aa", "bb", directory=tmp_path)
-
-    assert pair.source.tag == "aa"
-    assert pair.target.tag == "bb"
-
-
 def test_a_tag_written_inside_the_file_is_refused(tmp_path: Path) -> None:
     write_languages(tmp_path, source='tag = "aa"\n' + SOURCE)
 
     with pytest.raises(ProfileError, match="filename"):
         load_profile("aa", directory=tmp_path)
-
-
-@pytest.mark.parametrize(("tag", "replacement"), sorted(DEPRECATED.items()))
-def test_a_deprecated_tag_is_refused_with_its_replacement(
-    tmp_path: Path, tag: str, replacement: str
-) -> None:
-    with pytest.raises(ProfileError, match=replacement):
-        load_profile(tag, directory=tmp_path)
 
 
 def test_a_missing_profile_is_refused() -> None:

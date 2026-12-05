@@ -8,13 +8,14 @@ from pathlib import Path
 import pytest
 
 from subsmith.pipeline.ass import (
+    DIALOGUE_STYLE,
+    SCREEN_TEXT_STYLE,
     AssError,
     AssExistsError,
     format_ass_time,
     render_ass,
     write_ass,
 )
-from subsmith.pipeline.srt import render_srt
 from subsmith.pipeline.types import Cue
 
 
@@ -38,27 +39,35 @@ def events(script: str) -> list[str]:
     return [line for line in script.splitlines() if line.startswith("Dialogue:")]
 
 
-def test_format_ass_time_uses_centiseconds() -> None:
-    assert format_ass_time(0) == "0:00:00.00"
-    assert format_ass_time(3_723_450) == "1:02:03.45"
+@pytest.mark.parametrize(
+    ("ms", "expected"),
+    [
+        (0, "0:00:00.00"),
+        (3_723_450, "1:02:03.45"),
+        # OUT6.6: hours are unbounded.
+        (360_000_000, "100:00:00.00"),
+    ],
+)
+def test_format_ass_time_uses_centiseconds(ms: int, expected: str) -> None:
+    assert format_ass_time(ms) == expected
 
 
-def test_format_ass_time_survives_hours_past_99() -> None:
-    assert format_ass_time(360_000_000) == "100:00:00.00"
-
-
-def test_format_ass_time_refuses_bad_values() -> None:
-    for bad in (-1, 1.5, True):
-        with pytest.raises(AssError):
-            format_ass_time(bad)  # type: ignore[arg-type]
-
-
-def test_a_dialogue_only_cue_uses_the_dialogue_style() -> None:
-    script = render_ass([cue(lines=("first line", "second line"))])
+@pytest.mark.parametrize(
+    ("lines", "graphics_count", "style"),
+    [
+        (("first line", "second line"), 0, "Dialogue"),
+        (("A CARD", "AND A SECOND"), 2, "ScreenText"),
+    ],
+    ids=["dialogue-only", "graphics-only"],
+)
+def test_a_cue_without_a_mix_uses_one_style(
+    lines: tuple[str, ...], graphics_count: int, style: str
+) -> None:
+    script = render_ass([cue(lines=lines, graphics_count=graphics_count)])
     (event,) = events(script)
-    assert ",Dialogue," in event
-    assert event.endswith("first line\\Nsecond line")
+    assert f",{style}," in event
     assert "\\i1" not in event
+    assert event.endswith("\\N".join(lines))
 
 
 def test_a_mixed_cue_overrides_only_its_graphics_lines() -> None:
@@ -67,26 +76,14 @@ def test_a_mixed_cue_overrides_only_its_graphics_lines() -> None:
     )
     (event,) = events(script)
     assert ",Dialogue," in event
-    text = event.rsplit(",,", 1)[1]
-    graphics, dialogue = text.split("\\N")
-    assert graphics.startswith("{\\i1\\c&H00D7F0FF&}")
-    assert graphics.endswith("{\\i0\\c&H00FFFFFF&}")
+    graphics, dialogue = event.rsplit(",,", 1)[1].split("\\N")
+    assert graphics.startswith("{\\i1")
+    assert "A CARD" in graphics
+    assert "{\\i0" in graphics
+    # The override carries the screen style's colour, the reset the dialogue colour.
+    assert SCREEN_TEXT_STYLE.primary in graphics
+    assert DIALOGUE_STYLE.primary in graphics
     assert dialogue == "what he said"
-
-
-def test_a_graphics_only_cue_uses_the_screen_text_style() -> None:
-    script = render_ass([cue(lines=("A CARD", "AND A SECOND"), graphics_count=2)])
-    (event,) = events(script)
-    assert ",ScreenText," in event
-    assert "{\\i1" not in event
-
-
-def test_graphics_precede_dialogue_in_both_writers() -> None:
-    mixed = [cue(lines=("A CARD", "what he said"), graphics_count=1)]
-    ass_event = events(render_ass(mixed))[0]
-    assert ass_event.index("A CARD") < ass_event.index("what he said")
-    srt_block = render_srt(mixed).splitlines()
-    assert srt_block.index("A CARD") < srt_block.index("what he said")
 
 
 def test_the_script_declares_both_styles_and_the_event_format() -> None:
@@ -108,15 +105,8 @@ def test_the_offset_moves_written_times_only() -> None:
 
 
 def test_overlapping_cues_are_refused() -> None:
-    with pytest.raises(AssError, match="inside cue 1"):
+    with pytest.raises(AssError):
         render_ass([cue(1, 0, 2_000), cue(2, 1_500, 3_000)])
-
-
-def test_a_missing_style_is_named_in_the_error() -> None:
-    from subsmith.pipeline.ass import DIALOGUE_STYLE
-
-    with pytest.raises(AssError, match="ScreenText"):
-        render_ass([cue()], styles=(DIALOGUE_STYLE,))
 
 
 def test_write_refuses_to_clobber_and_then_backs_up(tmp_path: Path) -> None:

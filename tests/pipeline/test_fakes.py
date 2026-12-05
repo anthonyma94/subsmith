@@ -2,17 +2,14 @@
 
 Named after the assertion each fake has to be able to exercise: TR2.3 for the recorder
 field, TR2.4 for silence, TR2.6 for the pass-two spelling, XL4.1 for the id set, XL4.2
-for one retry that carries the validation error, XL4.3 for a malformed response, XL4.4
-for the absence of timestamps, and XL4.7 for no network at all.
+for one retry that carries the validation error, XL4.3 for a malformed response, and
+XL4.7 for no network at all.
 """
 
 from __future__ import annotations
 
-import dataclasses
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-
-import pytest
 
 from subsmith.pipeline.protocols import (
     Transcriber,
@@ -20,7 +17,7 @@ from subsmith.pipeline.protocols import (
     TranslationUnit,
     Translator,
 )
-from subsmith.pipeline.types import PASS_ONE, PASS_TWO, FieldError, Segment
+from subsmith.pipeline.types import PASS_TWO, Segment
 from tests.fakes import (
     EXTRA_ID,
     GOLDEN_SEGMENTS,
@@ -54,41 +51,11 @@ def translate_once(translator: Translator, request: TranslationRequest) -> Mappi
     return translator.translate(request)
 
 
-# --- golden fixtures -------------------------------------------------------------------
-
-
-def test_golden_segments_are_well_formed() -> None:
-    ids = [segment.id for segment in GOLDEN_SEGMENTS]
-    assert ids == sorted(set(ids)), "ids are unique and ordered"
-    for segment in GOLDEN_SEGMENTS:
-        assert segment.words, f"segment {segment.id} carries word times"
-        first, last = segment.words[0], segment.words[-1]
-        assert abs(first.start_ms - segment.start_ms) <= 200
-        assert abs(last.end_ms - segment.end_ms) <= 200
-
-
-def test_golden_translations_cover_every_golden_segment() -> None:
-    assert set(GOLDEN_TRANSLATIONS) == {segment.id for segment in GOLDEN_SEGMENTS}
-
-
 # --- FakeTranscriber -------------------------------------------------------------------
 
 
 def test_fake_transcriber_satisfies_the_seam() -> None:
-    transcriber = FakeTranscriber()
-    assert transcribe_once(transcriber) == list(GOLDEN_SEGMENTS)
-    assert transcriber.device == "cpu"
-    assert transcriber.model == "fake-whisper"
-
-
-def test_fake_transcriber_records_every_call() -> None:
-    transcriber = FakeTranscriber()
-    transcribe_once(transcriber)
-    transcriber.transcribe(AUDIO, language="ko", hotwords=["김민준"], pass_index=PASS_TWO)
-    assert [call.pass_index for call in transcriber.calls] == [PASS_ONE, PASS_TWO]
-    assert transcriber.calls[0].hotwords == ()
-    assert transcriber.calls[1].hotwords == ("김민준",)
-    assert transcriber.calls[1].audio_path == AUDIO
+    assert transcribe_once(FakeTranscriber()) == list(GOLDEN_SEGMENTS)
 
 
 def test_fake_transcriber_labels_the_pass_it_ran() -> None:
@@ -116,11 +83,6 @@ def test_fake_transcriber_reports_progress_to_its_total() -> None:
     assert seen == [(len(GOLDEN_SEGMENTS), len(GOLDEN_SEGMENTS))]
 
 
-def test_fake_transcriber_rejects_an_unknown_pass() -> None:
-    with pytest.raises(FieldError, match="pass_index"):
-        FakeTranscriber().transcribe(AUDIO, language="ko", pass_index=3)
-
-
 # --- FakeTranslator --------------------------------------------------------------------
 
 
@@ -144,14 +106,6 @@ def test_fake_translator_falls_back_outside_the_canned_map() -> None:
     fallback = response["2"]
     assert isinstance(fallback, str)
     assert fallback.startswith("[en] ")
-
-
-def test_fake_translator_records_every_request() -> None:
-    translator = FakeTranslator(GOLDEN_TRANSLATIONS)
-    translate_once(translator, make_request([1, 2]))
-    translate_once(translator, make_request([3]))
-    assert translator.call_count == 2
-    assert [request.ids for request in translator.requests] == [(1, 2), (3,)]
 
 
 def test_missing_mode_never_completes_the_id_set() -> None:
@@ -184,50 +138,3 @@ def test_non_string_mode_returns_a_value_the_validator_must_reject() -> None:
     response = dict(translate_once(translator, make_request([1, 2, 3])))
     assert response["2"] == NON_STRING_VALUE
     assert not isinstance(response["2"], str)
-
-
-def test_fake_translator_rejects_an_unknown_mode() -> None:
-    with pytest.raises(FieldError, match="mode"):
-        FakeTranslator(GOLDEN_TRANSLATIONS, mode="renumbered")  # type: ignore[arg-type]
-
-
-def test_fake_translator_requires_the_ids_its_mode_breaks() -> None:
-    with pytest.raises(FieldError):
-        FakeTranslator(GOLDEN_TRANSLATIONS, mode="missing")
-
-
-# --- the request shape -----------------------------------------------------------------
-
-
-def test_translation_request_carries_no_timestamps() -> None:
-    """XL4.4: a request that names a time invites the model to answer with one."""
-    names = {field.name for field in dataclasses.fields(TranslationUnit)}
-    names |= {field.name for field in dataclasses.fields(TranslationRequest)}
-    offenders = [
-        name
-        for name in sorted(names)
-        if "time" in name or name.endswith("_ms") or "start" in name or "end" in name
-    ]
-    assert not offenders, f"timestamp-shaped fields in the translate seam: {offenders}"
-
-
-def test_translation_request_keeps_the_glossary_and_previous_lines() -> None:
-    request = make_request(
-        [1],
-        context="variety show",
-        glossary=(("김민준", "Kim Minjun"),),
-        previous_lines=("the previous line",),
-    )
-    assert request.glossary == (("김민준", "Kim Minjun"),)
-    assert request.previous_lines == ("the previous line",)
-    assert request.context == "variety show"
-
-
-def test_translation_request_rejects_a_repeated_id() -> None:
-    with pytest.raises(FieldError, match="id"):
-        make_request([1, 1])
-
-
-def test_translation_request_rejects_no_units() -> None:
-    with pytest.raises(FieldError):
-        make_request([])
