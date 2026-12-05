@@ -325,7 +325,7 @@ def characters_per_second(text: str, duration_ms: int) -> float:
 
 
 def line_shape_ok(text: str, policy: CuePolicy) -> bool:
-    """True when the wrapped text fits the profile's line count."""
+    """True when the wrapped text stays inside the screen's dialogue budget."""
     return len(wrap_text(text, policy)) <= MAX_DIALOGUE_LINES
 
 

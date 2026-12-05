@@ -181,7 +181,9 @@ def test_policy_is_only_data_so_a_tighter_profile_changes_the_lines() -> None:
         ),
     )
     assert wide.cues[0].lines == ("one two three",)
-    assert len(narrow.cues[0].lines) <= MAX_DIALOGUE_LINES, "two lines is the screen rule"
+    assert narrow.cues[0].lines == ("one", "two"), (
+        "the narrower width wraps before the budget trims"
+    )
     assert any(adjustment.kind == "trim" for adjustment in narrow.adjustments)
 
 
