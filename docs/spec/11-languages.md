@@ -39,19 +39,23 @@ Mandarin or Cantonese; a test pins the intended set so an accidental duplicate f
 gate. Matching a track to a profile prefers the requested tag and reports the ambiguity
 in `qa.json`; a string with no claim matches nothing, and recognition runs.
 
-**Cue numbers come from the defaults file.** `_defaults.toml` carries characters per
+**Cue numbers are settings with shipped seeds.** `_defaults.toml` carries characters per
 line, characters per second, minimum duration and maximum duration. A profile overrides
-any of them in its own `[cue]` table, and usually overrides none. Line counts are not
-here: how many lines a subtitle may occupy is a screen rule (FT5.9), so `max_lines` in a
-cue table is refused. A cue policy is read from the target profile, because it describes
-how the output language reads; a source profile's numbers are ignored until that language
-is a target.
+any of them in its own `[cue]` table, and usually overrides none. At load the target
+profile's four numbers enter the same in-memory settings object every other setting comes
+from, and the fit stage reads them there, never from a module constant or directly from
+the profile. v1 ships no screen for them, and that is the whole of the limitation: the
+value already lives where a screen would write it. Line counts are not here: how many
+lines a subtitle may occupy is a screen rule (FT5.9), so `max_lines` in a cue table is
+refused. The policy is the target's, because it describes how the output language reads;
+a source profile's numbers are ignored until that language is a target.
 
-**Settings override prompts only in v1.** A user may replace a language's prompt
-fragments under `[language."ko".prompt]`, keyed by tag and resolved the same way as a
-filename. Cue numbers are not user-configurable in v1, and the schema rejects the key
-rather than ignoring it. Pair-keyed settings do not exist: adding a target language must
-not multiply configuration.
+**Prompt fragments are the one language setting with a screen in v1.** A user may
+replace a language's prompt fragments under `[language."ko".prompt]`, keyed by tag and
+resolved the same way as a filename. A `cue` key under `prompt` is refused because that
+table holds prompt fragments only, not because cue numbers are fixed; the numbers belong
+at the language level and reach the pipeline through settings. Pair-keyed settings do not
+exist: adding a target language must not multiply configuration.
 
 **Deliverables carry the tag.** The output is `<stem>.<tag>.srt` and `<stem>.<tag>.ass`,
 lowercase, so `zh-hant` and `zh-hans` cannot collide. The cost is stated: VLC and mpv
@@ -72,11 +76,13 @@ is not guaranteed to match a language preference. The prompt names each language
   accepts, and it defaults to the language subtag when absent.
 - LG11.6 Every alias claimed by a profile resolves through the registry to that profile,
   and a string claimed by two languages is reported as ambiguous rather than resolved.
-- LG11.7 Cue numbers come from `_defaults.toml`, a profile may override any of them, and
-  a line count inside a cue table is refused.
-- LG11.8 The cue policy a job uses is the target profile's.
+- LG11.7 Cue numbers reach the fit stage from the in-memory settings object, seeded by
+  `_defaults.toml` and the target profile, and a line count inside a cue table is
+  refused.
+- LG11.8 The cue policy a job uses is the target language's.
 - LG11.9 The deliverable is `<stem>.<tag>.srt` and `<stem>.<tag>.ass` with the tag
   lowercased.
 - LG11.10 The prompt names each language as `Name [tag]`.
-- LG11.11 Settings overrides are keyed by tag, accept either prompt fragment, and may not
-  set a cue number in v1.
+- LG11.11 Settings overrides are keyed by tag and accept either prompt fragment in v1;
+  no pair-keyed setting exists, and cue numbers are resolved in the same in-memory
+  settings object rather than held as constants.

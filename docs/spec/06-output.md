@@ -8,8 +8,11 @@ The final cue list, the job directory, the display offset.
 
 ## Outputs
 
-`<stem>.<tag>.srt`, `<stem>.<tag>.ass`, `qa.json`, and the retained artifacts:
-`segments.json`, `onscreen.json`, `glossary.tsv`, `translated.json`. The tag is the target
+The deliverables are `<stem>.<tag>.srt` and `<stem>.<tag>.ass`. The job directory also
+holds `qa.json` for the UI's QA report and the working files each stage needs:
+`segments.json`, `onscreen.json`, `glossary.tsv`, `translated.json`, `cues.json`. A
+working file is internal state for resume and the cue table, never a deliverable: v1 has
+no flag that exposes one, and a debug dump is out of scope. The tag is the target
 profile's canonical BCP 47 tag, lowercased, so two scripts of one language cannot collide
 in a folder.
 
@@ -32,10 +35,18 @@ Placement follows the cue policy: graphics above dialogue, both bottom anchored 
 with the alignment field left to the profile so a player that anchors at the top keeps
 graphics above dialogue.
 
-**Both.** Writes are atomic: write to a temporary name in the same directory, then rename.
+**Writes are atomic.** Write to a temporary name in the same directory, then rename.
 An existing output file is never overwritten without an explicit overwrite flag, in which
 case the previous file is renamed with a `.bak` suffix first. The display offset is applied
 to both files at write time.
+
+**Output format is a setting, both by default.** The in-memory settings object carries
+the format choice: `both` (the v1 default), `srt`, or `ass`. v1 renders no control for it,
+on the same rule as the cue numbers; the writer reads the value at job start, so adding
+the screen later does not change the writer. `ass` alone is the lossless choice, `both`
+adds the portable copy, and `srt` alone flattens graphics into ordered plain lines. A
+format that cannot carry styling still writes the text; it never drops a graphics line
+silently.
 
 `qa.json` carries: cue count, covered duration, average characters per second, longest
 line, overlap count, maximum cue-to-word delta, count of trims, count of condenses,
@@ -52,8 +63,9 @@ of attribution cards left untranslated, and the resolved source and target tags.
 - OUT6.3 A file that already exists is not overwritten unless the overwrite flag is
   set, and then the old file is preserved as `.bak`.
 - OUT6.4 `qa.json` contains every field listed above and validates against the schema.
-- OUT6.5 `segments.json`, `onscreen.json`, `glossary.tsv`, and `translated.json` remain in
-  the job directory after a successful run.
+- OUT6.5 A successful run exposes only the subtitle deliverables and the QA report: the
+  writer returns the SRT and ASS paths (or the one the format selects), and no working
+  file is presented as an output.
 - OUT6.6 Hours beyond 99 do not break the SRT time format, verified with a synthetic
   cue at 100 hours.
 - OUT6.7 The output filename uses the source stem and the target profile's tag,
@@ -67,3 +79,6 @@ of attribution cards left untranslated, and the resolved source and target tags.
   `Dialogue` and `ScreenText`, and events whose start is before their end.
 - OUT6.11 The same cue list and offset produce an SRT and an ASS whose event times agree
   to the millisecond.
+- OUT6.12 The writer selects its files from the settings object's format: `both` writes
+  the pair, `ass` writes only ASS, `srt` writes only SRT, and with no value set the
+  default is `both`.
