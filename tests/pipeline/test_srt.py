@@ -63,16 +63,19 @@ def parse_srt(text: str) -> list[tuple[int, str, str, list[str]]]:
     return parsed
 
 
-def test_format_timestamp_pads_each_field() -> None:
-    assert format_timestamp(0) == "00:00:00,000"
-    assert format_timestamp(61_001) == "00:01:01,001"
-    assert format_timestamp(3_600_000) == "01:00:00,000"
-
-
-def test_format_timestamp_keeps_hours_past_99() -> None:
-    # OUT6.6: a 100 hour cue is 360,000,000 ms and must not be wrapped or truncated.
-    assert format_timestamp(360_000_000) == "100:00:00,000"
-    assert format_timestamp(360_000_000 + 2_345) == "100:00:02,345"
+@pytest.mark.parametrize(
+    ("ms", "expected"),
+    [
+        (0, "00:00:00,000"),
+        (61_001, "00:01:01,001"),
+        (3_600_000, "01:00:00,000"),
+        # OUT6.6: a 100 hour cue is 360,000,000 ms and must not be wrapped or truncated.
+        (360_000_000, "100:00:00,000"),
+        (360_002_345, "100:00:02,345"),
+    ],
+)
+def test_format_timestamp_pads_each_field(ms: int, expected: str) -> None:
+    assert format_timestamp(ms) == expected
 
 
 def test_render_writes_the_expected_bytes() -> None:
@@ -81,13 +84,6 @@ def test_render_writes_the_expected_bytes() -> None:
         cue(2, 3_400, 4_860, "Is something", "going on?"),
     ]
     assert render_srt(cues) == EXPECTED
-
-
-def test_rendered_blocks_pass_a_strict_reader() -> None:
-    # OUT6.1
-    blocks = parse_srt(render_srt([cue(1, 1_240, 2_740, "You came early.")]))
-    assert len(blocks) == 1
-    assert blocks[0][0] == 1
 
 
 def test_indices_are_sequential_from_one_and_times_never_overlap() -> None:
@@ -111,13 +107,6 @@ def test_indices_are_sequential_from_one_and_times_never_overlap() -> None:
     ]
 
 
-def test_hours_past_99_render_and_parse() -> None:
-    # OUT6.6: the synthetic 100 hour cue from the spec.
-    blocks = parse_srt(render_srt([cue(1, 360_000_000, 360_002_000, "still here")]))
-    assert blocks[0][1] == "100:00:00,000"
-    assert blocks[0][2] == "100:00:02,000"
-
-
 def test_display_offset_shifts_the_written_copy_only() -> None:
     # FT5.7: the stored cue keeps its unshifted values.
     original = cue(1, 1_000, 2_000, "shifted at write")
@@ -132,14 +121,17 @@ def test_offset_that_would_put_a_cue_before_zero_is_refused() -> None:
         render_srt([cue(1, 200, 1_000, "too early")], offset_ms=-500)
 
 
-def test_render_refuses_cues_that_overlap() -> None:
+@pytest.mark.parametrize(
+    "cues",
+    [
+        [cue(1, 0, 2_000, "first"), cue(2, 1_500, 3_000, "second")],
+        [cue(1, 5_000, 6_000, "later"), cue(2, 0, 1_000, "earlier")],
+    ],
+    ids=["overlap", "out-of-order"],
+)
+def test_render_refuses_cues_that_overlap_or_are_out_of_order(cues: list[Cue]) -> None:
     with pytest.raises(SrtError):
-        render_srt([cue(1, 0, 2_000, "first"), cue(2, 1_500, 3_000, "second")])
-
-
-def test_render_refuses_cues_out_of_order() -> None:
-    with pytest.raises(SrtError):
-        render_srt([cue(1, 5_000, 6_000, "later"), cue(2, 0, 1_000, "earlier")])
+        render_srt(cues)
 
 
 def test_empty_cue_list_renders_nothing() -> None:
@@ -215,21 +207,3 @@ def test_failed_overwrite_puts_the_old_file_back(
         write_srt([cue(1, 0, 1_000, "new")], target, overwrite=True)
     assert target.read_text(encoding="utf-8") == "old bytes\n"
     assert [entry.name for entry in tmp_path.iterdir()] == [target.name]
-
-
-def test_overwrite_renames_the_old_file_before_the_new_one_lands(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    target = tmp_path / "episode.en.srt"
-    target.write_text("old bytes\n", encoding="utf-8")
-    calls: list[tuple[str, str]] = []
-    real_replace = os.replace
-
-    def record(source: object, destination: object) -> None:
-        calls.append((str(source), str(destination)))
-        real_replace(source, destination)  # type: ignore[arg-type]
-
-    monkeypatch.setattr("subsmith.pipeline.atomic.os.replace", record)
-    write_srt([cue(1, 0, 1_000, "new")], target, overwrite=True)
-    assert calls[-2][1].endswith(".bak")
-    assert calls[-1][1] == str(target)

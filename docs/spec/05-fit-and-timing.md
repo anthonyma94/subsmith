@@ -15,6 +15,20 @@ adjustments that were made.
 
 Cue policy per target language: characters per line, maximum lines, maximum characters
 per second, minimum duration, maximum duration. English defaults 42, 2, 21, 0.8 s, 7 s.
+
+**Screen budget.** The unit that must not be exceeded is the frame, not the cue: at most
+three text lines at any instant. Dialogue takes one or two of them, on-screen graphics
+take what is left, and graphics never exceed two lines. So a two line dialogue leaves one
+graphics line, and a one line dialogue allows two. The reverse is not allowed: dialogue
+never grows because graphics shrank. Graphics lines come first in the block and dialogue
+lines last, which places graphics above dialogue in a bottom anchored frame and keeps
+that order when a player anchors the block at the top.
+
+**Speakers.** A cue may hold one speaker or two, one speaker per line. Every line after
+the first in a cue begins with `»` (U+00BB) and a space, and those two characters count
+inside the line's character budget. Two speakers is the ceiling because the dialogue
+budget is two lines.
+
 A CJK target overrides characters per line lower.
 
 Fit order, applied per cue, stopping at the first that works:
@@ -50,3 +64,10 @@ offset; the offset is applied only at write time.
   and re-reading stored cues shows the unshifted values.
 - FT5.8 Cues shorter than the profile minimum are merged into a neighbour or reported in
   the QA summary, never silently dropped.
+- FT5.9 No cue carries more than three text lines. A cue with two dialogue lines has at
+  most one graphics line, a cue with one dialogue line has at most two, and graphics lines
+  never exceed two whatever the dialogue does.
+- FT5.10 A cue that holds two speakers has one speaker per line, and each line after the
+  first begins with `»` and a space, counted inside the line's character budget.
+- FT5.11 In every cue, graphics lines precede dialogue lines.
+

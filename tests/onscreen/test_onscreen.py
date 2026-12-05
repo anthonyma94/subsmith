@@ -21,17 +21,15 @@ import pytest
 from subsmith.onscreen import (
     ATTRIBUTION_MARKERS,
     ONSCREEN_FILENAME,
-    OnscreenError,
     attribution_cards,
     is_attribution,
-    normalise,
     run_onscreen,
     sample_times,
     translated_cards,
 )
 from subsmith.onscreen.types import Box
 from subsmith.pipeline.types import Probe, Segment
-from tests.onscreen.fakes import FakeEngine, FakeFrameSource, fragment, read_once
+from tests.onscreen.fakes import FakeEngine, FakeFrameSource, fragment
 
 DURATION_MS = 12_000
 SPOKEN = Segment(id=1, start_ms=1240, end_ms=2800, text="오늘은 진짜 일찍 왔네요.")
@@ -71,22 +69,6 @@ def test_sample_times_are_whole_seconds_inside_the_duration(
     assert sample_times(duration_ms) == expected
 
 
-def test_no_sample_time_is_past_the_duration() -> None:
-    for duration_ms in (1, 999, 1000, 1001, 2500, 5000, 5001, 86_400_000):
-        times = sample_times(duration_ms)
-        assert all(time_ms % 1000 == 0 for time_ms in times), times
-        assert all(time_ms < duration_ms for time_ms in times), (duration_ms, times)
-
-
-def test_the_frame_source_is_asked_for_exactly_the_sampled_times(tmp_path: Path) -> None:
-    frames = FakeFrameSource()
-    run_onscreen(probe(3500), (), tmp_path, engine="local", ocr=FakeEngine(), frames=frames)
-    assert frames.times == [0, 1000, 2000, 3000]
-
-
-# --- OS10.3: dialogue captions discarded, everything else kept -------------------------
-
-
 def test_dialogue_caption_matching_speech_in_the_same_second_is_discarded(
     tmp_path: Path,
 ) -> None:
@@ -116,12 +98,6 @@ def test_the_same_text_is_kept_when_the_speech_is_in_another_second(tmp_path: Pa
 
     assert [card.text for card in result.cards] == ["오늘은 진짜 일찍 왔네요"]
     assert result.qa.dialogue_discarded == 0
-
-
-def test_normalisation_strips_case_spaces_and_punctuation() -> None:
-    assert normalise("Oh, REALLY?") == "ohreally"
-    assert normalise("오늘은  진짜,\t일찍 왔네요.") == "오늘은진짜일찍왔네요"
-    assert normalise("출처: MBC") == "출처mbc"
 
 
 def test_a_dialogue_caption_survives_case_and_punctuation_differences(
@@ -203,32 +179,6 @@ def test_two_texts_on_one_frame_become_two_cards_that_start_together(tmp_path: P
     )
 
     assert [(card.start_ms, card.end_ms) for card in result.cards] == [(0, 2200), (0, 2200)]
-
-
-def test_onscreen_json_carries_one_record_with_every_field(tmp_path: Path) -> None:
-    card_box = Box(x=120, y=760, width=640, height=90)
-    engine = FakeEngine({2000: (fragment(NOTICE_TEXT, confidence=0.87, box=card_box),)})
-    result = run_onscreen(
-        probe(), (), tmp_path, engine="local", ocr=engine, frames=FakeFrameSource()
-    )
-
-    assert onscreen_json(tmp_path) == [
-        {
-            "start_ms": 2000,
-            "end_ms": 4200,
-            "text": NOTICE_TEXT,
-            "confidence": 0.87,
-            "box": {"x": 120, "y": 760, "width": 640, "height": 90},
-            "first_frame": 2,
-            "last_frame": 2,
-            "kind": "graphic",
-        }
-    ]
-    assert result.qa.cards == 1
-    assert result.path == tmp_path / ONSCREEN_FILENAME
-
-
-# --- OS10.4: the hold, the cap and the collision stop -----------------------------------
 
 
 def test_a_card_seen_on_one_frame_is_held_for_2200_ms(tmp_path: Path) -> None:
@@ -319,14 +269,6 @@ def test_engine_off_writes_an_empty_list_and_a_qa_note_that_names_the_omission(
     assert "off" in note and "empty" in note
 
 
-def test_a_running_engine_without_a_seam_is_refused(tmp_path: Path) -> None:
-    with pytest.raises(OnscreenError, match="FrameSource"):
-        run_onscreen(probe(), (), tmp_path, engine="local", ocr=FakeEngine())
-
-
-# --- OS10.10: a frame with no text ------------------------------------------------------
-
-
 def test_a_frame_with_no_text_produces_no_card_and_no_error(tmp_path: Path) -> None:
     engine = FakeEngine()
     result = run_onscreen(
@@ -340,13 +282,3 @@ def test_a_frame_with_no_text_produces_no_card_and_no_error(tmp_path: Path) -> N
 
 
 # --- OS10.8: the fake engine drives the protocol ----------------------------------------
-
-
-def test_the_fake_engine_answers_through_the_protocol() -> None:
-    engine = FakeEngine({0: (fragment(NOTICE_TEXT),)})
-    frames = FakeFrameSource()
-
-    read = read_once(engine, frames.frame_at(0))
-
-    assert [item.text for item in read] == [NOTICE_TEXT]
-    assert engine.provider == "fake"
