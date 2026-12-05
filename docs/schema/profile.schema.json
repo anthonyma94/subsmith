@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "https://subsmith.invalid/schema/profile.schema.json",
+  "$id": "https://raw.githubusercontent.com/anthonyma94/subsmith/master/docs/schema/profile.schema.json",
   "title": "subsmith language profile",
   "description": "One language per file, named by its canonical lowercase BCP 47 tag (en.toml, zh-hant.toml). The tag is the identity, so the file does not repeat it. Loaded by src/subsmith/languages/profile.py. Taplo and any editor that reads a #:schema directive validate against this. The ordering rule min_duration_ms <= max_duration_ms is checked by the loader, not here, and so is the whisper token against faster-whisper's own list.",
   "type": "object",

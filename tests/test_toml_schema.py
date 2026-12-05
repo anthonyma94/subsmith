@@ -1,14 +1,18 @@
-"""The repository's TOML files against their JSON Schemas.
+"""The shipped language profiles against their JSON Schema.
 
-TOML has no schema key of its own. Editors that read the `#:schema` directive (Taplo and
-the extensions built on it) validate a file from a comment on its first line; the loader
-and the application ignore that comment. These tests are the same contract enforced where
-CI can see it, so a profile or a settings file cannot drift from the schema that documents
-it.
+A profile is the one TOML a person writes by hand: adding a language is a file beside the
+others plus a golden test. Settings are written by the app and read by the app, so they
+carry no schema, because there is no author for an editor to help.
+
+Editors validate a profile from the `#:schema` directive on its first line; the loader and
+the application ignore that comment. CI has no editor, so these tests are the same
+contract enforced where the gate can see it, written as whole documents parsed by
+`tomllib` rather than as one test per key.
 """
 
 from __future__ import annotations
 
+import functools
 import json
 import tomllib
 from pathlib import Path
@@ -18,110 +22,119 @@ import pytest
 from jsonschema import Draft7Validator
 
 ROOT = Path(__file__).resolve().parents[1]
-SCHEMA_DIR = ROOT / "docs" / "schema"
-PROFILE_SCHEMA = SCHEMA_DIR / "profile.schema.json"
-SETTINGS_SCHEMA = SCHEMA_DIR / "settings.schema.json"
-EXAMPLE = SCHEMA_DIR / "settings.example.toml"
-PROFILE_DIR = ROOT / "src" / "subsmith" / "languages"
+SCHEMA = ROOT / "docs" / "schema" / "profile.schema.json"
+PROFILE_DIR = ROOT / "src" / "subsmith" / "languages" / "profiles"
 
 
-def load_toml(path: Path) -> dict[str, Any]:
-    return tomllib.loads(path.read_text(encoding="utf-8"))
+@functools.cache
+def validator() -> Draft7Validator:
+    return Draft7Validator(json.loads(SCHEMA.read_text(encoding="utf-8")))
 
 
-def validator(schema_path: Path) -> Draft7Validator:
-    schema = json.loads(schema_path.read_text(encoding="utf-8"))
-    Draft7Validator.check_schema(schema)
-    return Draft7Validator(schema)
+def failures(document: str) -> list[tuple[str, str, str]]:
+    data: dict[str, Any] = tomllib.loads(document)
+    return [
+        (error.json_path, str(error.validator), error.message)
+        for error in validator().iter_errors(data)
+    ]
 
 
-def test_the_schemas_are_valid_draft_7() -> None:
-    validator(PROFILE_SCHEMA)
-    validator(SETTINGS_SCHEMA)
+def test_the_schema_is_valid_draft_7() -> None:
+    Draft7Validator.check_schema(json.loads(SCHEMA.read_text(encoding="utf-8")))
 
 
-def test_the_example_settings_match_the_schema() -> None:
-    errors = sorted(validator(SETTINGS_SCHEMA).iter_errors(load_toml(EXAMPLE)), key=str)
-    assert not errors, [error.message for error in errors]
+ACCEPTED = {
+    "a name and nothing else": 'name = "Example"\n',
+    "one cue number": 'name = "Example"\n\n[cue]\nmax_chars_per_line = 30\n',
+    "every cue number": (
+        'name = "Example"\n\n[cue]\nmax_chars_per_line = 30\nmax_cps = 15\n'
+        "min_duration_ms = 800\nmax_duration_ms = 6000\n"
+    ),
+    "a whisper token and aliases": (
+        'name = "Javanese"\n\n[codes]\nwhisper = "jw"\naliases = ["jav", "jw"]\n'
+    ),
+    "both prompt fragments": (
+        'name = "Korean"\n\n[prompt]\nsource_rules = "Romanize names."\n'
+        'target_rules = "Use sentence case."\n'
+    ),
+}
 
 
-def test_the_example_names_its_schema_on_the_first_line() -> None:
-    first = EXAMPLE.read_text(encoding="utf-8").splitlines()[0]
-    assert first.startswith("#:schema "), first
-    target = first.split(maxsplit=1)[1].strip()
-    assert (EXAMPLE.parent / target).resolve() == SETTINGS_SCHEMA.resolve()
+@pytest.mark.parametrize("document", ACCEPTED.values(), ids=ACCEPTED.keys())
+def test_a_valid_profile_is_accepted(document: str) -> None:
+    assert not failures(document)
 
 
-def test_a_settings_file_without_the_endpoint_is_refused() -> None:
-    data = load_toml(EXAMPLE)
-    del data["endpoint"]
-    assert list(validator(SETTINGS_SCHEMA).iter_errors(data))
+REFUSED = {
+    "no name": ("[cue]\nmax_cps = 15\n", "$", "required", "'name'"),
+    "an empty name": ('name = ""\n', "$.name", "minLength", "non-empty"),
+    "a key that is not a profile key": (
+        'name = "Example"\nwieght = 3\n',
+        "$",
+        "additionalProperties",
+        "wieght",
+    ),
+    "a line count": (
+        'name = "Example"\n\n[cue]\nmax_lines = 2\n',
+        "$.cue",
+        "additionalProperties",
+        "max_lines",
+    ),
+    "a language name where whisper wants a token": (
+        'name = "Example"\n\n[codes]\nwhisper = "korean"\n',
+        "$.codes.whisper",
+        "pattern",
+        "korean",
+    ),
+    "an alias in upper case": (
+        'name = "Example"\n\n[codes]\naliases = ["JAV"]\n',
+        "$.codes.aliases[0]",
+        "pattern",
+        "JAV",
+    ),
+    "the same alias twice": (
+        'name = "Example"\n\n[codes]\naliases = ["jav", "jav"]\n',
+        "$.codes.aliases",
+        "uniqueItems",
+        "non-unique",
+    ),
+    "a character count of zero": (
+        'name = "Example"\n\n[cue]\nmax_chars_per_line = 0\n',
+        "$.cue.max_chars_per_line",
+        "minimum",
+        "0",
+    ),
+    "a reading speed of zero": (
+        'name = "Example"\n\n[cue]\nmax_cps = 0\n',
+        "$.cue.max_cps",
+        "exclusiveMinimum",
+        "0",
+    ),
+}
 
 
-def test_an_llm_engine_without_an_endpoint_is_refused() -> None:
-    data = load_toml(EXAMPLE)
-    onscreen = data["onscreen"]
-    assert isinstance(onscreen, dict)
-    onscreen["engine"] = "llm"
-    assert list(validator(SETTINGS_SCHEMA).iter_errors(data))
-
-
-def test_a_translation_endpoint_that_is_not_http_is_refused() -> None:
-    data = load_toml(EXAMPLE)
-    endpoint = data["endpoint"]
-    assert isinstance(endpoint, dict)
-    endpoint["base_url"] = "gateway.example.com/v1"
-    assert list(validator(SETTINGS_SCHEMA).iter_errors(data))
-
-
-def test_a_profile_needs_only_its_name() -> None:
-    data = {"name": "Example"}
-    assert not list(validator(PROFILE_SCHEMA).iter_errors(data))
-
-
-def test_a_profile_may_override_one_cue_number() -> None:
-    data = {"name": "Example", "cue": {"max_chars_per_line": 30}}
-    assert not list(validator(PROFILE_SCHEMA).iter_errors(data))
-
-
-def test_a_line_count_is_refused_in_a_profile() -> None:
-    data = {"name": "Example", "cue": {"max_lines": 2}}
-    assert list(validator(PROFILE_SCHEMA).iter_errors(data))
-
-
-def test_a_bad_whisper_token_is_refused() -> None:
-    data = {"name": "Example", "codes": {"whisper": "korean"}}
-    assert list(validator(PROFILE_SCHEMA).iter_errors(data))
-
-
-def test_an_alias_list_is_accepted() -> None:
-    data = {"name": "Example", "codes": {"whisper": "jw", "aliases": ["jav", "jw"]}}
-    assert not list(validator(PROFILE_SCHEMA).iter_errors(data))
+@pytest.mark.parametrize(
+    ("document", "path", "keyword", "fragment"),
+    REFUSED.values(),
+    ids=REFUSED.keys(),
+)
+def test_an_invalid_profile_is_refused(
+    document: str, path: str, keyword: str, fragment: str
+) -> None:
+    found = failures(document)
+    assert found, "the schema accepted a document it should refuse"
+    assert (path, keyword) in [(at, rule) for at, rule, _ in found], found
+    assert any(fragment in message for _, _, message in found), found
 
 
 def test_every_shipped_profile_matches_the_schema() -> None:
     profiles = sorted(PROFILE_DIR.glob("*.toml"))
     if not profiles:
         pytest.skip("the languages lane is not in this tree yet")
-    schema = validator(PROFILE_SCHEMA)
     for profile in profiles:
-        errors = sorted(schema.iter_errors(load_toml(profile)), key=str)
-        assert not errors, [f"{profile.name}: {error.message}" for error in errors]
-
-
-def test_a_language_prompt_override_is_accepted() -> None:
-    data = load_toml(EXAMPLE)
-    data["language"] = {"zh-hant": {"prompt": {"target_rules": "Write Taiwan Mandarin."}}}
-    assert not list(validator(SETTINGS_SCHEMA).iter_errors(data))
-
-
-def test_a_cue_override_under_a_language_is_refused() -> None:
-    data = load_toml(EXAMPLE)
-    data["language"] = {"ko": {"cue": {"max_chars_per_line": 30}}}
-    assert list(validator(SETTINGS_SCHEMA).iter_errors(data))
-
-
-def test_a_language_key_that_is_not_a_tag_is_refused() -> None:
-    data = load_toml(EXAMPLE)
-    data["language"] = {"not a tag": {"prompt": {"source_rules": "x"}}}
-    assert list(validator(SETTINGS_SCHEMA).iter_errors(data))
+        text = profile.read_text(encoding="utf-8")
+        assert text.splitlines()[0].startswith("#:schema "), (
+            f"{profile.name} does not name its schema on the first line"
+        )
+        found = failures(text)
+        assert not found, [f"{profile.name}: {message}" for _, _, message in found]
