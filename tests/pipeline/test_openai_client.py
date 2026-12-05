@@ -172,7 +172,7 @@ def test_the_nominator_reads_a_terms_object() -> None:
     assert terms == (NominatedTerm("지효", "Jihyo", "person"),)
     system = client.calls[0]["messages"][0]["content"]
     user = client.calls[0]["messages"][1]["content"]
-    assert "dictionary headword" in system
+    assert "dictionary form" in system
     assert "a show interview" in user
     assert "[1]" in user
 

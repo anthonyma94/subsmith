@@ -53,9 +53,9 @@ NOMINATION_TEMPLATE = """\
 You build the glossary for one subtitled video.
 List the names, places, organisations, works, brands, dishes and recurring terms whose
 English rendering has to stay the same for the whole video.
-For each, give the dictionary headword in the source language, exactly as it appears in
-the transcript, and the one English rendering a subtitle translator should use. Do not
-put an honorific or a plural ending in the headword; the line keeps it.
+For each, give the headword in the source language, exactly as it appears in the
+transcript, and the one English rendering a subtitle translator should use. Give the
+dictionary form, not an inflected form.
 Do not include common words or sentence fragments, and do not invent a term that is not
 in the transcript. At most {limit} terms, most important first.
 Answer with one JSON object and nothing else:

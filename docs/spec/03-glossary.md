@@ -1,7 +1,7 @@
 # Lane 03: glossary
 
 A hidden working file that keeps names consistent across a job, and across re-runs of
-the same series.
+the same job.
 
 ## Inputs
 
@@ -13,19 +13,21 @@ the same series.
 
 ## Design notes
 
-No UI in v1. The file is generated, used, and kept next to the output so a later
-revision can reuse it. If a file already exists in the job directory or is supplied by
-the user, it is loaded and extended rather than replaced.
+No UI in v1. The file is generated, used, and kept in the job directory. If it already
+exists there, it is loaded and extended rather than replaced, which is what a re-run of
+the same job relies on. One glossary belongs to one job; v1 has no shared or
+series-level file.
 
 Candidate extraction is one call to the translation endpoint after pass one. It receives
 the job context and the pass-one transcript and nominates the names, places,
 organisations, works, dishes and recurring terms whose English rendering has to stay the
 same, with a dictionary headword and one English rendering for each. The pipeline keeps
 only terms that occur literally in the pass-one text, normalises them to NFC, deduplicates
-them and caps the new rows, so a model cannot invent a term. An entry is a stem: the
-source language's honorifics and particles stay attached in the line. A term with no
-rendering stays in the file with an empty target and is treated as context only. A
-nomination that fails leaves the job valid and records the error in `qa.json`.
+them and caps the new rows, so a model cannot invent a term. An entry is a stem; the
+source and target language rules decide how it appears in a line, including inflection,
+address forms and particles. A term with no rendering stays in the file with an empty
+target and is treated as context only. A nomination that fails leaves the job valid and
+records the error in `qa.json`.
 
 The glossary is applied three ways: as `hotwords` for the second recognition pass, as a
 hard block in every translation prompt, and as a final audit over the SRT.
@@ -50,4 +52,4 @@ hard block in every translation prompt, and as a final audit over the SRT.
 - GL3.9 A nomination that fails leaves the job valid, writes no new terms, and records the
   error in `qa.json`.
 - GL3.10 The glossary block in the translation prompt says that an entry is a stem and
-  that the source language's honorifics and particles stay attached.
+  that the source and target language rules decide how it appears in a line.

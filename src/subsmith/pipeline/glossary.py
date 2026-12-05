@@ -2,8 +2,8 @@
 
 Lane 03. Generated after the first recognition pass, used as hotwords for the second
 (GL3.1, TR2.6), injected into every translation prompt (GL3.3) and audited against the
-finished cues (GL3.4). It is also loaded and extended rather than replaced, so a later
-revision of the same series inherits the spellings a person already agreed to (GL3.2).
+finished cues (GL3.4). It is also loaded and extended rather than replaced, so a re-run
+of the same job inherits the rows already in the file (GL3.2).
 
 Candidate extraction is one endpoint call after pass one: it nominates the names, places,
 works, dishes and recurring terms whose English rendering has to stay consistent, with a
