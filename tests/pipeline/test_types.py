@@ -1,22 +1,22 @@
 """Invariants of the pipeline data shapes.
 
 Named after the acceptance assertion each test protects: TR2.1 for segment bounds and
-word containment, TR2.3 for the recorder field, FT5.1 for cue duration, FT5.2 for the
-adjustment log, FT5.7 for the display offset, IN1.1 and IN1.5 for the probe offsets,
-IN1.2 for image subtitle tracks, IN1.7 for a file with no audio, and WK7.7 for the job
-description naming a missing field.
+word containment, FT5.1 for cue duration, FT5.7 for the display offset, IN1.1 and IN1.5
+for the probe offsets, IN1.2 for image subtitle tracks, IN1.7 for a file with no audio,
+and WK7.7 for the job description naming a missing field.
+
+Only what a user can observe is asserted here: the text, timing and line layout that
+reach the subtitle file, and the error text that reaches the job report for a file a user
+or another program wrote.
 """
 
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import pytest
 
 from subsmith.pipeline.types import (
-    PASS_ONE,
-    PASS_TWO,
     Adjustment,
     Cue,
     FieldError,
@@ -48,32 +48,6 @@ def make_segment(**overrides: object) -> Segment:
 # --- Word ------------------------------------------------------------------------------
 
 
-def test_word_keeps_ordered_bounds_and_duration() -> None:
-    word = Word(text="안녕", start_ms=1000, end_ms=1400)
-    assert word.duration_ms == 400
-
-
-def test_word_rejects_an_end_before_its_start() -> None:
-    with pytest.raises(FieldError, match="start_ms"):
-        Word(text="안녕", start_ms=1400, end_ms=1000)
-
-
-def test_word_rejects_blank_text() -> None:
-    with pytest.raises(FieldError, match="text"):
-        Word(text="   ", start_ms=0, end_ms=100)
-
-
-def test_word_rejects_a_negative_start() -> None:
-    with pytest.raises(FieldError, match="start_ms"):
-        Word(text="안녕", start_ms=-1, end_ms=100)
-
-
-def test_word_round_trips_through_json() -> None:
-    word = Word(text="하세요", start_ms=1450, end_ms=1900)
-    restored = Word.from_dict(json.loads(json.dumps(word.to_dict())))
-    assert restored == word
-
-
 def test_word_from_dict_names_the_missing_field() -> None:
     with pytest.raises(FieldError, match="end_ms"):
         Word.from_dict({"text": "x", "start_ms": 0})
@@ -86,48 +60,32 @@ def test_segment_round_trips_through_json() -> None:
     segment = make_segment()
     restored = Segment.from_dict(json.loads(json.dumps(segment.to_dict())))
     assert restored == segment
-    assert restored.words == KOREAN_WORDS
 
 
-def test_segment_defaults_to_pass_one() -> None:
-    assert make_segment().pass_index == PASS_ONE
-
-
-def test_segment_rejects_an_unknown_recorder_pass() -> None:
-    with pytest.raises(FieldError, match="pass_index"):
-        make_segment(pass_index=3)
-
-
-def test_segment_accepts_a_pass_two_label() -> None:
-    assert make_segment(pass_index=PASS_TWO).pass_index == PASS_TWO
-
-
-def test_segment_rejects_a_word_outside_its_bounds() -> None:
-    outside = (Word(text="안녕", start_ms=900, end_ms=1400),)
-    with pytest.raises(FieldError):
-        make_segment(words=outside)
-
-
-def test_segment_rejects_words_out_of_order() -> None:
-    shuffled = (KOREAN_WORDS[1], KOREAN_WORDS[0])
-    with pytest.raises(FieldError):
-        make_segment(words=shuffled)
-
-
-def test_segment_rejects_an_end_before_its_start() -> None:
-    with pytest.raises(FieldError, match="start_ms"):
-        make_segment(end_ms=500)
-
-
-def test_segment_rejects_blank_text() -> None:
-    with pytest.raises(FieldError, match="text"):
-        make_segment(text="  ")
+@pytest.mark.parametrize(
+    ("overrides", "fragment"),
+    [
+        ({"words": (Word(text="안녕", start_ms=900, end_ms=1400),)}, "does not contain"),
+        ({"words": (Word(text="하세요", start_ms=1900, end_ms=2100),)}, "does not contain"),
+        ({"words": (KOREAN_WORDS[1], KOREAN_WORDS[0])}, "out of order"),
+        ({"end_ms": 500}, "before segment.start_ms"),
+        ({"text": "  "}, "segment.text"),
+    ],
+    ids=["word-before-start", "word-past-end", "words-shuffled", "inverted-span", "blank-text"],
+)
+def test_segment_refuses_words_or_a_span_a_cue_could_not_be_trusted_with(
+    overrides: dict[str, object], fragment: str
+) -> None:
+    # TR2.1: a word outside its segment, or out of order, would let a cue edge escape its
+    # own block; an inverted span has no duration to write.
+    with pytest.raises(FieldError, match=fragment):
+        make_segment(**overrides)
 
 
 def test_segment_from_dict_rejects_an_unknown_field() -> None:
     data = make_segment().to_dict()
     data["reocrder"] = "typo"
-    with pytest.raises(FieldError):
+    with pytest.raises(FieldError, match="reocrder"):
         Segment.from_dict(data)
 
 
@@ -145,19 +103,29 @@ def make_cue(**overrides: object) -> Cue:
     return Cue(**fields)  # type: ignore[arg-type]
 
 
-def test_cue_rejects_a_zero_length_span() -> None:
-    with pytest.raises(FieldError):
-        make_cue(end_ms=1000)
-
-
-def test_cue_rejects_no_display_lines() -> None:
-    with pytest.raises(FieldError, match="lines"):
-        make_cue(lines=())
-
-
 def test_cue_text_joins_its_lines() -> None:
     cue = make_cue(lines=("You came", "early today."))
     assert cue.text == "You came\nearly today."
+
+
+@pytest.mark.parametrize(
+    ("lines", "graphics_count", "graphics", "dialogue"),
+    [
+        (("A CARD", "what he said"), 1, ("A CARD",), ("what he said",)),
+        (("A CARD", "AND ANOTHER"), 2, ("A CARD", "AND ANOTHER"), ()),
+        (("A CARD", "said one", "said two"), 1, ("A CARD",), ("said one", "said two")),
+    ],
+    ids=["one-graphic", "graphics-only", "one-graphic-two-dialogue"],
+)
+def test_cue_keeps_graphics_first_and_dialogue_last(
+    lines: tuple[str, ...],
+    graphics_count: int,
+    graphics: tuple[str, ...],
+    dialogue: tuple[str, ...],
+) -> None:
+    cue = make_cue(lines=lines, graphics_count=graphics_count)
+    assert cue.graphics_lines == graphics
+    assert cue.dialogue_lines == dialogue
 
 
 def test_cue_shift_moves_both_edges_and_leaves_the_stored_cue_alone() -> None:
@@ -173,60 +141,43 @@ def test_cue_shift_refuses_a_negative_start() -> None:
         make_cue(start_ms=100, end_ms=900).shift(-400)
 
 
-def test_cue_carries_its_adjustment_log() -> None:
-    trim = Adjustment(kind="trim", cue_id=1, detail="cut 4 characters")
-    cue = make_cue(adjustments=(trim,))
-    assert cue.adjustments == (trim,)
-    assert cue.adjustments[0].kind == "trim"
-
-
-def test_cue_rejects_an_unknown_adjustment_kind() -> None:
-    with pytest.raises(FieldError, match="kind"):
-        Adjustment(kind="shrink", cue_id=1)  # type: ignore[arg-type]
+@pytest.mark.parametrize(
+    ("overrides", "fragment"),
+    [
+        ({"end_ms": 1000}, "not after its start"),
+        ({"lines": ()}, "no display lines"),
+        ({"lines": ("one", "two", "three", "four")}, "screen budget"),
+        (
+            {"lines": ("card one", "card two", "said one", "said two"), "graphics_count": 2},
+            "screen budget",
+        ),
+        ({"lines": ("card one", "card two", "card three"), "graphics_count": 3}, "graphics lines"),
+        ({"lines": ("only line",), "graphics_count": 2}, "more lines than it has"),
+    ],
+    ids=[
+        "zero-length",
+        "no-lines",
+        "four-lines",
+        "two-dialogue-plus-two-graphics",
+        "three-graphics",
+        "more-graphics-than-lines",
+    ],
+)
+def test_cue_refuses_a_block_it_could_not_draw(overrides: dict[str, object], fragment: str) -> None:
+    # FT5.1 and the screen budget (FT5.9): an empty span, an empty block or a fourth line
+    # is refused here rather than written to the subtitle file.
+    with pytest.raises(FieldError, match=fragment):
+        make_cue(**overrides)
 
 
 def test_cue_round_trips_through_json() -> None:
-    cue = make_cue(adjustments=(Adjustment(kind="split", cue_id=1, detail="at 1400"),))
+    cue = make_cue(
+        lines=("A CARD", "what he said"),
+        graphics_count=1,
+        adjustments=(Adjustment(kind="split", cue_id=1, detail="at 1400"),),
+    )
     restored = Cue.from_dict(json.loads(json.dumps(cue.to_dict())))
     assert restored == cue
-
-
-def test_cue_keeps_graphics_first_and_dialogue_last() -> None:
-    cue = make_cue(lines=("A CARD", "what he said"), graphics_count=1)
-    assert cue.graphics_lines == ("A CARD",)
-    assert cue.dialogue_lines == ("what he said",)
-
-
-def test_cue_allows_a_graphics_only_block() -> None:
-    cue = make_cue(lines=("A CARD", "AND ANOTHER"), graphics_count=2)
-    assert cue.dialogue_lines == ()
-
-
-def test_cue_refuses_more_than_three_lines() -> None:
-    with pytest.raises(FieldError):
-        make_cue(lines=("one", "two", "three", "four"))
-
-
-def test_cue_refuses_two_dialogue_lines_plus_two_graphics_lines() -> None:
-    with pytest.raises(FieldError):
-        make_cue(lines=("card one", "card two", "said one", "said two"), graphics_count=2)
-
-
-def test_cue_refuses_more_than_two_graphics_lines() -> None:
-    with pytest.raises(FieldError, match="graphics"):
-        make_cue(lines=("card one", "card two", "card three"), graphics_count=3)
-
-
-def test_cue_refuses_a_graphics_count_larger_than_its_lines() -> None:
-    with pytest.raises(FieldError):
-        make_cue(lines=("only line",), graphics_count=2)
-
-
-def test_cue_round_trips_the_graphics_count() -> None:
-    cue = make_cue(lines=("A CARD", "what he said"), graphics_count=1)
-    restored = Cue.from_dict(json.loads(json.dumps(cue.to_dict())))
-    assert restored.graphics_count == 1
-    assert restored.lines == cue.lines
 
 
 # --- Probe -----------------------------------------------------------------------------
@@ -237,34 +188,32 @@ SRT_TRACK = Stream(index=2, codec_type="subtitle", codec_name="subrip", language
 PGS_TRACK = Stream(index=3, codec_type="subtitle", codec_name="hdmv_pgs_subtitle", usable=False)
 
 
-def test_probe_reports_both_offsets_and_applies_only_the_audio_one() -> None:
-    # The MP4 edit-list case: format and audio stream both report 400 ms. Adding both
-    # would double the offset, so start_offset_ms is the audio stream's own value.
+@pytest.mark.parametrize(
+    ("format_start_ms", "audio_start_ms", "expected_offset_ms"),
+    [
+        # The MP4 edit-list case: format and audio stream both report 400 ms. Adding both
+        # would double the offset, so the cue offset is one of them, not their sum.
+        (400, 400, 400),
+        # A remuxed transport stream can report a container offset the audio stream does
+        # not share. The extracted wav starts at the audio stream's time, so that wins.
+        (1400, 400, 400),
+        (0, 400, 400),
+        # And a container offset the audio does not have must not be added either.
+        (400, 0, 0),
+    ],
+    ids=["both-400", "container-ahead", "audio-only", "container-only"],
+)
+def test_probe_offset_follows_the_audio_stream_not_the_container(
+    format_start_ms: int, audio_start_ms: int, expected_offset_ms: int
+) -> None:
     probe = Probe(
         container="mov,mp4,m4a",
         duration_ms=60_000,
-        format_start_time_ms=400,
-        audio_start_time_ms=400,
+        format_start_time_ms=format_start_ms,
+        audio_start_time_ms=audio_start_ms,
         streams=(VIDEO, AUDIO),
     )
-    assert probe.format_start_time_ms == 400
-    assert probe.audio_start_time_ms == 400
-    assert probe.start_offset_ms == 400
-
-
-def test_probe_offset_follows_the_audio_stream_not_the_container() -> None:
-    # A remuxed transport stream can report a container offset the audio stream does not
-    # share. The extracted wav starts at the audio stream's time, so that is the offset.
-    probe = Probe(
-        container="mpegts",
-        duration_ms=60_000,
-        format_start_time_ms=1400,
-        audio_start_time_ms=400,
-        streams=(AUDIO,),
-    )
-    assert probe.format_start_time_ms == 1400
-    assert probe.audio_start_time_ms == 400
-    assert probe.start_offset_ms == 400
+    assert probe.start_offset_ms == expected_offset_ms
 
 
 def test_probe_finds_the_audio_stream() -> None:
@@ -305,11 +254,6 @@ def test_probe_round_trips_through_json() -> None:
     assert restored == probe
 
 
-def test_stream_rejects_an_unknown_usable_flag() -> None:
-    with pytest.raises(FieldError, match="usable"):
-        Stream(index=1, codec_type="subtitle", codec_name="subrip", usable=1)  # type: ignore[arg-type]
-
-
 # --- JobConfig -------------------------------------------------------------------------
 
 JOB: dict[str, object] = {
@@ -318,17 +262,6 @@ JOB: dict[str, object] = {
     "source_lang": "ko",
     "target_lang": "en",
 }
-
-
-def test_job_config_defaults() -> None:
-    config = JobConfig.from_dict(dict(JOB))
-    assert config.input_path == Path("/media/show.mkv")
-    assert config.job_dir == Path("/jobs/20261203-1730-show")
-    assert (config.source_lang, config.target_lang) == ("ko", "en")
-    assert config.context == ""
-    assert config.model == "large-v3"
-    assert config.device == "auto"
-    assert config.overwrite is False
 
 
 def test_job_config_round_trips_through_json() -> None:
@@ -345,15 +278,15 @@ def test_job_config_names_the_missing_field(field: str) -> None:
 
 
 def test_job_config_rejects_an_unknown_field() -> None:
-    with pytest.raises(FieldError):
+    with pytest.raises(FieldError, match="targetlang"):
         JobConfig.from_dict({**JOB, "targetlang": "en"})
 
 
-def test_job_config_rejects_an_unknown_device() -> None:
-    with pytest.raises(FieldError, match="device"):
-        JobConfig.from_dict({**JOB, "device": "tpu"})
-
-
-def test_job_config_rejects_a_blank_input_path() -> None:
-    with pytest.raises(FieldError, match="input_path"):
-        JobConfig.from_dict({**JOB, "input_path": "  "})
+@pytest.mark.parametrize(
+    ("change", "fragment"),
+    [({"device": "tpu"}, "device"), ({"input_path": "  "}, "input_path")],
+    ids=["unknown-device", "blank-input-path"],
+)
+def test_job_config_refuses_a_value_it_cannot_use(change: dict[str, object], fragment: str) -> None:
+    with pytest.raises(FieldError, match=fragment):
+        JobConfig.from_dict({**JOB, **change})

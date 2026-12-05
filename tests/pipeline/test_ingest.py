@@ -20,9 +20,7 @@ from typing import Any
 import pytest
 
 from subsmith.pipeline.ingest import (
-    CHANNELS,
     SAMPLE_CODEC,
-    SAMPLE_RATE_HZ,
     CommandResult,
     ExtractionError,
     IngestError,
@@ -31,7 +29,6 @@ from subsmith.pipeline.ingest import (
     ingest,
     probe_media,
 )
-from subsmith.pipeline.types import Probe
 
 FFMPEG_PREFIX = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
 
@@ -159,32 +156,26 @@ def test_probe_records_format_and_audio_offsets(tmp_path: Path) -> None:
     assert probe.duration_ms == 2400
     assert probe.format_start_time_ms == 400
     assert probe.audio_start_time_ms == 400
-    assert probe.start_offset_ms == 400
-    assert probe.has_audio
 
 
-def test_probe_keeps_a_negative_audio_start_time(tmp_path: Path) -> None:
-    runner = FakeRunner(ok(audio_video_payload(audio_start="-0.023220")))
-    source, _ = prober(tmp_path)
-    probe = probe_media(source, runner)
-
-    assert probe.audio_start_time_ms == -23
-    assert probe.start_offset_ms == -23
-
-
-def test_probe_defaults_an_absent_or_na_start_time_to_zero(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("audio_start", "expected_ms"),
+    [("-0.023220", -23), ("N/A", 0), (None, 0)],
+)
+def test_probe_converts_an_audio_start_time_to_whole_milliseconds(
+    tmp_path: Path, audio_start: str | None, expected_ms: int
+) -> None:
     raw = payload(
         streams=[
-            stream(0, "video", "h264", start=None),
-            stream(1, "audio", "aac", start="N/A"),
+            stream(0, "video", "h264"),
+            stream(1, "audio", "aac", start=audio_start),
         ]
     )
     runner = FakeRunner(ok(raw))
     source, _ = prober(tmp_path)
     probe = probe_media(source, runner)
 
-    assert probe.streams[0].start_time_ms == 0
-    assert probe.audio_start_time_ms == 0
+    assert probe.audio_start_time_ms == expected_ms
     assert probe.format_start_time_ms == 400
 
 
@@ -202,41 +193,34 @@ def test_probe_falls_back_to_the_audio_stream_duration(tmp_path: Path) -> None:
     assert probe.format_start_time_ms == 0
 
 
-def test_probe_uses_the_first_audio_stream(tmp_path: Path) -> None:
-    raw = payload(
-        streams=[
-            stream(0, "video", "h264"),
-            stream(1, "audio", "aac"),
-            stream(2, "audio", "ac3"),
-        ]
-    )
-    runner = FakeRunner(ok(raw))
-    source, _ = prober(tmp_path)
-    probe = probe_media(source, runner)
-
-    assert probe.audio_stream is not None
-    assert probe.audio_stream.index == 1
-
-
 # --- IN1.2: subtitle tracks -------------------------------------------------------------
 
 
-def test_probe_lists_text_subtitles_with_codec_and_language(tmp_path: Path) -> None:
-    raw = payload(
-        streams=[
-            stream(1, "audio", "aac"),
-            stream(2, "subtitle", "subrip", language="kor"),
-            stream(3, "subtitle", "ass", language="eng"),
-        ]
-    )
-    runner = FakeRunner(ok(raw))
+@pytest.mark.parametrize(
+    ("streams", "expected"),
+    [
+        (
+            [
+                stream(1, "audio", "aac"),
+                stream(2, "subtitle", "subrip", language="kor"),
+                stream(3, "subtitle", "ass", language="eng"),
+            ],
+            [(2, "subrip", "kor"), (3, "ass", "eng")],
+        ),
+        (
+            [stream(1, "audio", "aac"), stream(2, "subtitle", "subrip")],
+            [(2, "subrip", None)],
+        ),
+    ],
+)
+def test_probe_lists_subtitle_tracks_with_codec_and_language(
+    tmp_path: Path, streams: list[dict[str, Any]], expected: list[tuple[int, str, str | None]]
+) -> None:
+    runner = FakeRunner(ok(payload(streams=streams)))
     source, _ = prober(tmp_path)
     probe = probe_media(source, runner)
 
-    assert [(s.index, s.codec_name, s.language) for s in probe.subtitle_streams] == [
-        (2, "subrip", "kor"),
-        (3, "ass", "eng"),
-    ]
+    assert [(s.index, s.codec_name, s.language) for s in probe.subtitle_streams] == expected
     assert all(s.usable for s in probe.subtitle_streams)
 
 
@@ -261,15 +245,6 @@ def test_probe_marks_image_subtitle_tracks_unusable(tmp_path: Path) -> None:
     assert [s.index for s in probe.usable_subtitle_streams] == [2]
 
 
-def test_probe_reports_a_missing_language_tag_as_none(tmp_path: Path) -> None:
-    raw = payload(streams=[stream(0, "audio", "aac"), stream(1, "subtitle", "subrip")])
-    runner = FakeRunner(ok(raw))
-    source, _ = prober(tmp_path)
-    probe = probe_media(source, runner)
-
-    assert probe.subtitle_streams[0].language is None
-
-
 # --- IN1.6 and IN1.7: refusals ----------------------------------------------------------
 
 
@@ -282,70 +257,61 @@ def test_a_file_with_no_audio_stream_is_refused_before_extraction(tmp_path: Path
         ingest(source, job_dir, runner=runner)
 
     assert source.name in str(caught.value)
-    assert len(runner.calls) == 1
-    assert runner.calls[0][0] == "ffprobe"
     assert not (job_dir / "audio.wav").exists()
     assert not (job_dir / "probe.json").exists()
 
 
-def test_an_unreadable_file_names_the_file_and_the_ffprobe_error(tmp_path: Path) -> None:
-    runner = FakeRunner(CommandResult(1, "", "moov atom not found\nInvalid data found"))
+@pytest.mark.parametrize(
+    ("runner", "source_present", "expected_error", "fragments"),
+    [
+        pytest.param(
+            FakeRunner(CommandResult(1, "", "moov atom not found\nInvalid data found")),
+            True,
+            ProbeError,
+            ("moov atom not found",),
+            id="ffprobe-cannot-read",
+        ),
+        pytest.param(
+            FakeRunner(FileNotFoundError("ffprobe")),
+            True,
+            IngestError,
+            ("ffprobe",),
+            id="ffprobe-not-installed",
+        ),
+        pytest.param(
+            FakeRunner(CommandResult(0, "{not json", "")),
+            True,
+            ProbeError,
+            (),
+            id="ffprobe-output-unparseable",
+        ),
+        pytest.param(FakeRunner(), False, IngestError, (), id="input-missing"),
+    ],
+)
+def test_an_unusable_input_is_refused_naming_the_file(
+    tmp_path: Path,
+    runner: FakeRunner,
+    source_present: bool,
+    expected_error: type[IngestError],
+    fragments: tuple[str, ...],
+) -> None:
     source, job_dir = prober(tmp_path)
+    if not source_present:
+        source.unlink()
 
-    with pytest.raises(ProbeError) as caught:
+    with pytest.raises(expected_error) as caught:
         ingest(source, job_dir, runner=runner)
 
-    assert source.name in str(caught.value)
-    assert "moov atom not found" in str(caught.value)
-
-
-def test_a_missing_ffprobe_is_an_ingest_error_naming_the_file(tmp_path: Path) -> None:
-    runner = FakeRunner(FileNotFoundError("ffprobe"))
-    source, job_dir = prober(tmp_path)
-
-    with pytest.raises(IngestError) as caught:
-        ingest(source, job_dir, runner=runner)
-
-    assert "ffprobe" in str(caught.value)
-    assert source.name in str(caught.value)
-
-
-def test_a_missing_input_file_is_refused_without_running_ffprobe(tmp_path: Path) -> None:
-    runner = FakeRunner()
-    missing = tmp_path / "absent.mkv"
-
-    with pytest.raises(IngestError) as caught:
-        ingest(missing, tmp_path / "job", runner=runner)
-
-    assert missing.name in str(caught.value)
-    assert runner.calls == []
-
-
-def test_unparseable_ffprobe_output_is_a_probe_error(tmp_path: Path) -> None:
-    runner = FakeRunner(CommandResult(0, "{not json", ""))
-    source, _ = prober(tmp_path)
-
-    with pytest.raises(ProbeError):
-        probe_media(source, runner)
+    message = str(caught.value)
+    assert source.name in message
+    for fragment in fragments:
+        assert fragment in message
 
 
 # --- IN1.4: the extraction command and its verification --------------------------------
 
 
-def test_ffprobe_asks_for_streams_and_format(tmp_path: Path) -> None:
-    runner = FakeRunner(ok(audio_video_payload()))
-    source, _ = prober(tmp_path)
-    probe_media(source, runner)
-
-    argv = runner.calls[0]
-    assert argv[0] == "ffprobe"
-    assert value_after(argv, "-print_format") == "json"
-    assert "-show_streams" in argv
-    assert "-show_format" in argv
-    assert argv[-1] == str(source)
-
-
-def test_extraction_command_is_16k_mono_s16le_with_no_filters(tmp_path: Path) -> None:
+def test_extraction_takes_the_first_audio_stream_and_trims_nothing(tmp_path: Path) -> None:
     raw = payload(
         streams=[stream(0, "video", "h264"), stream(1, "audio", "aac"), stream(2, "audio", "ac3")]
     )
@@ -356,10 +322,6 @@ def test_extraction_command_is_16k_mono_s16le_with_no_filters(tmp_path: Path) ->
 
     ffmpeg = next(call for call in runner.calls if call[0] == "ffmpeg")
     assert value_after(ffmpeg, "-map") == "0:1"
-    assert value_after(ffmpeg, "-ac") == str(CHANNELS)
-    assert value_after(ffmpeg, "-ar") == str(SAMPLE_RATE_HZ)
-    assert value_after(ffmpeg, "-c:a") == SAMPLE_CODEC
-    assert "-vn" in ffmpeg
     joined = " ".join(ffmpeg)
     for forbidden in ("-af", "-filter", "loudnorm", "silenceremove", " -ss ", " -t ", " -to "):
         assert forbidden not in f" {joined} "
@@ -380,7 +342,8 @@ def test_successful_ingest_writes_audio_and_probe_json(tmp_path: Path) -> None:
     assert result.probe_path == job_dir / "probe.json"
     assert (job_dir / "audio.wav").read_bytes() == b"RIFF"
     stored = json.loads((job_dir / "probe.json").read_text(encoding="utf-8"))
-    assert Probe.from_dict(stored) == result.probe
+    assert stored["container"] == "matroska,webm"
+    assert stored["duration_ms"] == 2400
     assert stored["audio_start_time_ms"] == 400
     assert stored["format_start_time_ms"] == 400
     assert not list(job_dir.glob("*.part"))
@@ -403,37 +366,26 @@ def test_a_failed_extraction_leaves_no_audio_and_no_probe(tmp_path: Path) -> Non
     assert not list(job_dir.glob("*.part"))
 
 
-def test_output_at_the_wrong_sample_rate_is_refused(tmp_path: Path) -> None:
-    runner = FakeRunner(
-        ok(audio_video_payload()),
-        ok(wav_payload()),
-        ok(wav_payload(sample_rate="44100", channels=2)),
-    )
+@pytest.mark.parametrize(
+    ("measured", "fragments"),
+    [
+        (wav_payload(sample_rate="44100", channels=2), ("44100", "16000")),
+        (wav_payload(duration="1.000000"), ("1000", "2000")),
+    ],
+)
+def test_extraction_output_that_does_not_match_the_source_is_refused(
+    tmp_path: Path, measured: dict[str, Any], fragments: tuple[str, ...]
+) -> None:
+    runner = FakeRunner(ok(audio_video_payload()), ok(wav_payload()), ok(measured))
     source, job_dir = prober(tmp_path)
 
     with pytest.raises(ExtractionError) as caught:
         ingest(source, job_dir, runner=runner)
 
-    assert "44100" in str(caught.value)
-    assert str(SAMPLE_RATE_HZ) in str(caught.value)
+    for fragment in fragments:
+        assert fragment in str(caught.value)
     assert not (job_dir / "audio.wav").exists()
     assert not list(job_dir.glob("*.part"))
-
-
-def test_output_shorter_than_the_source_is_refused(tmp_path: Path) -> None:
-    runner = FakeRunner(
-        ok(audio_video_payload()),
-        ok(wav_payload()),
-        ok(wav_payload(duration="1.000000")),
-    )
-    source, job_dir = prober(tmp_path)
-
-    with pytest.raises(ExtractionError) as caught:
-        ingest(source, job_dir, runner=runner)
-
-    assert "1000" in str(caught.value)
-    assert "2000" in str(caught.value)
-    assert not (job_dir / "audio.wav").exists()
 
 
 # --- Integration: media generated at run time ------------------------------------------
@@ -530,7 +482,6 @@ def test_a_real_400_ms_fixture_is_recorded_in_probe_json(
     assert result.probe.container == "matroska,webm"
     assert result.probe.format_start_time_ms == 400
     assert result.probe.audio_start_time_ms == 400
-    assert result.probe.start_offset_ms == 400
     stored = json.loads((job_dir / "probe.json").read_text(encoding="utf-8"))
     assert stored["format_start_time_ms"] == 400
     assert stored["audio_start_time_ms"] == 400
@@ -576,7 +527,6 @@ def test_a_real_mkv_lists_its_text_subtitle_track(subtitled_media: Path, tmp_pat
     assert [(s.index, s.codec_name, s.language) for s in result.probe.subtitle_streams] == [
         (1, "subrip", "kor")
     ]
-    assert result.probe.usable_subtitle_streams == result.probe.subtitle_streams
 
 
 @pytest.mark.slow

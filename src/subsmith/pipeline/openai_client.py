@@ -25,10 +25,11 @@ from importlib import import_module
 from typing import Any, Protocol
 
 from subsmith.languages.profile import LanguageProfile
+from subsmith.pipeline.glossary import MAX_TERMS, GlossaryError, NominatedTerm, NominatorError
 from subsmith.pipeline.prompt import compose_prompt
 from subsmith.pipeline.protocols import TranslationRequest
 from subsmith.pipeline.translate import RequestFailed, ResponseRejected
-from subsmith.pipeline.types import FieldError
+from subsmith.pipeline.types import FieldError, Segment
 
 # The one response format this lane asks for (XL4.2, design "Translation protocol").
 JSON_OBJECT: Mapping[str, str] = {"type": "json_object"}
@@ -44,6 +45,22 @@ CORRECTION_TEMPLATE = """
 Your previous answer was rejected: {error}
 Answer again with one JSON object whose keys are exactly the requested ids and whose
 values are the translated strings. Do not add, drop, merge or renumber a line.
+"""
+
+# One call per job. The headword rule is what stops `지효 씨` or `원스분들` becoming rows:
+# the honorific and the plural stay in the line, where the translator can attach them.
+NOMINATION_TEMPLATE = """\
+You build the glossary for one subtitled video.
+List the names, places, organisations, works, brands, dishes and recurring terms whose
+English rendering has to stay the same for the whole video.
+For each, give the headword in the source language, exactly as it appears in the
+transcript, and the one English rendering a subtitle translator should use. Give the
+dictionary form, not an inflected form.
+Do not include common words or sentence fragments, and do not invent a term that is not
+in the transcript. At most {limit} terms, most important first.
+Answer with one JSON object and nothing else:
+{{"terms": [{{"term": "source headword", "rendering": "English",
+            "kind": "person|place|org|work|dish|term"}}]}}
 """
 
 
@@ -171,6 +188,86 @@ class OpenAITranslator:
         return _parse(content)
 
 
+@dataclass(frozen=True, slots=True)
+class OpenAITermNominator:
+    """`TermNominator` over an OpenAI-compatible endpoint, one call per job."""
+
+    client: ChatClient
+    source: LanguageProfile
+    limit: int = MAX_TERMS
+
+    def __post_init__(self) -> None:
+        if isinstance(self.limit, bool) or not isinstance(self.limit, int) or self.limit <= 0:
+            raise FieldError(f"limit must be a positive int, got {self.limit!r}")
+
+    def nominate(
+        self, segments: Sequence[Segment], *, context: str = ""
+    ) -> Sequence[NominatedTerm]:
+        """Ask once for the terms, retrying once only when the answer cannot be parsed."""
+        if not segments:
+            return ()
+        system = NOMINATION_TEMPLATE.format(limit=self.limit)
+        transcript = "\n".join(f"[{segment.id}] {segment.text}" for segment in segments)
+        user = (
+            f"Source language: {self.source.name} [{self.source.display}]\n"
+            f"Scene context: {context.strip() or '(none)'}\n\n"
+            f"Transcript:\n{transcript}"
+        )
+        content = self._ask(system, user)
+        try:
+            return _parse_nominated(content)
+        except NominatorError as error:
+            correction = (
+                f"{system}\n\n## Correction\nYour previous answer was rejected: {error}\n"
+                "Answer again with one JSON object in the shape above."
+            )
+            return _parse_nominated(self._ask(correction, user))
+
+    def _ask(self, system: str, user: str) -> str:
+        try:
+            return self.client.complete(
+                (
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ),
+                response_format=JSON_OBJECT,
+            )
+        except RequestFailed as error:
+            raise NominatorError(str(error)) from error
+
+
+def _parse_nominated(content: str) -> tuple[NominatedTerm, ...]:
+    try:
+        answer = json.loads(content)
+    except json.JSONDecodeError as error:
+        raise NominatorError(f"the nomination was not JSON: {error.msg}") from error
+    items = answer.get("terms") if isinstance(answer, dict) else answer
+    if not isinstance(items, list):
+        raise NominatorError(
+            f"the nomination did not carry a terms list, got {type(answer).__name__}"
+        )
+    terms: list[NominatedTerm] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        term = item.get("term")
+        if not isinstance(term, str) or not term.strip():
+            continue
+        rendering = item.get("rendering", "")
+        kind = item.get("kind", "")
+        try:
+            terms.append(
+                NominatedTerm(
+                    term=term,
+                    rendering=rendering if isinstance(rendering, str) else "",
+                    kind=kind if isinstance(kind, str) else "",
+                )
+            )
+        except GlossaryError:
+            continue
+    return tuple(terms)
+
+
 def _parse(content: str) -> Mapping[str, object]:
     try:
         answer = json.loads(content)
@@ -188,7 +285,9 @@ __all__ = [
     "DEFAULT_TEMPERATURE",
     "DEFAULT_TIMEOUT_S",
     "JSON_OBJECT",
+    "NOMINATION_TEMPLATE",
     "ChatClient",
     "OpenAIChatClient",
+    "OpenAITermNominator",
     "OpenAITranslator",
 ]

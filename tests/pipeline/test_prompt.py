@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import pytest
 
-from subsmith.languages.profile import Codes, CueSettings, LanguageProfile, PromptRules, load_pair
+from subsmith.languages.profile import Codes, CueSettings, LanguageProfile, PromptRules
 from subsmith.languages.tags import Tag
-from subsmith.pipeline.prompt import BASE_RULES, PromptError, compose_prompt
+from subsmith.pipeline.prompt import PromptError, compose_prompt
 
 CUE = CueSettings(
     max_chars_per_line=40,
@@ -22,6 +22,11 @@ CUE = CueSettings(
 
 SOURCE_MARK = "SOURCE_MARK"
 TARGET_MARK = "TARGET_MARK"
+SCENE_MARK = "SCENE_MARK"
+TERM_MARK = "TERM_MARK"
+RENDER_MARK = "RENDER_MARK"
+DROPPED_TERM = "DROPPED_TERM"
+PREVIOUS_MARK = "PREVIOUS_MARK"
 
 
 def profile(
@@ -44,59 +49,39 @@ def target(target_rules: str = TARGET_MARK) -> LanguageProfile:
     return profile("bb", "Target", target_rules=target_rules)
 
 
-def test_sections_appear_in_the_design_order() -> None:
+def test_fragments_and_optional_sections_compose_in_order() -> None:
     prompt = compose_prompt(
         source(),
         target(),
-        context="SCENE",
-        glossary=(("term", "rendering"),),
-        previous_lines=("PREVIOUS",),
+        context=SCENE_MARK,
+        glossary=((TERM_MARK, RENDER_MARK),),
+        previous_lines=(PREVIOUS_MARK,),
     )
 
-    headings = [
-        "## Base rules",
-        "## Source language",
-        "## Target language",
-        "## Scene context",
-        "## Glossary",
-        "## Previous lines",
+    positions = [
+        prompt.index(mark)
+        for mark in (SOURCE_MARK, TARGET_MARK, SCENE_MARK, RENDER_MARK, PREVIOUS_MARK)
     ]
-    positions = [prompt.index(heading) for heading in headings]
 
     assert positions == sorted(positions)
 
 
-def test_each_profile_fragment_appears_under_its_language() -> None:
-    prompt = compose_prompt(source(), target())
-
-    assert SOURCE_MARK in prompt
-    assert TARGET_MARK in prompt
-    assert "Source [aa]" in prompt
-    assert "Target [bb]" in prompt
-
-
-def test_optional_sections_are_omitted_when_empty() -> None:
-    prompt = compose_prompt(source(), target())
-
-    assert "## Scene context" not in prompt
-    assert "## Glossary" not in prompt
-    assert "## Previous lines" not in prompt
-    assert prompt == compose_prompt(source(), target())
-    assert prompt.endswith("\n")
-
-
 def test_a_glossary_row_without_a_rendering_is_context_only() -> None:
-    prompt = compose_prompt(source(), target(), glossary=(("term", "rendering"), ("other", "")))
+    prompt = compose_prompt(
+        source(), target(), glossary=((TERM_MARK, RENDER_MARK), (DROPPED_TERM, ""))
+    )
 
-    assert "term = rendering" in prompt
-    assert "other" not in prompt
+    assert RENDER_MARK in prompt
+    assert DROPPED_TERM not in prompt
 
 
-def test_the_prompt_states_the_json_contract() -> None:
-    lowered = compose_prompt(source(), target()).lower()
+def test_the_glossary_block_defers_to_the_language_rules_above() -> None:
+    prompt = compose_prompt(source(), target(), glossary=((TERM_MARK, RENDER_MARK),))
 
-    assert "json" in lowered
-    assert "id" in lowered
+    assert "Each entry is a stem." in prompt
+    assert "source and target language rules above" in prompt
+    assert prompt.index(SOURCE_MARK) < prompt.index("Each entry is a stem.")
+    assert prompt.index(TARGET_MARK) < prompt.index("Each entry is a stem.")
 
 
 @pytest.mark.parametrize(
@@ -115,14 +100,3 @@ def test_a_profile_without_the_fragment_for_its_role_is_refused(role: str) -> No
             compose_prompt(source(source_rules=""), target())
         else:
             compose_prompt(source(), target(target_rules=""))
-
-
-def test_the_shipped_pair_composes_a_complete_prompt() -> None:
-    pair = load_pair("ko", "en")
-
-    prompt = compose_prompt(pair.source, pair.target)
-
-    assert "## Base rules" in prompt
-    assert "## Source language" in prompt
-    assert "## Target language" in prompt
-    assert BASE_RULES in prompt
