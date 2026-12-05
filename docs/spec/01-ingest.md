@@ -25,6 +25,11 @@ more than a handful of cues. Image-based tracks (PGS, VobSub) are not a text sou
 are listed, marked unusable, and their presence tells lane 10 where on the picture the
 caption band sits.
 
+A track's language string is compared against the requested source through the language
+registry's alias map (lane 11), never by string equality: containers write ISO 639-2
+(`kor`, `chi`, `zho`), and BCP 47 does not contain those strings when a two letter form
+exists.
+
 Audio extraction is `ffmpeg -vn -ac 1 -ar 16000`. No trimming, no loudnorm, no VAD. Any
 pre-ASR silence removal destroys the mapping back to the original timeline.
 

@@ -47,7 +47,7 @@ The shared coding standards are the default; this section records only what is t
 | contract | `SPEC.md`, `docs/spec/`, `AGENTS.md`, `Makefile`, `scripts/check.sh` | changing an acceptance assertion needs maintainer agreement |
 | pipeline | `src/subsmith/pipeline/`, `tests/pipeline/` | pure functions, no Qt imports |
 | onscreen | `src/subsmith/onscreen/`, `tests/onscreen/` | OCR adapters behind a protocol; models are fetched, never committed |
-| languages | `src/subsmith/languages/profiles/*.toml` | data only; adding a language is a TOML file and needs no test edit |
+| languages | `src/subsmith/languages/` | one TOML file per language under `profiles/`, named by its tag, plus the loader and registry; data only in the files |
 | worker | `src/subsmith/worker/` | process boundary, JSON-lines protocol |
 | ui | `src/subsmith/ui/` | Qt widgets only, no pipeline logic |
 | packaging | `packaging/`, `.github/workflows/`, `flake.nix` | release artifacts |
@@ -73,4 +73,8 @@ The shared coding standards are the default; this section records only what is t
 - A user-editable TOML names its JSON Schema with a `#:schema` directive on its first
   line, and CI validates it. TOML has no schema key of its own, so the directive is a
   comment that editors read and the loader ignores.
+- A language profile is named by its canonical lowercase BCP 47 tag, and the tag is its
+  identity: filenames, settings keys and deliverables all use it. The only codes a profile
+  stores are the ones that differ from the tag, under `[codes]`: `whisper` for the model's
+  token and `aliases` for the spellings containers write. No ISO code is stored.
 - Never push to the default branch. Branch, push, open a PR, a human merges.
