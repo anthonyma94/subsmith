@@ -30,6 +30,12 @@ TEXT_SUBTITLE_CODECS: frozenset[str] = frozenset(
     {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt"}
 )
 
+# The screen budget (FT5.9): three lines at most, graphics first and dialogue last.
+# Dialogue never grows because graphics shrank, and graphics never exceed two lines.
+MAX_DIALOGUE_LINES = 2
+MAX_GRAPHICS_LINES = 2
+MAX_BLOCK_LINES = 3
+
 
 class FieldError(ValueError):
     """A value failed an invariant. The message names the field that was wrong."""
@@ -136,12 +142,17 @@ class Segment:
     text: str
     words: tuple[Word, ...] = ()
     pass_index: int = PASS_ONE
+    # Who said it, when a turn identity is known (FT5.10). The producer is a later lane;
+    # the fit lane only consumes the value, and a segment without one is a valid segment.
+    speaker: str | None = None
 
     def __post_init__(self) -> None:
         _ms(self.id, "segment.id")
         _ms(self.start_ms, "segment.start_ms")
         _ms(self.end_ms, "segment.end_ms")
         _text(self.text, "segment.text")
+        if self.speaker is not None:
+            _text(self.speaker, "segment.speaker")
         if self.end_ms < self.start_ms:
             raise FieldError(
                 f"segment.end_ms {self.end_ms} is before segment.start_ms {self.start_ms}"
@@ -173,11 +184,16 @@ class Segment:
             "text": self.text,
             "words": [word.to_dict() for word in self.words],
             "pass_index": self.pass_index,
+            "speaker": self.speaker,
         }
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any], where: str = "segment") -> Segment:
-        _reject_unknown(data, ("id", "start_ms", "end_ms", "text", "words", "pass_index"), where)
+        _reject_unknown(
+            data,
+            ("id", "start_ms", "end_ms", "text", "words", "pass_index", "speaker"),
+            where,
+        )
         raw_words = data.get("words", [])
         if not isinstance(raw_words, list):
             raise FieldError(f"{where}.words must be a list")
@@ -191,6 +207,7 @@ class Segment:
                 for index, word in enumerate(raw_words)
             ),
             pass_index=data.get("pass_index", PASS_ONE),
+            speaker=data.get("speaker"),
         )
 
 
@@ -233,6 +250,9 @@ class Cue:
     end_ms: int
     lines: tuple[str, ...]
     adjustments: tuple[Adjustment, ...] = ()
+    # How many of `lines` are on-screen graphics. Graphics come first, dialogue last
+    # (FT5.11); 0 means the whole cue is dialogue.
+    graphics_count: int = 0
 
     def __post_init__(self) -> None:
         _ms(self.id, "cue.id")
@@ -262,11 +282,45 @@ class Cue:
                     f" got {type(adjustment).__name__}"
                 )
         object.__setattr__(self, "adjustments", adjustments)
+        _int(self.graphics_count, f"cue {self.id} graphics_count")
+        if len(lines) > MAX_BLOCK_LINES:
+            raise FieldError(
+                f"cue {self.id} would put {len(lines)} lines on screen;"
+                f" the screen budget is {MAX_BLOCK_LINES}"
+            )
+        if self.graphics_count < 0:
+            raise FieldError(f"cue {self.id} has a negative graphics_count")
+        if self.graphics_count > MAX_GRAPHICS_LINES:
+            raise FieldError(
+                f"cue {self.id} carries {self.graphics_count} graphics lines;"
+                f" at most {MAX_GRAPHICS_LINES} fit"
+            )
+        dialogue_lines = len(lines) - self.graphics_count
+        if dialogue_lines < 0:
+            raise FieldError(
+                f"cue {self.id} says {self.graphics_count} of its {len(lines)} lines are"
+                " graphics, which is more lines than it has"
+            )
+        if dialogue_lines > MAX_DIALOGUE_LINES:
+            raise FieldError(
+                f"cue {self.id} carries {dialogue_lines} dialogue lines;"
+                f" at most {MAX_DIALOGUE_LINES} fit"
+            )
 
     @property
     def text(self) -> str:
         """The cue as an SRT writes it: lines joined by a single newline."""
         return "\n".join(self.lines)
+
+    @property
+    def graphics_lines(self) -> tuple[str, ...]:
+        """The lines drawn as on-screen text, always the first lines of the block."""
+        return self.lines[: self.graphics_count]
+
+    @property
+    def dialogue_lines(self) -> tuple[str, ...]:
+        """The spoken lines, always after the graphics lines (FT5.11)."""
+        return self.lines[self.graphics_count :]
 
     @property
     def duration_ms(self) -> int:
@@ -294,11 +348,16 @@ class Cue:
             "end_ms": self.end_ms,
             "lines": list(self.lines),
             "adjustments": [adjustment.to_dict() for adjustment in self.adjustments],
+            "graphics_count": self.graphics_count,
         }
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any], where: str = "cue") -> Cue:
-        _reject_unknown(data, ("id", "start_ms", "end_ms", "lines", "adjustments"), where)
+        _reject_unknown(
+            data,
+            ("id", "start_ms", "end_ms", "lines", "adjustments", "graphics_count"),
+            where,
+        )
         raw_lines = _take(data, "lines", where)
         if not isinstance(raw_lines, list):
             raise FieldError(f"{where}.lines must be a list")
@@ -314,6 +373,7 @@ class Cue:
                 Adjustment.from_dict(adjustment, f"{where}.adjustments[{index}]")
                 for index, adjustment in enumerate(raw_adjustments)
             ),
+            graphics_count=data.get("graphics_count", 0),
         )
 
 
