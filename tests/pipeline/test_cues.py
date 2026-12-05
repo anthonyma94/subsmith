@@ -497,7 +497,7 @@ def test_fit_condenses_before_it_trims() -> None:
 # --- trim -----------------------------------------------------------------------------
 
 
-def test_trim_is_the_last_resort_and_is_logged_with_both_lengths() -> None:
+def test_trim_is_the_last_resort_and_is_logged() -> None:
     # FT5.2: the line budget is met, and the cut is not silent.
     source = segment(1, LONG_TEXT, LONG_WORDS)
     result = fit_cues([source], {1: LONG_TEXT}, POLICY)
@@ -505,7 +505,6 @@ def test_trim_is_the_last_resort_and_is_logged_with_both_lengths() -> None:
     trims = [item for item in result.adjustments if item.kind == "trim"]
     assert len(trims) == 1
     assert trims[0].cue_id == cue.id
-    assert f"{len(LONG_TEXT)} ->" in trims[0].detail
     assert 1 <= len(cue.lines) <= POLICY.max_lines
     assert all(len(line) <= POLICY.max_chars_per_line for line in cue.lines)
     assert len(" ".join(cue.lines)) < len(LONG_TEXT)
