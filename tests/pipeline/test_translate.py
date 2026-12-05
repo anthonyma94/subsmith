@@ -159,11 +159,11 @@ def test_a_missing_id_triggers_one_retry_that_carries_the_error_and_recovers(
 
 
 @pytest.mark.parametrize(
-    ("mode", "broken_ids"),
-    [("extra", ()), ("non_string", (2,))],
+    ("mode", "broken_ids", "failed_ids"),
+    [("extra", (), [1, 2, 3]), ("non_string", (2,), [2])],
 )
 def test_a_bad_answer_never_reaches_translated_json(
-    tmp_path: Path, mode: Any, broken_ids: tuple[int, ...]
+    tmp_path: Path, mode: Any, broken_ids: tuple[int, ...], failed_ids: list[int]
 ) -> None:
     path = tmp_path / "translated.json"
     translator = FakeTranslator(GOLDEN_TRANSLATIONS, mode=mode, broken_ids=broken_ids)
@@ -173,6 +173,8 @@ def test_a_bad_answer_never_reaches_translated_json(
     written = document(path)
     assert sorted(written["translations"]) == ["1", "2", "3"]
     assert sorted(result.translations) == [1, 2, 3]
+    assert written["chunks"][0]["status"] == "failed"
+    assert written["chunks"][0]["failed_ids"] == failed_ids
     allowed = {*GOLDEN_TRANSLATIONS.values(), *(segment.text for segment in GOLDEN_SEGMENTS)}
     assert {entry["text"] for entry in written["translations"].values()} <= allowed
 
