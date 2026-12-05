@@ -97,21 +97,25 @@ def test_a_chunk_carries_ids_and_text_only() -> None:
     assert [unit.text for unit in chunk.units] == [segment.text for segment in GOLDEN_SEGMENTS]
 
 
-def test_a_duplicate_segment_id_is_refused() -> None:
-    repeated = [segments(2)[0], segments(2)[0]]
-
-    with pytest.raises(FieldError, match="repeat"):
-        chunk_segments(repeated)
+# --- XL4.1: refusals, one FieldError per unusable segment list ------------------------
 
 
-def test_an_empty_job_is_refused() -> None:
-    with pytest.raises(FieldError, match="no segments"):
-        chunk_segments([])
-
-
-def test_a_chunk_size_below_one_is_refused() -> None:
-    with pytest.raises(FieldError, match="chunk size"):
-        chunk_segments(GOLDEN_SEGMENTS, size=0)
+@pytest.mark.parametrize(
+    ("case_segments", "kwargs", "reason"),
+    [
+        ([], {}, "no segments"),
+        (GOLDEN_SEGMENTS, {"size": 0}, "chunk size"),
+        (GOLDEN_SEGMENTS, {"size": True}, "chunk size"),
+        ([segments(2)[0], segments(2)[0]], {}, "repeat"),
+        (["not a segment"], {}, "expects Segment"),
+        ("a string", {}, "sequence of Segment"),
+    ],
+)
+def test_an_unusable_segment_list_is_refused(
+    case_segments: Any, kwargs: dict[str, Any], reason: str
+) -> None:
+    with pytest.raises(FieldError, match=reason):
+        chunk_segments(case_segments, **kwargs)
 
 
 # --- XL4.3: the validator rejects anything that is not the exact id set ----------------
@@ -123,39 +127,24 @@ def test_a_valid_response_becomes_an_int_keyed_map() -> None:
     assert validated == {1: "one", 2: "two"}
 
 
-def test_a_missing_id_is_rejected_and_named() -> None:
-    with pytest.raises(ResponseRejected, match="missing ids: 2"):
-        validate_translation({"1": "one", "3": "three"}, (1, 2, 3))
-
-
-def test_an_extra_id_is_rejected_and_named() -> None:
-    with pytest.raises(ResponseRejected, match="unexpected ids: 99"):
-        validate_translation({"1": "one", "2": "two", "99": "invented"}, (1, 2))
-
-
-def test_a_renumbered_id_is_rejected() -> None:
-    with pytest.raises(ResponseRejected, match="missing ids: 1"):
-        validate_translation({"2": "one", "3": "two", "4": "three"}, (1, 2, 3))
-
-
-def test_a_non_canonical_key_is_rejected() -> None:
-    with pytest.raises(ResponseRejected, match="canonical"):
-        validate_translation({"01": "one", "2": "two", "3": "three"}, (1, 2, 3))
-
-
-def test_a_non_string_value_is_rejected() -> None:
-    with pytest.raises(ResponseRejected, match="id 2 has a non-string value"):
-        validate_translation({"1": "one", "2": 42, "3": "three"}, (1, 2, 3))
-
-
-def test_a_blank_value_is_rejected() -> None:
-    with pytest.raises(ResponseRejected, match="id 2 is blank"):
-        validate_translation({"1": "one", "2": "   ", "3": "three"}, (1, 2, 3))
-
-
-def test_a_response_that_is_not_an_object_is_rejected() -> None:
-    with pytest.raises(ResponseRejected, match="not a JSON object"):
-        validate_translation(["one", "two"], (1, 2))
+@pytest.mark.parametrize(
+    ("payload", "ids", "reason"),
+    [
+        ({"1": "one", "3": "three"}, (1, 2, 3), "missing ids: 2"),
+        ({"1": "one", "2": "two", "99": "invented"}, (1, 2), "unexpected ids: 99"),
+        ({"2": "one", "3": "two", "4": "three"}, (1, 2, 3), "missing ids: 1"),
+        ({"01": "one", "2": "two", "3": "three"}, (1, 2, 3), "not a canonical id"),
+        ({"1": "one", "start_ms": 0}, (1,), "not a canonical id"),
+        ({"1": "one", "2": 42, "3": "three"}, (1, 2, 3), "id 2 has a non-string value"),
+        ({"1": "one", "2": "   ", "3": "three"}, (1, 2, 3), "id 2 is blank"),
+        (["one", "two"], (1, 2), "not a JSON object"),
+    ],
+)
+def test_an_answer_outside_the_id_set_is_rejected_with_the_reason_the_retry_needs(
+    payload: Any, ids: tuple[int, ...], reason: str
+) -> None:
+    with pytest.raises(ResponseRejected, match=reason):
+        validate_translation(payload, ids)
 
 
 # --- XL4.2 and XL4.7: one retry carrying the validation error -------------------------
