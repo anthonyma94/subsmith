@@ -1,6 +1,6 @@
-"""The headless command: one job description in, one SRT and its artifacts out.
+"""The console command: one job description in, one SRT and its artifacts out.
 
-`subsmith-headless job.json` runs the whole pipeline without a window, which is what CI
+`subsmith-cli job.json` runs the whole pipeline without a window, which is what CI
 and a scripted revision of an existing job need. The job description is `job.json`
 (`JobConfig`): input path, job directory, source and target language, context, model,
 device, overwrite.
@@ -27,6 +27,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from subsmith.languages.profile import LanguagePair, ProfileError, load_pair
+from subsmith.paths import app_paths, configure_model_cache, resolve_user_path
 from subsmith.pipeline.cues import FitError
 from subsmith.pipeline.glossary import GlossaryError
 from subsmith.pipeline.ingest import IngestError, Runner
@@ -74,9 +75,17 @@ def load_job(path: Path) -> JobConfig:
     if not isinstance(payload, dict):
         raise ConfigurationError(f"{path} must hold a JSON object, got {type(payload).__name__}")
     try:
-        return JobConfig.from_dict(payload)
+        job = JobConfig.from_dict(payload)
     except FieldError as error:
         raise ConfigurationError(f"{path}: {error}") from error
+    try:
+        return replace(
+            job,
+            input_path=resolve_user_path(job.input_path, path.parent),
+            job_dir=resolve_user_path(job.job_dir, path.parent),
+        )
+    except (OSError, RuntimeError, ValueError) as error:
+        raise ConfigurationError(f"{path}: cannot resolve a path: {error}") from error
 
 
 def build_translator(pair: LanguagePair, environ: Mapping[str, str]) -> Translator:
@@ -97,7 +106,7 @@ def build_translator(pair: LanguagePair, environ: Mapping[str, str]) -> Translat
 
 def _parse(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        prog="subsmith-headless",
+        prog="subsmith-cli",
         description="Turn one video into a translated SRT without a window.",
     )
     parser.add_argument("job", type=Path, help="path to a job.json")
@@ -124,7 +133,11 @@ def main(
         if arguments.overwrite and not job.overwrite:
             job = replace(job, overwrite=True)
         pair = load_pair(job.source_lang, job.target_lang)
-        engine = transcriber or FasterWhisperTranscriber(job.model, device=job.device)
+        if transcriber is not None:
+            engine = transcriber
+        else:
+            configure_model_cache(app_paths())
+            engine = FasterWhisperTranscriber(job.model, device=job.device)
         endpoint = (
             translator
             if translator is not None
@@ -139,10 +152,10 @@ def main(
             on_stage=lambda stage, status: print(f"{stage}: {status}"),
         )
     except (ConfigurationError, ProfileError) as error:
-        print(f"subsmith-headless: {error}", file=sys.stderr)
+        print(f"subsmith-cli: {error}", file=sys.stderr)
         return 2
     except PIPELINE_ERRORS as error:
-        print(f"subsmith-headless: {error}", file=sys.stderr)
+        print(f"subsmith-cli: {error}", file=sys.stderr)
         return 1
     print(f"wrote {result.srt_path}")
     return 0

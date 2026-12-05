@@ -1,4 +1,4 @@
-"""The headless command: `subsmith-headless job.json` and its exit codes.
+"""The console command: `subsmith-cli job.json` and its exit codes.
 
 Exit 0 is a finished job, 1 is a pipeline that refused the input, 2 is a job description
 or configuration the command cannot use (the same split the check script uses). The two
@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from subsmith.cli import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, build_translator, main
+from subsmith.cli import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, build_translator, load_job, main
 from subsmith.languages.profile import load_pair
 from subsmith.pipeline.openai_client import OpenAIChatClient, OpenAITranslator
 from subsmith.pipeline.types import JobConfig
@@ -51,6 +51,30 @@ def run_main(
     )
     captured = capsys.readouterr()
     return code, captured.out, captured.err
+
+
+# --- The job description --------------------------------------------------------------
+
+
+def test_relative_paths_resolve_against_the_job_file(tmp_path: Path) -> None:
+    directory = tmp_path / "nested"
+    directory.mkdir()
+    (directory / "input.mkv").write_bytes(b"not really media")
+    path = directory / "job.json"
+    path.write_text(
+        json.dumps(
+            {
+                "input_path": "input.mkv",
+                "job_dir": "job",
+                "source_lang": "ko",
+                "target_lang": "en",
+            }
+        ),
+        encoding="utf-8",
+    )
+    job = load_job(path)
+    assert job.input_path == (directory / "input.mkv").resolve()
+    assert job.job_dir == (directory / "job").resolve()
 
 
 # --- A finished job -------------------------------------------------------------------

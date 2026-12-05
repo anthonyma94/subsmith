@@ -26,7 +26,7 @@ dev = [
 ]
 
 [project.scripts]
-subsmith-headless = "subsmith.cli:main"
+subsmith-cli = "subsmith.cli:main"
 
 [project.gui-scripts]
 subsmith = "subsmith.app:main"
