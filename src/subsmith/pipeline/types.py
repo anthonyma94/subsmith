@@ -1,4 +1,4 @@
-"""Data shapes shared by every pipeline lane.
+"""Data shapes shared by every pipeline stage.
 
 Pure data: no I/O, no Qt, no network. Each type checks the invariants that have to hold
 for every job. Constraints a real recording can legitimately violate but the pipeline
@@ -19,7 +19,7 @@ PASS_ONE = 1
 PASS_TWO = 2
 PASSES: tuple[int, ...] = (PASS_ONE, PASS_TWO)
 
-# What the fit lane may do to a cue, in the order the spec tries them (FT5.1 to FT5.5).
+# What the fit stage may do to a cue, in the order the spec tries them (FT5.1 to FT5.5).
 AdjustmentKind = Literal["merge", "split", "extend", "condense", "trim"]
 ADJUSTMENT_KINDS: tuple[AdjustmentKind, ...] = ("merge", "split", "extend", "condense", "trim")
 
@@ -142,8 +142,8 @@ class Segment:
     text: str
     words: tuple[Word, ...] = ()
     pass_index: int = PASS_ONE
-    # Who said it, when a turn identity is known (FT5.10). The producer is a later lane;
-    # the fit lane only consumes the value, and a segment without one is a valid segment.
+    # Who said it, when a turn identity is known (FT5.10). The producer is a later stage;
+    # the fit stage only consumes the value, and a segment without one is a valid segment.
     speaker: str | None = None
 
     def __post_init__(self) -> None:

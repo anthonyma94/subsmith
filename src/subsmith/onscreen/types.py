@@ -1,4 +1,4 @@
-"""Values lane 10 passes around: a box, a fragment, a frame, a card.
+"""Values on-screen text passes around: a box, a fragment, a frame, a card.
 
 Pure data, checked on construction. A box that is negative, or a card whose end is before
 its start, would reach `onscreen.json` and then the cue table before anyone noticed, so
@@ -64,7 +64,7 @@ def _confidence(value: object, name: str) -> float:
 
 @dataclass(frozen=True, slots=True)
 class Box:
-    """A text region in source pixels: x, y, width, height (lane 10 outputs)."""
+    """A text region in source pixels: x, y, width, height (on-screen output)."""
 
     x: int
     y: int
@@ -135,7 +135,7 @@ class Fragment:
 class Frame:
     """One sampled picture: when it was taken, its size, and its packed RGB pixels.
 
-    The pixels stay opaque to this lane. It exists so the fake frame source and a real
+    The pixels stay opaque to this package. It exists so the fake frame source and a real
     extractor behind the same protocol return the same value (OS10.8).
     """
 
@@ -166,7 +166,7 @@ class Frame:
 class Card:
     """One on-screen text card: what it said, how long it was held, and where it was.
 
-    This is one record of `onscreen.json`, in the field order lane 10 writes it.
+    This is one record of `onscreen.json`, in the field order this package writes it.
     """
 
     start_ms: int

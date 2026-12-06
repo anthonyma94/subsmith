@@ -4,7 +4,7 @@
 chain is the production code: ffprobe and ffmpeg read the fixture, `ingest` extracts
 16 kHz audio, `FasterWhisperTranscriber` runs the tiny model twice on CPU, the glossary
 is extracted from pass one, `translate_segments` chunks and validates against a canned
-translator, the fit lane shapes the cues and the writer applies the offset.
+translator, the fit stage shapes the cues and the writer applies the offset.
 
 The fixture is generated here, never committed: espeak-ng speaks a short English script
 and ffmpeg muxes it into a 30 second mp4. Translation is the only faked stage. The model

@@ -1,4 +1,4 @@
-"""The languages lane: profile models, the shipped profiles and the registry."""
+"""The languages package: profile models, the shipped profiles and the registry."""
 
 from subsmith.languages.attribution import Attribution, WordAttribution
 from subsmith.languages.profile import (

@@ -1,6 +1,6 @@
 """The credit rule: a vocabulary and the ways a label hooks onto the credited party.
 
-The table below is the behaviour the lane's review settled: a label only counts when the
+The table below is the behaviour the review settled: a label only counts when the
 party follows it, a Korean label needs no colon, and a caption that merely contains a
 credit word stays a graphic. The cases run against the shipped Korean rule, because that is
 the language whose cards forced every branch.

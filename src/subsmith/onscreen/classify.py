@@ -3,7 +3,7 @@
 Case, spaces and punctuation are dropped on both sides before comparing, because OCR and
 speech recognition disagree about exactly those and almost never about the words. A
 fragment equal to the speech heard in the same second is a dialogue caption and is
-discarded: lane 02 already carries that text. A fragment whose words merely appear inside
+discarded: speech recognition already carries that text. A fragment whose words merely appear inside
 a longer segment is on-screen content of its own, so it stays.
 
 Attribution is the other side of the same question (OS10.9): a card that credits someone.

@@ -1,9 +1,9 @@
-"""Lane 10: sampling, classification, grouping, hold and attribution.
+"""On-screen text: sampling, classification, grouping, hold and attribution.
 
 Named after the acceptance assertion each test protects: OS10.1 the sample times,
 OS10.2 one card for text on consecutive frames, OS10.3 dialogue captions discarded and
 other text kept, OS10.4 the 2200 ms hold, the 8000 ms cap and the 100 ms stop before a
-collision, OS10.5 engine off, OS10.8 the whole lane on the fake engine, OS10.9
+collision, OS10.5 engine off, OS10.8 the whole stage on the fake engine, OS10.9
 attribution, OS10.10 a frame with no text.
 
 Every test drives the fakes from `tests/onscreen/fakes.py`. No model, no network and no
@@ -37,7 +37,7 @@ DURATION_MS = 12_000
 SPOKEN = Segment(id=1, start_ms=1240, end_ms=2800, text="오늘은 진짜 일찍 왔네요.")
 NOTICE_TEXT = "구독과 좋아요"
 
-# Lane 10 takes the source profile, which supplies the attribution rule (OS10.9). Every
+# The on-screen stage takes the source profile, which supplies the attribution rule (OS10.9). Every
 # test in this file runs the shipped Korean source profile, so the language is stated once
 # here rather than at seventeen call sites.
 PROFILE = load_pair("ko", "en").source
@@ -46,7 +46,7 @@ PROFILE = load_pair("ko", "en").source
 def run_onscreen(
     probe_value: Probe, segments: tuple[Segment, ...], job_dir: Path, **kwargs: Any
 ) -> OnscreenResult:
-    """The lane, with the source profile this file runs."""
+    """The stage, with the source profile this file runs."""
     return run_lane(probe_value, segments, job_dir, profile=PROFILE, **kwargs)
 
 

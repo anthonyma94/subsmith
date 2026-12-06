@@ -15,7 +15,7 @@ from collections.abc import Sequence
 
 from subsmith.languages.profile import LanguageProfile
 
-# The design asks for the previous three finished lines (lane 04).
+# The design asks for the previous three finished lines (translation).
 PREVIOUS_LINE_LIMIT = 3
 
 BASE_RULES = """\
@@ -44,7 +44,7 @@ def _glossary_lines(glossary: Sequence[tuple[str, str]]) -> list[str]:
             raise PromptError("a glossary entry has no source term")
         rendering = rendering.strip()
         if not rendering:
-            # A candidate with no agreed rendering is context only (lane 03), so it is
+            # A candidate with no agreed rendering is context only (glossary), so it is
             # not a hard instruction to the model.
             continue
         lines.append(f"- {term} = {rendering}")

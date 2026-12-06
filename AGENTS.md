@@ -40,11 +40,11 @@ The shared coding standards are the default; this section records only what is t
 - Python 3.14 syntax: `list[str]`, `X | None`, no `from __future__ import annotations`.
 - No coverage gate and no test-count target.
 
-## Ownership lanes
+## Ownership
 
-| lane | paths | notes |
+| area | paths | notes |
 |---|---|---|
-| contract | `SPEC.md`, `docs/spec/`, `AGENTS.md`, `Makefile`, `scripts/check.sh` | changing an acceptance assertion needs maintainer agreement |
+| contract | `AGENTS.md`, `Makefile`, `scripts/check.sh` | the acceptance assertions live outside this repo; changing one needs maintainer agreement |
 | pipeline | `src/subsmith/pipeline/`, `tests/pipeline/` | pure functions, no Qt imports |
 | onscreen | `src/subsmith/onscreen/`, `tests/onscreen/` | OCR adapters behind a protocol; models are fetched, never committed |
 | languages | `src/subsmith/languages/` | one module per language under `profiles/`, named by its tag; data and per-language rules live there |
@@ -56,8 +56,8 @@ The shared coding standards are the default; this section records only what is t
 
 - `LICENSE` (legal text, MIT, owner decides)
 - `.github/workflows/release.yml` secrets and environment names
-- `docs/spec/*.md` numbered assertions, without maintainer agreement first
-- any file outside the lane the change declares
+- an acceptance assertion's meaning, without maintainer agreement first
+- any file outside the area the change declares
 
 ## Rules that are not negotiable
 
@@ -75,7 +75,7 @@ The shared coding standards are the default; this section records only what is t
   declares its tag and the registry refuses one that disagrees with the name. The only
   codes a profile stores are the ones that differ from the tag: `whisper` for the model's
   token and `aliases` for the spellings containers write. No ISO code is stored.
-- Core lanes are language-agnostic: no per-language vocabulary, script literal or language
+- Core stages are language-agnostic: no per-language vocabulary, script literal or language
   name in `src/subsmith/pipeline/` or `src/subsmith/onscreen/`. A stage whose rules differ
   per language reads them from the source or target profile, and a rule that needs code
   lives beside the profile that supplies it.

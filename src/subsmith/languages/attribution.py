@@ -1,7 +1,8 @@
 """What counts as a credit line, as data a language profile carries.
 
 The vocabulary is language data, so it lives with the profile that supplies it and never
-in a lane. `WordAttribution` is the default evaluator every language shares: a language
+in a core module. `WordAttribution` is the default evaluator every language shares: a
+language
 that behaves like English writes no code at all. One whose shape genuinely differs
 subclasses `Attribution` and overrides `check_attribution`.
 """

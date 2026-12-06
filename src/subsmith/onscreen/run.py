@@ -1,4 +1,4 @@
-"""Drive lane 10: sample, read, classify, group, and write `onscreen.json`.
+"""Drive on-screen text: sample, read, classify, group, and write `onscreen.json`.
 
 The job-facing entry point is `run_onscreen`. It returns the cards and the QA block the
 job merges into `qa.json`: the frames read, the fragments the classifier discarded, the
@@ -33,12 +33,12 @@ ENGINE_OFF_NOTE = (
 
 
 class OnscreenError(Exception):
-    """The lane cannot produce cards it can stand behind, and says why."""
+    """The stage cannot produce cards it can stand behind, and says why."""
 
 
 @dataclass(frozen=True, slots=True)
 class OnscreenQa:
-    """What lane 10 contributes to `qa.json`."""
+    """What on-screen text contributes to `qa.json`."""
 
     engine: str
     provider: str
@@ -108,10 +108,11 @@ def run_onscreen(
 ) -> OnscreenResult:
     """Read the picture's text into `onscreen.json` and return what it found.
 
-    `segments` is lane 02's output for the same video: it is what a caption fragment is
-    compared against (OS10.3). `profile` is the source language profile, which supplies the
-    attribution rule (OS10.9). `frames` is the seam the real extractor sits behind, and
-    `ocr` the engine; both are required for `local` and `llm` and ignored for `off`.
+    `segments` is speech recognition's output for the same video: it is what a caption
+    fragment is compared against (OS10.3). `profile` is the source language profile, which
+    supplies the attribution rule (OS10.9). `frames` is the seam the real extractor sits
+    behind, and `ocr` the engine; both are required for `local` and `llm` and ignored for
+    `off`.
     """
     if engine not in ENGINES:
         raise OnscreenError(f"engine must be one of {ENGINES}, got {engine!r}")

@@ -86,7 +86,7 @@ def test_the_glossary_block_defers_to_the_language_rules_above() -> None:
 
 
 def test_the_prompt_asks_for_one_json_object_keyed_by_the_segment_ids() -> None:
-    # Lane 04 base rules: the answer is id-keyed, which XL4.1 and XL4.3 depend on.
+    # Translation base rules: the answer is id-keyed, which XL4.1 and XL4.3 depend on.
     prompt = compose_prompt(source(), target()).lower()
 
     assert "json" in prompt

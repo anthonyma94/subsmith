@@ -1,6 +1,6 @@
 """Glossary: the hidden working file, the nomination gate, and its two consumption forms.
 
-Named after the lane assertions it protects: GL3.1 a header row and one row per term,
+Named after the acceptance assertions it protects: GL3.1 a header row and one row per term,
 GL3.2 an existing file is loaded and never overwritten by generation, GL3.4 the audit,
 and GL3.6 a job runs with no glossary at all.
 

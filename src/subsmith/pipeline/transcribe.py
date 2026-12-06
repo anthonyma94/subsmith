@@ -1,6 +1,6 @@
 """Transcribe: faster-whisper behind the `Transcriber` protocol.
 
-Lane 02. The adapter owns three decisions a real run depends on: which device it
+The adapter owns three decisions a real run depends on: which device it
 resolves to (TR2.5), how the recognizer's float seconds become the word times every cue
 edge derives from (TR2.2), and what it asks the model for (beam, word timestamps, the
 glossary as hotwords on the second pass, TR2.6).
@@ -131,7 +131,7 @@ class FasterWhisperTranscriber:
 
         The recognizer's own segment text is kept when present; a segment whose text is
         blank falls back to its words rather than being dropped, because the words carry
-        the boundaries the fit lane needs.
+        the boundaries the fit stage needs.
         """
         if pass_index not in PASSES:
             raise FieldError(f"pass_index must be one of {PASSES}, got {pass_index!r}")

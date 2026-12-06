@@ -1,9 +1,9 @@
-"""Fakes for lane 10: a frame source and an OCR engine with no model and no ffmpeg.
+"""Fakes for on-screen text: a frame source and an OCR engine with no model and no ffmpeg.
 
 `FakeFrameSource` produces a blank frame for any time it is asked for and records the
 times it was asked, so a test can assert the sampling rule from the outside. `FakeEngine`
 answers from a script keyed by sample time and records every frame it read, so a test can
-assert what the lane asked the engine, not only what came back (OS10.8).
+assert what the stage asked the engine, not only what came back (OS10.8).
 """
 
 from __future__ import annotations

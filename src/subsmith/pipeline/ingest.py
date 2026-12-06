@@ -1,6 +1,6 @@
 """Ingest: probe a container, refuse silence, extract 16 kHz mono PCM.
 
-This lane turns one local file into the pair every later stage reads: `probe.json`
+This stage turns one local file into the pair every later stage reads: `probe.json`
 (IN1.1, IN1.2, IN1.5) and `audio.wav` (IN1.4). A file that cannot be read, or that
 carries no audio, fails here with a message naming the file and the tool's own error,
 before any recognition is attempted (IN1.6, IN1.7).
@@ -77,7 +77,7 @@ class Runner(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class SubprocessRunner:
-    """The real runner: the only code in this lane that starts a process."""
+    """The real runner: the only code in this module that starts a process."""
 
     def run(self, argv: Sequence[str]) -> CommandResult:
         completed = subprocess.run(list(argv), capture_output=True, text=True, check=False)
@@ -97,7 +97,7 @@ class AudioFile:
 
 @dataclass(frozen=True, slots=True)
 class IngestResult:
-    """A job directory that later lanes can trust, plus the values they need."""
+    """A job directory that later stages can trust, plus the values they need."""
 
     probe: Probe
     audio: AudioFile

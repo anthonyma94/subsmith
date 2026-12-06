@@ -8,7 +8,7 @@ refused.
 
 Nothing in this module names a language or one of its numbers: the model reads what the
 module says. Behaviour whose rules differ per language is a slot on the profile, and the
-lane that needs it reads it from there rather than holding a vocabulary of its own.
+stage that needs it reads it from there rather than holding a vocabulary of its own.
 """
 
 import re
@@ -121,7 +121,7 @@ class LanguageProfile(BaseModel):
     prompt: PromptRules
     cue: CueSettings
     codes: Codes
-    # Behaviour slots. A lane whose rules differ per language reads its slot here, and the
+    # Behaviour slots. A stage whose rules differ per language reads its slot here, and the
     # slot is required: a language states its rule, or states that it has none. A default
     # would let a new language forget the slot and silently lose the rule.
     attribution: Attribution | None

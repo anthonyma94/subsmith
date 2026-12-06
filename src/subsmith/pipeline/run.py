@@ -1,10 +1,10 @@
 """One job, one directory: probe, extract, transcribe twice, glossary, translate, fit, write.
 
 This is the headless chain the CLI and (later) the worker process both drive. It owns the
-order and nothing else: every stage is a lane module, every heavy dependency arrives
+order and nothing else: every stage is its own module, every heavy dependency arrives
 through a seam, and the job directory it leaves behind is the evidence.
 
-Two decisions live here because they span lanes:
+Two decisions live here because they span stages:
 
 - The container offset is recorded once at probe and applied to the SRT at write time
   only (IN1.5, FT5.7), so `cues.json` stays on the audio timeline.
