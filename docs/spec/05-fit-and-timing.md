@@ -15,11 +15,12 @@ adjustments that were made.
 ## Design notes
 
 Cue policy per target language: characters per line, characters per second, minimum
-duration, maximum duration. The shipped defaults live in `_defaults.toml` and a profile
-overrides any of them; English's are 42, 21, 0.8 s, 7 s. The effective numbers enter the
-in-memory settings object at load, and this stage reads them from there rather than from
-the profile or a constant, so a settings screen is additive. v1 ships no screen for them;
-that absence is the only limit on editing. Line counts are not part of the policy: how
+duration, maximum duration. The shipped defaults live in the `profiles/_defaults.py` module
+and a profile overrides any of them; English's are 42, 21, 0.8 s, 7 s. The effective numbers
+enter the in-memory settings object at load, and this stage reads them from there rather
+than from the profile or a constant, so a settings screen is additive. v1 ships no screen
+for them; that absence is the only limit on editing. Line counts are not part of the policy:
+how
 many lines a subtitle may occupy is a screen rule (FT5.9), not a property of a language,
 and the policy comes from the target because it describes how the output language reads.
 
