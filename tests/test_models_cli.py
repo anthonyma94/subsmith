@@ -13,7 +13,7 @@ from typing import Any, BinaryIO
 
 import pytest
 
-from subsmith import models as models_module
+from subsmith import models_cli
 from subsmith.cli import main
 from subsmith.models import ModelError
 from subsmith.paths import app_paths
@@ -157,17 +157,63 @@ def test_models_install_without_a_source_installs_from_the_packaged_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     lock = staged_lock(tmp_path)
-    empty = tmp_path / "cwd"
-    empty.mkdir()
-    monkeypatch.chdir(empty)
-    monkeypatch.setattr(models_module, "lock_path", lambda: lock)
+    monkeypatch.setattr(models_cli, "lock_path", lambda: lock)
+    monkeypatch.setattr(models_cli, "source_path", lambda: None)
 
     code = main(["models", "install", "--lang", "ko", "--models-dir", str(tmp_path / "models")])
 
     captured = capsys.readouterr()
     assert code == 0, captured.err
     assert "cannot read the model source" not in captured.err
+    assert f"lock {lock}" in captured.out
     assert captured.out.count("installed") == 3
+
+
+def test_models_install_ignores_a_source_in_the_working_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An installed app has no source of its own, so a stray models.toml changes nothing."""
+    lock = staged_lock(tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "models.toml").write_text("[models]\n[detectors]\n", encoding="utf-8")
+    monkeypatch.chdir(elsewhere)
+    monkeypatch.setattr(models_cli, "lock_path", lambda: lock)
+    monkeypatch.setattr(models_cli, "source_path", lambda: None)
+
+    code = main(["models", "install", "--lang", "ko", "--models-dir", str(tmp_path / "models")])
+
+    captured = capsys.readouterr()
+    assert code == 0, captured.err
+    assert not (elsewhere / "models.lock").exists(), "the working directory was regenerated"
+    assert captured.out.count("installed") == 3
+
+
+def test_models_install_regenerates_from_the_checkout_source_from_any_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The checkout is found from the module, so a run from a subdirectory still sees the pins."""
+    source = tmp_path / "models.toml"
+    source.write_bytes((REPO / "models.toml").read_bytes())
+    models = tmp_path / "models"
+    place(models, "ppocrv5_mobile_det.onnx", payload(DETECTOR_REPO, "inference.onnx"))
+    place(models, "korean_mobile.onnx", payload(KOREAN_REPO, "inference.onnx"))
+    place(models, "korean_mobile.yml", payload(KOREAN_REPO, "inference.yml"))
+    elsewhere = tmp_path / "tests"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    monkeypatch.setattr(models_cli, "source_path", lambda: source)
+
+    code = main(
+        ["models", "install", "--lang", "ko", "--models-dir", str(models)],
+        fetcher=FakeHub(),
+    )
+
+    assert code == 0, capsys.readouterr().err
+    written = source.with_name("models.lock")
+    assert written.is_file()
+    assert written.read_text(encoding="utf-8").count("[[file]]") == 8
+    assert "8 files" in capsys.readouterr().out
 
 
 def test_models_install_without_a_source_or_lock_names_the_missing_lock(
@@ -180,7 +226,8 @@ def test_models_install_without_a_source_or_lock_names_the_missing_lock(
     def missing() -> Path:
         raise ModelError("no model lock is installed; reinstall subsmith")
 
-    monkeypatch.setattr(models_module, "lock_path", missing)
+    monkeypatch.setattr(models_cli, "lock_path", missing)
+    monkeypatch.setattr(models_cli, "source_path", lambda: None)
 
     code = main(["models", "install", "--lang", "ko", "--models-dir", str(tmp_path / "models")])
 

@@ -30,6 +30,7 @@ from urllib.request import urlopen
 from subsmith.paths import app_paths, configure_model_cache
 
 LOCK_FILENAME = "models.lock"
+SOURCE_FILENAME = "models.toml"
 LOCK_PATH = Path(__file__).with_name(LOCK_FILENAME)
 
 ROLES: tuple[str, ...] = ("det", "rec", "rec-config")
@@ -145,6 +146,18 @@ def lock_path() -> Path:
     raise ModelError(
         f"no model lock at {packaged} or {checkout}; run `subsmith-cli models install`"
     )
+
+
+def source_path() -> Path | None:
+    """`models.toml` when this installation is a source checkout, else None.
+
+    The same question `lock_path()` answers for the lock, and answered the same way: from
+    the installed module, not the working directory. A wheel ships no source, so a stray
+    `models.toml` in whatever directory a user happens to be in can never make the install
+    regenerate one, and a maintainer editing the checkout's pins is found from any cwd.
+    """
+    checkout = Path(__file__).resolve().parents[2] / SOURCE_FILENAME
+    return checkout if checkout.is_file() else None
 
 
 LOCK_FIELDS = frozenset(

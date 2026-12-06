@@ -17,7 +17,6 @@ from pathlib import Path
 
 from subsmith.languages import REGISTRY, LanguageProfile, ProfileError
 from subsmith.model_lock import (
-    SOURCE_FILENAME,
     Fetcher,
     build_lock,
     detector_ids,
@@ -30,9 +29,11 @@ from subsmith.models import (
     ModelError,
     fetch_whisper,
     install,
+    lock_path,
     ocr_files,
     ocr_status,
     prefer_server,
+    source_path,
     whisper_status,
 )
 from subsmith.paths import app_paths, configure_model_cache
@@ -134,8 +135,7 @@ def _install(arguments: argparse.Namespace, fetcher: Fetcher | None) -> int:
     elif explicit is not None:
         source = None
     else:
-        candidate = Path(SOURCE_FILENAME)
-        source = candidate if candidate.is_file() else None
+        source = source_path()
 
     lock = explicit
     if source is not None:
@@ -146,6 +146,9 @@ def _install(arguments: argparse.Namespace, fetcher: Fetcher | None) -> int:
         write_lock(target, rows)
         lock = target
         print(f"lock {target}: {len(rows)} files")
+    elif lock is None:
+        lock = lock_path()
+        print(f"lock {lock}")
 
     server = prefer_server() if arguments.server is None else arguments.server
     variant = "server" if server else "mobile"

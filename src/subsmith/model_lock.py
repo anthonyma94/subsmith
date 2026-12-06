@@ -21,9 +21,8 @@ from pathlib import Path
 from typing import Any, BinaryIO, Protocol
 from urllib.request import urlopen
 
-from subsmith.models import ModelError, ModelSpec
+from subsmith.models import SOURCE_FILENAME, ModelError, ModelSpec
 
-SOURCE_FILENAME = "models.toml"
 LOCK_FILENAME = "models.lock"
 MODEL_ROLES: tuple[str, ...] = ("det", "rec")
 FILE_ROLES: dict[str, str] = {".onnx": "onnx", ".yml": "rec-config", ".yaml": "rec-config"}
