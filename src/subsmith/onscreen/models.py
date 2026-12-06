@@ -14,10 +14,9 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-import platformdirs
+from subsmith.paths import app_paths
 
 MODELS_DIR_ENV = "SUBSMITH_MODELS_DIR"
-APP_NAME = "subsmith"
 
 DET_FILENAME = "det_ppocrv5_mobile.onnx"
 REC_FILENAME = "korean_ppocrv5_mobile_rec.onnx"
@@ -55,11 +54,15 @@ class ModelSpec:
 
 
 def models_dir() -> Path:
-    """The app data directory the fetch script installs into and the engine reads from."""
+    """The app data directory the fetch script installs into and the engine reads from.
+
+    It is `AppPaths.models`, the same expression the rest of the app uses, so the Windows
+    path cannot pick up a vendor segment the fetch script never writes to (OS10.7).
+    """
     override = os.environ.get(MODELS_DIR_ENV)
     if override:
         return Path(override).expanduser()
-    return Path(platformdirs.user_data_dir(APP_NAME)) / "models"
+    return app_paths().models
 
 
 def load_manifest(path: Path | None = None) -> tuple[ModelSpec, ...]:

@@ -19,9 +19,11 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import numpy as np
+import platformdirs.windows as platformdirs_windows
 import pytest
 from numpy.typing import NDArray
 
+import subsmith.paths
 from subsmith.onscreen import models
 from subsmith.onscreen.models import (
     DET_FILENAME,
@@ -42,9 +44,16 @@ from subsmith.onscreen.ocr_image import (
     merge_line_boxes,
     rec_input,
 )
-from subsmith.onscreen.onnx_engine import InferenceSession, OnnxOcrEngine, plan_provider
+from subsmith.onscreen.onnx_engine import (
+    CPU_PROVIDER,
+    CUDA_PROVIDER,
+    InferenceSession,
+    OnnxOcrEngine,
+    plan_provider,
+)
 from subsmith.onscreen.run import run_onscreen
 from subsmith.onscreen.types import Box, Frame
+from subsmith.paths import app_paths
 from subsmith.pipeline.types import Probe
 from tests.onscreen.fakes import FakeEngine, FakeFrameSource, fragment
 from tests.onscreen.fixtures import FIXTURES, load_ppm
@@ -121,7 +130,13 @@ def manifest_for(tmp_path: Path, payload: Path, *, sha256: str, name: str = "mod
 
 
 class ZeroDetSession:
-    """A detection session whose probability map is empty, so no box survives."""
+    """A session with an empty probability map that reports what it registered."""
+
+    def __init__(self, providers: Sequence[str]) -> None:
+        self._providers = tuple(providers)
+
+    def get_providers(self) -> Sequence[str]:
+        return self._providers
 
     def run(
         self, output_names: Sequence[str] | None, feed: Mapping[str, NDArray[np.float32]]
@@ -133,10 +148,16 @@ class ZeroDetSession:
 def engine_with(
     tmp_path: Path,
     *,
-    available_providers: Sequence[str] = ("CPUExecutionProvider",),
+    available_providers: Sequence[str] = (CPU_PROVIDER,),
     fail_cuda: bool = False,
+    registered: Mapping[str, Sequence[str]] | None = None,
 ) -> OnnxOcrEngine:
-    """An engine whose sessions are fakes; only the provider decision is under test."""
+    """An engine whose sessions are fakes; only the provider decision is under test.
+
+    `registered` names the providers a session reports after loading, keyed by file name;
+    a session not named there registered exactly what it was asked for, as ONNX Runtime
+    does when the requested provider loads.
+    """
     det = tmp_path / "det.onnx"
     rec = tmp_path / "rec.onnx"
     config = tmp_path / "rec.yml"
@@ -146,11 +167,12 @@ def engine_with(
         "PostProcess:\n  name: CTCLabelDecode\n  character_dict:\n  - 구\n  - 독\n",
         encoding="utf-8",
     )
+    registry = dict(registered or {})
 
     def factory(path: Path, providers: Sequence[str]) -> InferenceSession:
-        if fail_cuda and "CUDAExecutionProvider" in providers:
+        if fail_cuda and CUDA_PROVIDER in providers:
             raise RuntimeError("CUDA execution provider is not loadable")
-        return ZeroDetSession()
+        return ZeroDetSession(registry.get(path.name, providers))
 
     return OnnxOcrEngine(
         det,
@@ -199,6 +221,32 @@ def test_the_default_model_directory_is_the_app_data_directory(
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
 
     assert models_dir() == tmp_path / "xdg" / "subsmith" / "models"
+
+
+def test_the_engine_reads_the_models_directory_the_app_resolves(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """One expression, so the fetch script and the engine cannot drift apart (OS10.7)."""
+    monkeypatch.delenv(models.MODELS_DIR_ENV, raising=False)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+
+    assert models_dir() == app_paths().models
+
+
+def test_the_model_directory_has_one_app_segment_on_windows(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Without `appauthor=False` Windows repeats the name and the engine misses every model."""
+    monkeypatch.delenv(models.MODELS_DIR_ENV, raising=False)
+    local = tmp_path / "LocalAppData"
+    monkeypatch.setattr(platformdirs_windows, "get_win_folder", lambda _name: str(local))
+    monkeypatch.setattr(
+        subsmith.paths,
+        "PlatformDirs",
+        lambda **kwargs: platformdirs_windows.Windows(**kwargs),
+    )
+
+    assert models_dir() == local / "subsmith" / "models"
 
 
 def test_the_fetch_script_prints_the_same_default_directory_as_python(tmp_path: Path) -> None:
@@ -439,6 +487,27 @@ def test_the_engine_falls_back_to_cpu_when_the_cuda_session_fails(tmp_path: Path
         tmp_path,
         available_providers=("CPUExecutionProvider", "CUDAExecutionProvider"),
         fail_cuda=True,
+    )
+
+    assert engine.provider == "cpu"
+
+
+def test_the_engine_reports_cpu_when_a_cuda_request_registers_cpu_only(tmp_path: Path) -> None:
+    """ONNX Runtime falls back silently, so QA must name what ran, not what was asked."""
+    engine = engine_with(
+        tmp_path,
+        available_providers=(CPU_PROVIDER, CUDA_PROVIDER),
+        registered={"det.onnx": (CPU_PROVIDER,), "rec.onnx": (CPU_PROVIDER,)},
+    )
+
+    assert engine.provider == "cpu"
+
+
+def test_the_engine_reports_cpu_when_only_one_session_registered_cuda(tmp_path: Path) -> None:
+    engine = engine_with(
+        tmp_path,
+        available_providers=(CPU_PROVIDER, CUDA_PROVIDER),
+        registered={"rec.onnx": (CPU_PROVIDER,)},
     )
 
     assert engine.provider == "cpu"

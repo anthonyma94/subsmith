@@ -1,7 +1,7 @@
 """The local OCR engine: PP-OCRv5 detection plus Korean recognition on ONNX Runtime.
 
 The provider rule (OS10.6) is one decision made once, at construction: when the runtime
-lists the CUDA provider and a session loads with it, the engine reports `cuda`; otherwise,
+lists the CUDA provider and both sessions register it, the engine reports `cuda`; otherwise,
 or when a CUDA session raises, it reports `cpu` and the job records that in QA. The same
 code path serves both, and no test needs either.
 
@@ -48,6 +48,10 @@ class InferenceSession(Protocol):
         input_feed: Mapping[str, NDArray[np.float32]],
     ) -> Sequence[NDArray[np.float32]]: ...
 
+    def get_providers(self) -> Sequence[str]:
+        """The providers this session registered, which may not be the ones requested."""
+        ...
+
 
 SessionFactory = Callable[[Path, Sequence[str]], InferenceSession]
 
@@ -62,6 +66,18 @@ def plan_provider(available: Sequence[str]) -> tuple[str, list[str]]:
     if CUDA_PROVIDER in available:
         return "cuda", [CUDA_PROVIDER, CPU_PROVIDER]
     return "cpu", [CPU_PROVIDER]
+
+
+def registered_provider(det: InferenceSession, rec: InferenceSession) -> str:
+    """The provider both sessions actually registered, never the one that was requested.
+
+    A CUDA request is a preference: ONNX Runtime falls back to CPU without raising, so the
+    sessions are read back after they load. Only when both registered CUDA is the run a GPU
+    run (OS10.6).
+    """
+    if CUDA_PROVIDER in det.get_providers() and CUDA_PROVIDER in rec.get_providers():
+        return "cuda"
+    return "cpu"
 
 
 class OnnxOcrEngine:
@@ -96,10 +112,10 @@ class OnnxOcrEngine:
         except Exception:
             if provider != "cuda":
                 raise
-            provider, providers = "cpu", [CPU_PROVIDER]
+            providers = [CPU_PROVIDER]
             self._det = factory(self._det_path, providers)
             self._rec = factory(self._rec_path, providers)
-        self._provider = provider
+        self._provider = registered_provider(self._det, self._rec)
 
     @classmethod
     def from_models(cls, directory: Path | None = None) -> OnnxOcrEngine:
