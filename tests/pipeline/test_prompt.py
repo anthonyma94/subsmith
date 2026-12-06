@@ -38,6 +38,7 @@ def profile(
         prompt=PromptRules(source_rules=source_rules, target_rules=target_rules),
         cue=CUE,
         codes=Codes(),
+        attribution=None,
     )
 
 

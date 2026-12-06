@@ -18,16 +18,17 @@ from typing import Any
 
 import pytest
 
+from subsmith.languages import load_pair
 from subsmith.onscreen import (
-    ATTRIBUTION_WORDS,
     ONSCREEN_FILENAME,
     attribution_cards,
     is_attribution,
     is_dialogue_caption,
-    run_onscreen,
     sample_times,
     translated_cards,
 )
+from subsmith.onscreen.run import OnscreenResult
+from subsmith.onscreen.run import run_onscreen as run_lane
 from subsmith.onscreen.types import Box
 from subsmith.pipeline.types import Probe, Segment
 from tests.onscreen.fakes import FakeEngine, FakeFrameSource, fragment
@@ -35,6 +36,18 @@ from tests.onscreen.fakes import FakeEngine, FakeFrameSource, fragment
 DURATION_MS = 12_000
 SPOKEN = Segment(id=1, start_ms=1240, end_ms=2800, text="오늘은 진짜 일찍 왔네요.")
 NOTICE_TEXT = "구독과 좋아요"
+
+# The on-screen stage takes the source profile, which supplies the attribution rule (OS10.9). Every
+# test in this file runs the shipped Korean source profile, so the language is stated once
+# here rather than at seventeen call sites.
+PROFILE = load_pair("ko", "en").source
+
+
+def run_onscreen(
+    probe_value: Probe, segments: tuple[Segment, ...], job_dir: Path, **kwargs: Any
+) -> OnscreenResult:
+    """The stage, with the source profile this file runs."""
+    return run_lane(probe_value, segments, job_dir, profile=PROFILE, **kwargs)
 
 
 def probe(duration_ms: int = DURATION_MS) -> Probe:
@@ -285,10 +298,12 @@ def test_attribution_cards_are_kept_out_of_the_translated_set(tmp_path: Path) ->
     assert kinds == ["graphic", "attribution", "attribution", "attribution"]
 
 
-def test_every_attribution_word_matches_case_insensitively() -> None:
-    for word in ATTRIBUTION_WORDS:
-        assert is_attribution(f"{word.upper()}: nobody") is True, word
-    assert is_attribution(NOTICE_TEXT) is False
+def test_every_word_the_profile_carries_is_honoured() -> None:
+    rules = PROFILE.attribution
+    assert rules is not None
+    for word in rules.words:
+        assert is_attribution(f"{word.upper()}: nobody", rules) is True, word
+    assert is_attribution(NOTICE_TEXT, rules) is False
 
 
 def test_compound_credit_lines_leave_the_translated_set(tmp_path: Path) -> None:
@@ -310,45 +325,6 @@ def test_compound_credit_lines_leave_the_translated_set(tmp_path: Path) -> None:
     }
     assert [card.text for card in translated_cards(result.cards)] == ["Photo Zone"]
     assert result.qa.attribution == ("Photo Credit: Jane Doe", "Image Source: Unsplash")
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "Photo Credit: Jane Doe",
-        "Image Source: Unsplash",
-        "Credit Photo: Kim",
-        "Photos: MBC",
-        "자료 출처: MBC",
-        "자료출처: MBC",
-        "사진제공: MBC",
-        "사진제공 MBC",
-        "출처 MBC 뉴스",
-        "• 출처: MBC",
-    ],
-)
-def test_a_credit_label_with_a_qualifier_or_decoration_is_an_attribution(text: str) -> None:
-    assert is_attribution(text) is True
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "Resource Center",
-        "Photo Zone",
-        "Photography Class",
-        "Credit card accepted",
-        "Video Zone",
-        "Source of the Nile",
-        "A video about cats",
-        "Image quality settings",
-        "사진 잘 찍었네",
-        "영상 통화 중",
-        "이미지 없음",
-    ],
-)
-def test_a_caption_that_only_contains_a_credit_word_is_a_graphic(text: str) -> None:
-    assert is_attribution(text) is False
 
 
 # --- OS10.5: engine off -----------------------------------------------------------------

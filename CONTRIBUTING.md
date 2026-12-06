@@ -67,6 +67,8 @@ truncation report reproducible instead of an impression.
 
 ## Language pairs
 
-A new pair is a data change: one TOML file per language under `src/subsmith/languages/`,
-plus a golden test. Prompt rules, romanization policy and cue width live there, not in
-Python, so a contributor can add a language without touching the pipeline.
+A new pair is a code change, not a data file: a language is one Python module under
+`src/subsmith/languages/profiles/`, named by its canonical BCP 47 tag with `-` written as
+`_`, plus one line in that package's `MODULES` and a golden test. The module holds what
+differs per language (prompt fragments, cue numbers, the codes a container writes, the
+attribution rule), so a contributor can add a language without touching the pipeline.

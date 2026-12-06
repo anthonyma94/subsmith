@@ -17,6 +17,7 @@ from bisect import bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from subsmith.languages.attribution import Attribution
 from subsmith.onscreen.classify import is_attribution, normalise
 from subsmith.onscreen.types import Box, Card, CardKind, FieldError, Fragment
 
@@ -73,7 +74,9 @@ def _held_end(card: _OpenCard) -> int:
     return min(end_ms, card.start_ms + HOLD_MAX_MS)
 
 
-def group_cards(reads: Sequence[FrameRead]) -> tuple[Card, ...]:
+def group_cards(
+    reads: Sequence[FrameRead], attribution: Attribution | None = None
+) -> tuple[Card, ...]:
     """Turn per-frame fragments into cards, applying the grouping and hold rules."""
     previous_time = -1
     opened: list[_OpenCard] = []
@@ -123,7 +126,7 @@ def group_cards(reads: Sequence[FrameRead]) -> tuple[Card, ...]:
 
     cards: list[Card] = []
     for card, end_ms in zip(opened, ends, strict=True):
-        kind: CardKind = "attribution" if is_attribution(card.text) else "graphic"
+        kind: CardKind = "attribution" if is_attribution(card.text, attribution) else "graphic"
         cards.append(
             Card(
                 start_ms=card.start_ms,

@@ -33,7 +33,6 @@ from subsmith.onscreen.run import (
 )
 from subsmith.onscreen.sampling import SAMPLE_INTERVAL_MS, FrameSource, sample_times
 from subsmith.onscreen.types import (
-    ATTRIBUTION_WORDS,
     CARD_KINDS,
     ONSCREEN_FILENAME,
     Box,
@@ -44,7 +43,6 @@ from subsmith.onscreen.types import (
 )
 
 __all__ = [
-    "ATTRIBUTION_WORDS",
     "CARD_KINDS",
     "COLLISION_GAP_MS",
     "CPU_PROVIDER_NOTE",

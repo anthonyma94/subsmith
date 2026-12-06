@@ -1,9 +1,0 @@
-# App-wide cue numbers, shipped defaults. A language profile overrides any of these in
-# its own [cue] table. Line counts are deliberately absent: two dialogue lines and three
-# lines on screen are screen rules that live in the pipeline, not language data.
-
-[cue]
-max_chars_per_line = 42
-max_cps = 21.0
-min_duration_ms = 800
-max_duration_ms = 7000
