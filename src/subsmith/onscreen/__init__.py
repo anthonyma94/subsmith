@@ -17,7 +17,10 @@ from subsmith.onscreen.grouping import (
     FrameRead,
     group_cards,
 )
+from subsmith.onscreen.models import ModelError, ModelFiles, models_dir
+from subsmith.onscreen.onnx_engine import OnnxOcrEngine, plan_provider
 from subsmith.onscreen.run import (
+    CPU_PROVIDER_NOTE,
     ENGINE_OFF_NOTE,
     ENGINES,
     EngineName,
@@ -44,6 +47,7 @@ __all__ = [
     "ATTRIBUTION_WORDS",
     "CARD_KINDS",
     "COLLISION_GAP_MS",
+    "CPU_PROVIDER_NOTE",
     "ENGINES",
     "ENGINE_OFF_NOTE",
     "HOLD_MAX_MS",
@@ -58,7 +62,10 @@ __all__ = [
     "Frame",
     "FrameRead",
     "FrameSource",
+    "ModelError",
+    "ModelFiles",
     "OcrEngine",
+    "OnnxOcrEngine",
     "OnscreenError",
     "OnscreenQa",
     "OnscreenResult",
@@ -66,7 +73,9 @@ __all__ = [
     "group_cards",
     "is_attribution",
     "is_dialogue_caption",
+    "models_dir",
     "normalise",
+    "plan_provider",
     "run_onscreen",
     "sample_times",
     "translated_cards",

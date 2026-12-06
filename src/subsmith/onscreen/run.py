@@ -30,6 +30,11 @@ ENGINE_OFF_NOTE = (
     "and the picture's text is missing from this job (OS10.5)"
 )
 
+CPU_PROVIDER_NOTE = (
+    "onscreen ran on the CPU execution provider: no CUDA provider loaded, so every frame "
+    "was read on the CPU (OS10.6)"
+)
+
 
 class OnscreenError(Exception):
     """The stage cannot produce cards it can stand behind, and says why."""
@@ -153,6 +158,9 @@ def run_onscreen(
 
     cards = group_cards(reads)
     path = _write_onscreen(directory, cards)
+    notes: tuple[str, ...] = ()
+    if engine == "local" and ocr.provider == "cpu":
+        notes = (CPU_PROVIDER_NOTE,)
     qa = OnscreenQa(
         engine=engine,
         provider=ocr.provider,
@@ -161,5 +169,6 @@ def run_onscreen(
         dialogue_discarded=discarded,
         cards=len(cards),
         attribution=tuple(card.text for card in attribution_cards(cards)),
+        notes=notes,
     )
     return OnscreenResult(cards=cards, qa=qa, path=path)
