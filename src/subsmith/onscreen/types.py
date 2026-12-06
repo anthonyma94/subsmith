@@ -19,24 +19,6 @@ ONSCREEN_FILENAME = "onscreen.json"
 CardKind = Literal["graphic", "attribution"]
 CARD_KINDS: tuple[CardKind, ...] = ("graphic", "attribution")
 
-# The words a credit label is built from. A label is one or more of them in sequence:
-# `Photo`, `Photo Credit`, `Image Source`, `자료 출처`, `사진제공`. A label only marks the
-# card as a credit when the credited party follows it, so `Resource Center` and
-# `Photo Zone` stay graphics.
-ATTRIBUTION_WORDS: tuple[str, ...] = (
-    "Photo",
-    "Video",
-    "Credit",
-    "Source",
-    "Image",
-    "출처",
-    "제공",
-    "사진",
-    "자료",
-    "영상",
-    "이미지",
-)
-
 
 def _reject_unknown(data: Mapping[str, Any], allowed: tuple[str, ...], where: str) -> None:
     unknown = sorted(set(data) - set(allowed))

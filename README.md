@@ -17,8 +17,8 @@ repository holds the code, the tests and the contract that runs them.
 ## Layout
 
 - `src/subsmith/` the application, one package per stage
+- `src/subsmith/languages/` one module per language, named by its BCP 47 tag
 - `tests/` the suite, named after the acceptance assertion it protects
-- `docs/schema/` editor schema for language profile TOML files
 - `AGENTS.md` build, test and ownership rules
 - `CONTRIBUTING.md` how to land a change
 - `make check` the contract: typecheck, lint, tests

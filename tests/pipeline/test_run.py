@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from subsmith.languages.profile import load_pair
+from subsmith.languages import load_pair
 from subsmith.paths import JobLock
 from subsmith.pipeline.glossary import GlossaryEntry, NominatedTerm, load_glossary
 from subsmith.pipeline.run import EmptyTranscriptError, RunError, RunResult, merge_passes, run_job

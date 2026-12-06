@@ -2,7 +2,8 @@
 
 Design, "Languages as data": base rules, source fragment, target fragment, context,
 glossary, previous lines. The base rules are language-independent; every language rule
-comes from the profiles, including English's no-em-dash rule, which lives in `en.toml`.
+comes from the profiles, including English's no-em-dash rule, which lives in
+`profiles/en.py`.
 
 An empty optional section is omitted rather than rendered as a blank heading, so a run
 with no context does not spend prompt space on "Scene context: (none)".
@@ -76,9 +77,9 @@ def compose_prompt(
     refused here as well as in `load_pair`, so a hand-built profile cannot drop a rule.
     """
     if not source.prompt.source_rules.strip():
-        raise PromptError(f"{source.tag}.toml has no prompt.source_rules for a source profile")
+        raise PromptError(f"{source.tag} has no prompt.source_rules for a source profile")
     if not target.prompt.target_rules.strip():
-        raise PromptError(f"{target.tag}.toml has no prompt.target_rules for a target profile")
+        raise PromptError(f"{target.tag} has no prompt.target_rules for a target profile")
 
     source_heading = f"## Source language: {source.name} [{source.display}]"
     target_heading = f"## Target language: {target.name} [{target.display}]"

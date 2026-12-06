@@ -23,8 +23,6 @@ dev = [
     "mypy",
     "pytest",
     "pytest-qt",
-    "jsonschema",
-    "types-jsonschema",
 ]
 
 [project.scripts]
