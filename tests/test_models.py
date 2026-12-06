@@ -2,17 +2,20 @@
 
 OS10.7 is the fetch: every byte is verified against the manifest, nothing unverified is
 installed, a second run downloads nothing, and the repository holds no model file. The
-catalogue names no language in code; a language is a tag in the data, so a new pair is a
-data change and an unknown language is refused by name instead of served another's weights.
+catalogue names models, not languages; a language profile lists the recognisers it may use,
+and the machine takes the best build it can run. An unknown model is refused by name
+instead of served another language's weights.
 
 Nothing here touches the network: a download is a `file://` URL or an injected opener.
 """
 
+import hashlib
 import importlib
 import subprocess
 from collections.abc import Sequence
+from http.client import IncompleteRead
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, cast
 
 import pytest
 
@@ -26,14 +29,13 @@ from subsmith.models import (
     install,
     load_manifest,
     ocr_files,
-    ocr_languages,
+    ocr_models,
     ocr_status,
     prefer_server,
 )
 from subsmith.paths import app_paths
 
 REPO = Path(__file__).resolve().parents[1]
-
 
 # --- helpers ---------------------------------------------------------------------------
 
@@ -57,15 +59,38 @@ def write_raw(tmp_path: Path, text: str) -> Path:
 
 
 def sha256_of(path: Path) -> str:
-    import hashlib
-
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def pinned(
-    payload: Path, name: str, *, tag: str = "ko", role: str = "rec", variant: str = "mobile"
+    payload: Path,
+    name: str,
+    *,
+    model: str = "korean_mobile",
+    role: str = "rec",
+    variant: str = "mobile",
 ) -> Pinned:
-    return (sha256_of(payload), payload.stat().st_size, name, payload.as_uri(), tag, variant, role)
+    return (
+        sha256_of(payload),
+        payload.stat().st_size,
+        name,
+        payload.as_uri(),
+        model,
+        variant,
+        role,
+    )
+
+
+def spec_for(payload: Path, *, name: str = "model.onnx", model: str = "korean_mobile") -> ModelSpec:
+    return ModelSpec(
+        sha256=sha256_of(payload),
+        size=payload.stat().st_size,
+        filename=name,
+        url=payload.as_uri(),
+        model=model,
+        variant="mobile",
+        role="rec",
+    )
 
 
 def language_payloads(tmp_path: Path) -> tuple[Path, Path, Path]:
@@ -79,23 +104,30 @@ def language_payloads(tmp_path: Path) -> tuple[Path, Path, Path]:
     return det, rec, config
 
 
-def catalogue(tmp_path: Path, *, tag: str = "ko", variants: Sequence[str] = ("mobile",)) -> Path:
+def catalogue(
+    tmp_path: Path,
+    *,
+    recognisers: Sequence[tuple[str, str]] = (("korean_mobile", "mobile"),),
+    detectors: Sequence[str] = ("mobile",),
+) -> Path:
+    """A manifest over the stub payloads: one detector per variant, one pair per recogniser."""
     det, rec, config = language_payloads(tmp_path)
-    detectors = [
+    lines = [
         pinned(
             det,
-            "det.onnx" if len(variants) == 1 else f"det_{variant}.onnx",
-            tag="*",
+            "det.onnx" if len(detectors) == 1 else f"det_{variant}.onnx",
+            model=f"ppocrv5_{variant}_det",
             role="det",
             variant=variant,
         )
-        for variant in variants
+        for variant in detectors
     ]
-    lines = [
-        *detectors,
-        pinned(rec, "rec.onnx", tag=tag),
-        pinned(config, "rec.yml", tag=tag, role="rec-config"),
-    ]
+    for index, (model, variant) in enumerate(recognisers):
+        suffix = "" if len(recognisers) == 1 else f"_{index}"
+        lines.append(pinned(rec, f"rec{suffix}.onnx", model=model, variant=variant))
+        lines.append(
+            pinned(config, f"rec{suffix}.yml", model=model, variant=variant, role="rec-config")
+        )
     return write_manifest(tmp_path, *lines)
 
 
@@ -116,7 +148,10 @@ def test_the_shipped_catalogue_pins_a_mobile_and_a_server_detector() -> None:
 
     detectors = {spec.variant for spec in specs if spec.role == "det"}
     assert detectors == {"mobile", "server"}
-    assert all(spec.tag == "*" for spec in specs if spec.role == "det")
+    assert {spec.model for spec in specs if spec.role == "det"} == {
+        "ppocrv5_mobile_det",
+        "ppocrv5_server_det",
+    }
 
 
 def test_every_pinned_url_names_a_revision_not_a_branch() -> None:
@@ -127,15 +162,32 @@ def test_every_pinned_url_names_a_revision_not_a_branch() -> None:
     assert not any("/resolve/main/" in spec.url for spec in specs)
 
 
-def test_every_shipped_language_has_a_recogniser_and_one_config() -> None:
-    shipped = LanguageRegistry.load().supported()
+def test_every_shipped_language_names_a_pinned_recogniser() -> None:
+    catalogue_models = set(ocr_models())
 
-    assert set(shipped) <= set(ocr_languages())
-    for language in shipped:
-        files = ocr_files(language)
-        assert files.rec.role == "rec"
-        assert files.config.stem == files.rec.stem
-        assert files.config.tag == files.rec.tag
+    for profile in LanguageRegistry.load().profiles.values():
+        assert profile.onscreen.recognisers, f"{profile.tag} names no recogniser"
+        assert set(profile.onscreen.recognisers) <= catalogue_models
+
+
+def test_every_pinned_recogniser_is_named_by_a_shipped_language() -> None:
+    named = {
+        model
+        for profile in LanguageRegistry.load().profiles.values()
+        for model in profile.onscreen.recognisers
+    }
+
+    assert set(ocr_models()) == named, "a pinned recogniser no language can use is dead weight"
+
+
+def test_a_shipped_language_gets_a_recogniser_and_its_config() -> None:
+    profile = LanguageRegistry.load().profile("ko")
+
+    files = ocr_files(profile.onscreen.recognisers)
+
+    assert files.rec.role == "rec"
+    assert files.config.stem == files.rec.stem
+    assert files.config.model == files.rec.model
 
 
 # --- what the manifest refuses -----------------------------------------------------------
@@ -145,22 +197,29 @@ def test_a_line_with_the_wrong_field_count_is_refused(tmp_path: Path) -> None:
     path = write_raw(tmp_path, f"{'0' * 64} 1 det.onnx https://example.test/det.onnx\n")
 
     with pytest.raises(
-        ModelError, match=r"has 4 fields.*sha256 size filename url tag variant role"
+        ModelError, match=r"has 4 fields.*sha256 size filename url model variant role"
     ):
         load_manifest(path)
 
 
 def test_an_unknown_role_is_refused(tmp_path: Path) -> None:
-    path = write_raw(tmp_path, f"{'0' * 64} 1 a.onnx https://example.test/a * mobile weights\n")
+    path = write_raw(tmp_path, f"{'0' * 64} 1 a.onnx https://example.test/a m mobile weights\n")
 
     with pytest.raises(ModelError, match="role 'weights'"):
         load_manifest(path)
 
 
 def test_an_unknown_variant_is_refused(tmp_path: Path) -> None:
-    path = write_raw(tmp_path, f"{'0' * 64} 1 a.onnx https://example.test/a * large det\n")
+    path = write_raw(tmp_path, f"{'0' * 64} 1 a.onnx https://example.test/a m large det\n")
 
     with pytest.raises(ModelError, match="variant 'large'"):
+        load_manifest(path)
+
+
+def test_a_model_id_that_is_not_lowercase_is_refused(tmp_path: Path) -> None:
+    path = write_raw(tmp_path, f"{'0' * 64} 1 a.onnx https://example.test/a Korean mobile rec\n")
+
+    with pytest.raises(ModelError, match="is not a lowercase id"):
         load_manifest(path)
 
 
@@ -168,7 +227,7 @@ def test_a_recogniser_without_a_config_is_refused(tmp_path: Path) -> None:
     det, rec, _ = language_payloads(tmp_path)
     path = write_manifest(
         tmp_path,
-        pinned(det, "det.onnx", tag="*", role="det"),
+        pinned(det, "det.onnx", model="ppocrv5_mobile_det", role="det"),
         pinned(rec, "rec.onnx"),
     )
 
@@ -180,7 +239,7 @@ def test_a_config_without_a_recogniser_is_refused(tmp_path: Path) -> None:
     det, _, config = language_payloads(tmp_path)
     path = write_manifest(
         tmp_path,
-        pinned(det, "det.onnx", tag="*", role="det"),
+        pinned(det, "det.onnx", model="ppocrv5_mobile_det", role="det"),
         pinned(config, "rec.yml", role="rec-config"),
     )
 
@@ -192,8 +251,8 @@ def test_a_duplicate_filename_is_refused(tmp_path: Path) -> None:
     det, rec, config = language_payloads(tmp_path)
     path = write_manifest(
         tmp_path,
-        pinned(det, "a.onnx", tag="*", role="det"),
-        pinned(det, "a.onnx", tag="*", role="det"),
+        pinned(det, "a.onnx", model="ppocrv5_mobile_det", role="det"),
+        pinned(det, "a.onnx", model="ppocrv5_mobile_det", role="det", variant="server"),
         pinned(rec, "rec.onnx"),
         pinned(config, "rec.yml", role="rec-config"),
     )
@@ -203,45 +262,78 @@ def test_a_duplicate_filename_is_refused(tmp_path: Path) -> None:
 
 
 def test_a_url_that_is_not_https_or_file_is_refused(tmp_path: Path) -> None:
-    path = write_raw(tmp_path, f"{'0' * 64} 1 a.onnx http://example.test/a * mobile det\n")
+    path = write_raw(tmp_path, f"{'0' * 64} 1 a.onnx http://example.test/a m mobile det\n")
 
     with pytest.raises(ModelError, match="not https or file"):
         load_manifest(path)
 
 
-def test_a_detector_tagged_with_a_language_is_refused(tmp_path: Path) -> None:
-    det, _, _ = language_payloads(tmp_path)
-    path = write_manifest(tmp_path, pinned(det, "det.onnx", tag="ko", role="det"))
+def test_a_detector_pinned_as_two_files_is_refused(tmp_path: Path) -> None:
+    det, rec, config = language_payloads(tmp_path)
+    path = write_manifest(
+        tmp_path,
+        pinned(det, "det_a.onnx", model="ppocrv5_mobile_det", role="det"),
+        pinned(det, "det_b.onnx", model="ppocrv5_mobile_det", role="det"),
+        pinned(rec, "rec.onnx"),
+        pinned(config, "rec.yml", role="rec-config"),
+    )
 
-    with pytest.raises(ModelError, match="a det model is shared"):
+    with pytest.raises(ModelError, match="a detector is one file"):
+        load_manifest(path)
+
+
+def test_a_model_that_is_both_a_detector_and_a_recogniser_is_refused(tmp_path: Path) -> None:
+    det, rec, config = language_payloads(tmp_path)
+    path = write_manifest(
+        tmp_path,
+        pinned(det, "det.onnx", model="ppocrv5_mobile_det", role="det"),
+        pinned(rec, "rec.onnx", model="ppocrv5_mobile_det"),
+        pinned(config, "rec.yml", model="ppocrv5_mobile_det", role="rec-config"),
+    )
+
+    with pytest.raises(ModelError, match="as a detector and as something else"):
         load_manifest(path)
 
 
 # --- which files a language gets ---------------------------------------------------------
 
 
-def test_a_language_takes_the_mobile_detector_and_its_own_recogniser() -> None:
-    files = ocr_files("ko")
+def test_a_mobile_machine_takes_the_mobile_detector_and_recogniser() -> None:
+    profile = LanguageRegistry.load().profile("en")
+
+    files = ocr_files(profile.onscreen.recognisers, server=False)
 
     assert files.det.variant == "mobile"
-    assert files.rec.tag == "ko"
-    assert files.rec.variant == "mobile"
+    assert files.rec.model == "english_mobile"
 
 
-def test_a_language_takes_the_server_detector_when_asked_and_keeps_its_recogniser() -> None:
-    files = ocr_files("ko", server=True)
+def test_an_accelerated_machine_takes_the_server_recogniser_when_the_language_has_one() -> None:
+    profile = LanguageRegistry.load().profile("en")
+
+    files = ocr_files(profile.onscreen.recognisers, server=True)
 
     assert files.det.variant == "server"
-    assert files.rec.tag == "ko", "a server detector never swaps the language's recogniser"
+    assert files.rec.model == "multilingual_server"
+    assert files.rec.variant == "server"
 
 
-def test_the_recogniser_falls_back_to_the_pinned_variant_when_no_server_one_exists() -> None:
-    assert ocr_files("ko", server=True).rec.variant == "mobile"
+def test_korean_stays_mobile_on_an_accelerated_machine() -> None:
+    profile = LanguageRegistry.load().profile("ko")
+
+    files = ocr_files(profile.onscreen.recognisers, server=True)
+
+    assert files.det.variant == "server", "the accelerator still buys the larger detector"
+    assert (files.rec.model, files.rec.variant) == ("korean_mobile", "mobile")
 
 
-def test_a_language_the_catalogue_does_not_cover_is_refused_by_name() -> None:
-    with pytest.raises(ModelError, match=r"no on-screen recogniser is pinned for 'ja'"):
-        ocr_files("ja")
+def test_a_model_the_catalogue_does_not_pin_is_refused_by_name() -> None:
+    with pytest.raises(ModelError, match=r"pins no recogniser named 'japanese_mobile'"):
+        ocr_files(("japanese_mobile",))
+
+
+def test_a_language_with_no_recognisers_is_refused_by_name() -> None:
+    with pytest.raises(ModelError, match="no on-screen recogniser is pinned for this language"):
+        ocr_files(())
 
 
 def test_the_default_directory_is_the_app_data_models_directory(
@@ -249,7 +341,7 @@ def test_the_default_directory_is_the_app_data_models_directory(
 ) -> None:
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
 
-    assert ocr_files("ko").directory == app_paths().models
+    assert ocr_files(("korean_mobile",)).directory == app_paths().models
     assert app_paths().models == tmp_path / "xdg" / "subsmith" / "models"
 
 
@@ -280,7 +372,7 @@ def test_install_refuses_a_checksum_mismatch_and_leaves_nothing(tmp_path: Path) 
         size=payload.stat().st_size,
         filename="model.onnx",
         url=payload.as_uri(),
-        tag="ko",
+        model="korean_mobile",
         variant="mobile",
         role="rec",
     )
@@ -296,15 +388,7 @@ def test_install_refuses_a_checksum_mismatch_and_leaves_nothing(tmp_path: Path) 
 def test_install_serves_a_verified_file_from_the_cache(tmp_path: Path) -> None:
     payload = tmp_path / "payload.bin"
     payload.write_bytes(b"the pinned bytes")
-    spec = ModelSpec(
-        sha256=sha256_of(payload),
-        size=payload.stat().st_size,
-        filename="model.onnx",
-        url=payload.as_uri(),
-        tag="ko",
-        variant="mobile",
-        role="rec",
-    )
+    spec = spec_for(payload)
     target = tmp_path / "models"
     install((spec,), target)
     payload.unlink()
@@ -315,101 +399,164 @@ def test_install_serves_a_verified_file_from_the_cache(tmp_path: Path) -> None:
     assert install((spec,), target, opener=forbidden) == ()
 
 
-def test_install_refuses_to_replace_an_installed_file_that_does_not_match(tmp_path: Path) -> None:
+def test_install_refuses_to_replace_a_right_size_file_that_does_not_match(
+    tmp_path: Path,
+) -> None:
     payload = tmp_path / "payload.bin"
     payload.write_bytes(b"the pinned bytes")
-    spec = ModelSpec(
-        sha256=sha256_of(payload),
-        size=payload.stat().st_size,
-        filename="model.onnx",
-        url=payload.as_uri(),
-        tag="ko",
-        variant="mobile",
-        role="rec",
-    )
+    spec = spec_for(payload)
     target = tmp_path / "models"
     target.mkdir()
-    (target / "model.onnx").write_bytes(b"a stale copy")
+    stale = b"x" * payload.stat().st_size
+    (target / "model.onnx").write_bytes(stale)
 
     with pytest.raises(ModelError, match="delete it or pass --force"):
         install((spec,), target)
 
-    assert (target / "model.onnx").read_bytes() == b"a stale copy"
+    assert (target / "model.onnx").read_bytes() == stale
+
+
+def test_install_replaces_a_wrong_size_file_without_a_flag(tmp_path: Path) -> None:
+    """A file with the wrong size can never be the pin, so it is not a reason to stop."""
+    payload = tmp_path / "payload.bin"
+    payload.write_bytes(b"the pinned bytes")
+    spec = spec_for(payload)
+    target = tmp_path / "models"
+    target.mkdir()
+    (target / "model.onnx").write_bytes(b"short")
+
+    written = install((spec,), target)
+
+    assert written == (target / "model.onnx",)
+    assert (target / "model.onnx").read_bytes() == b"the pinned bytes"
 
 
 def test_install_replaces_a_mismatched_file_only_with_force(tmp_path: Path) -> None:
     payload = tmp_path / "payload.bin"
     payload.write_bytes(b"the pinned bytes")
-    spec = ModelSpec(
-        sha256=sha256_of(payload),
-        size=payload.stat().st_size,
-        filename="model.onnx",
-        url=payload.as_uri(),
-        tag="ko",
-        variant="mobile",
-        role="rec",
-    )
+    spec = spec_for(payload)
     target = tmp_path / "models"
     target.mkdir()
-    (target / "model.onnx").write_bytes(b"a stale copy")
+    (target / "model.onnx").write_bytes(b"x" * payload.stat().st_size)
 
     install((spec,), target, force=True)
 
     assert (target / "model.onnx").read_bytes() == b"the pinned bytes"
 
 
+def test_a_response_cut_mid_body_is_refused_not_raised(tmp_path: Path) -> None:
+    """An interrupted HTTP response is an HTTPException, not an OSError (PR-004)."""
+    payload = tmp_path / "payload.bin"
+    payload.write_bytes(b"the pinned bytes")
+    spec = spec_for(payload)
+
+    class CutResponse:
+        def read(self, size: int) -> bytes:
+            raise IncompleteRead(b"partial", 12)
+
+        def __enter__(self) -> CutResponse:
+            return self
+
+        def __exit__(self, *exc_info: object) -> None:
+            return None
+
+    def cut_opener(url: str) -> BinaryIO:
+        return cast(BinaryIO, CutResponse())
+
+    with pytest.raises(ModelError, match="cannot download"):
+        install((spec,), tmp_path / "models", opener=cut_opener)
+
+    assert list((tmp_path / "models").glob(".*")) == []
+
+
+def test_an_unwritable_model_directory_is_refused_not_raised(tmp_path: Path) -> None:
+    payload = tmp_path / "payload.bin"
+    payload.write_bytes(b"the pinned bytes")
+    blocker = tmp_path / "a-file"
+    blocker.write_bytes(b"not a directory")
+
+    with pytest.raises(ModelError, match="cannot create the model directory"):
+        install((spec_for(payload),), blocker / "models")
+
+
 # --- the lazy fetch a run performs -------------------------------------------------------
 
 
-def test_ensure_ocr_downloads_only_what_is_missing_and_then_serves_it(
-    tmp_path: Path,
-) -> None:
+def test_ensure_ocr_downloads_only_what_is_missing_and_then_serves_it(tmp_path: Path) -> None:
     det, rec, config = language_payloads(tmp_path)
     path = catalogue(tmp_path)
     target = tmp_path / "models"
     target.mkdir()
     (target / "det.onnx").write_bytes(det.read_bytes())
 
-    files = ensure_ocr("ko", directory=target, server=False, manifest=path)
+    files = ensure_ocr(
+        ("korean_mobile",), language="ko", directory=target, server=False, manifest=path
+    )
 
     assert files.missing() == ()
     assert (target / "rec.onnx").read_bytes() == rec.read_bytes()
     assert (target / "rec.yml").read_text(encoding="utf-8") == config.read_text(encoding="utf-8")
 
 
-def test_the_server_detector_is_chosen_when_the_machine_asks_for_it(tmp_path: Path) -> None:
-    manifest = catalogue(tmp_path, variants=("mobile", "server"))
+def test_ensure_ocr_asks_the_machine_for_the_bigger_build(tmp_path: Path) -> None:
+    path = catalogue(
+        tmp_path,
+        detectors=("mobile", "server"),
+        recognisers=(("english_mobile", "mobile"), ("multilingual_server", "server")),
+    )
+    target = tmp_path / "models"
 
-    server = ocr_files("ko", tmp_path, server=True, manifest=manifest)
-    mobile = ocr_files("ko", tmp_path, server=False, manifest=manifest)
+    files = ensure_ocr(
+        ("english_mobile", "multilingual_server"),
+        language="en",
+        directory=target,
+        server=True,
+        manifest=path,
+    )
 
-    assert (server.det.filename, server.det.variant) == ("det_server.onnx", "server")
-    assert (mobile.det.filename, mobile.det.variant) == ("det_mobile.onnx", "mobile")
-    assert server.rec.variant == "mobile", "a detector variant never swaps the recogniser"
+    assert files.det.variant == "server"
+    assert files.rec.model == "multilingual_server"
+    assert files.missing() == ()
 
 
 def test_ensure_ocr_names_the_fetch_command_when_downloads_are_off(tmp_path: Path) -> None:
     with pytest.raises(ModelError, match=r"subsmith-cli models fetch --lang ko"):
-        ensure_ocr("ko", directory=tmp_path, server=False, allow_download=False)
+        ensure_ocr(
+            ("korean_mobile",),
+            language="ko",
+            directory=tmp_path,
+            server=False,
+            allow_download=False,
+        )
 
 
 # --- status ------------------------------------------------------------------------------
 
 
 def test_status_reports_missing_files_without_downloading(tmp_path: Path) -> None:
-    statuses = ocr_status("ko", directory=tmp_path, server=False)
-    pinned_names = [spec.filename for spec in ocr_files("ko").specs]
+    statuses = ocr_status(("korean_mobile",), directory=tmp_path, server=False)
+    pinned_names = [spec.filename for spec in ocr_files(("korean_mobile",)).specs]
 
     assert [status.present for status in statuses] == [False, False, False]
     assert [status.filename for status in statuses] == pinned_names
 
 
-def test_status_verifies_the_bytes_only_when_asked(tmp_path: Path) -> None:
-    files = ocr_files("ko", tmp_path, server=False)
-    files.det_path.write_bytes(b"not the pinned bytes")
+def test_status_notices_a_file_of_the_wrong_size(tmp_path: Path) -> None:
+    files = ocr_files(("korean_mobile",), tmp_path, server=False)
+    files.det_path.write_bytes(b"short")
 
-    unverified = ocr_status("ko", directory=tmp_path, server=False)
-    verified = ocr_status("ko", directory=tmp_path, server=False, verify=True)
+    (status,) = ocr_status(("korean_mobile",), directory=tmp_path, server=False)[:1]
+
+    assert status.present is True
+    assert status.size_matches is False
+
+
+def test_status_verifies_the_bytes_only_when_asked(tmp_path: Path) -> None:
+    files = ocr_files(("korean_mobile",), tmp_path, server=False)
+    files.det_path.write_bytes(b"not the pinned bytes, right size or not")
+
+    unverified = ocr_status(("korean_mobile",), directory=tmp_path, server=False)
+    verified = ocr_status(("korean_mobile",), directory=tmp_path, server=False, verify=True)
 
     assert unverified[0].verified is False
     assert verified[0].verified is False

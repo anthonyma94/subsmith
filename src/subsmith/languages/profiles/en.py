@@ -1,7 +1,7 @@
 """English: the target profile for the first shipped pair."""
 
 from subsmith.languages.attribution import WordAttribution
-from subsmith.languages.profile import Codes, LanguageProfile, PromptRules
+from subsmith.languages.profile import Codes, LanguageProfile, OnscreenOcr, PromptRules
 from subsmith.languages.profiles._defaults import CUE_DEFAULTS, LATIN_CREDIT_WORDS
 from subsmith.languages.tags import Tag
 
@@ -18,6 +18,9 @@ PROFILE = LanguageProfile(
     cue=CUE_DEFAULTS,
     codes=Codes(),
     attribution=WordAttribution(words=LATIN_CREDIT_WORDS),
+    # A CPU only machine takes the dedicated mobile recogniser; an accelerator takes the
+    # multilingual server recogniser, which is the larger ch/en/ja build.
+    onscreen=OnscreenOcr(recognisers=("english_mobile", "multilingual_server")),
 )
 
 __all__ = ["PROFILE", "TARGET_RULES"]

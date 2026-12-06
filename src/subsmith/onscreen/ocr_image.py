@@ -36,7 +36,11 @@ LINE_GAP_RATIO = 0.7
 LINE_OVERLAP_RATIO = 0.5
 
 REC_HEIGHT = 48
+# The mobile recognisers are trained on 48x320 crops. The server recogniser is dynamic up
+# to 48x3200 and reads a long caption line far better at its natural ratio, so the engine
+# chooses the cap from the model it loaded rather than squeezing every line to 320.
 REC_MAX_WIDTH = 320
+SERVER_REC_MAX_WIDTH = 960
 REC_DROP_SCORE = 0.5
 
 
@@ -302,10 +306,12 @@ def crop_box(image: NDArray[np.uint8], box: DetBox) -> NDArray[np.uint8] | None:
     return image[y0:y1, x0:x1]
 
 
-def rec_input(crop_bgr: NDArray[np.uint8]) -> NDArray[np.float32]:
+def rec_input(
+    crop_bgr: NDArray[np.uint8], *, max_width: int = REC_MAX_WIDTH
+) -> NDArray[np.float32]:
     """The recogniser's input tensor: height 48, width from the aspect ratio, capped."""
     crop_h, crop_w = crop_bgr.shape[:2]
-    target_w = min(REC_MAX_WIDTH, max(1, math.ceil(REC_HEIGHT * crop_w / crop_h)))
+    target_w = min(max_width, max(1, math.ceil(REC_HEIGHT * crop_w / crop_h)))
     resized = bilinear_resize(crop_bgr, REC_HEIGHT, target_w)
     normalised = (resized / 255.0 - 0.5) / 0.5
     return np.transpose(normalised, (2, 0, 1))[None, ...].astype(np.float32)

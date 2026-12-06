@@ -19,11 +19,14 @@ from typing import Protocol
 import numpy as np
 from numpy.typing import NDArray
 
+from subsmith.languages import REGISTRY, LanguageProfile, ProfileError
 from subsmith.models import ModelError, ModelFiles, Opener, Progress, ensure_ocr
 from subsmith.onscreen.models import read_dictionary
 from subsmith.onscreen.ocr_image import (
     DB_UNCLIP_RATIO,
     REC_DROP_SCORE,
+    REC_MAX_WIDTH,
+    SERVER_REC_MAX_WIDTH,
     DetBox,
     crop_box,
     ctc_decode,
@@ -90,9 +93,11 @@ class OnnxOcrEngine:
         rec_model: str | Path,
         rec_config: str | Path,
         *,
+        rec_max_width: int = REC_MAX_WIDTH,
         available_providers: Sequence[str] | None = None,
         session_factory: SessionFactory | None = None,
     ) -> None:
+        self._rec_max_width = rec_max_width
         self._det_path = Path(det_model)
         self._rec_path = Path(rec_model)
         config_path = Path(rec_config)
@@ -125,6 +130,7 @@ class OnnxOcrEngine:
         cls,
         language: str,
         *,
+        profile: LanguageProfile | None = None,
         files: ModelFiles | None = None,
         directory: Path | None = None,
         server: bool | None = None,
@@ -136,16 +142,19 @@ class OnnxOcrEngine:
     ) -> OnnxOcrEngine:
         """The engine over one source language's models, fetching what is missing (OS10.7).
 
-        `server=None` asks the machine: an accelerator takes the larger detection model, a
-        CPU only machine does not. `files` is the seam tests use to name three fakes without
-        a download; a caller that skips it gets the installed models, downloaded on first
-        use when `allow_download` is true.
+        The recognisers come from the language profile, and `server=None` asks the machine:
+        an accelerator takes the server sized build where the language lists one, a CPU only
+        machine takes the mobile one. `files` is the seam tests use to name three fakes
+        without a download; a caller that skips it gets the installed models, downloaded on
+        first use when `allow_download` is true.
         """
+        selected = profile if profile is not None else _profile(language)
         resolved = (
             files
             if files is not None
             else ensure_ocr(
-                language,
+                selected.onscreen.recognisers,
+                language=str(selected.tag),
                 directory=directory,
                 server=server,
                 allow_download=allow_download,
@@ -153,10 +162,12 @@ class OnnxOcrEngine:
                 progress=progress,
             )
         )
+        width = SERVER_REC_MAX_WIDTH if resolved.rec.variant == "server" else REC_MAX_WIDTH
         return cls(
             resolved.det_path,
             resolved.rec_path,
             resolved.config_path,
+            rec_max_width=width,
             available_providers=available_providers,
             session_factory=session_factory,
         )
@@ -164,6 +175,11 @@ class OnnxOcrEngine:
     @property
     def provider(self) -> str:
         return self._provider
+
+    @property
+    def rec_max_width(self) -> int:
+        """The widest recogniser input this engine builds, set from the model it loaded."""
+        return self._rec_max_width
 
     def read(self, frame: Frame) -> tuple[Fragment, ...]:
         """Every text fragment in `frame`; a frame with no text returns an empty tuple."""
@@ -190,7 +206,7 @@ class OnnxOcrEngine:
             crop = crop_box(bgr, DetBox(box.x, box.y, box.x + box.width, box.y + box.height, 0.0))
             if crop is None:
                 continue
-            output = self._rec.run(None, {"x": rec_input(crop)})
+            output = self._rec.run(None, {"x": rec_input(crop, max_width=self._rec_max_width)})
             text, confidence = ctc_decode(
                 np.asarray(output[0], dtype=np.float32)[0], self._dictionary
             )
@@ -198,6 +214,14 @@ class OnnxOcrEngine:
                 continue
             fragments.append(Fragment(text=text, confidence=min(1.0, confidence), box=box.to_box()))
         return tuple(fragments)
+
+
+def _profile(language: str) -> LanguageProfile:
+    """The shipped profile for a tag, or the registry's own refusal naming it."""
+    try:
+        return REGISTRY.profile(language)
+    except ProfileError as error:
+        raise ModelError(str(error)) from error
 
 
 def _runtime_providers() -> tuple[str, ...]:

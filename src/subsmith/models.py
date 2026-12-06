@@ -8,12 +8,13 @@ the pinned manifest and installs it atomically, and every later run serves it fr
 The manifest is package data beside this module, so an installed wheel carries it even
 though the repository holds no model file (OS10.7). Each line pins one file:
 
-    sha256  size  filename  url  tag  variant  role
+    sha256  size  filename  url  model  variant  role
 
-`tag` is `*` for a model every language shares or the language's BCP 47 tag for a
-recogniser, and `variant` is `mobile` or `server`. Nothing here names a language: the
-catalogue is data, the caller passes the tag it was given, and a language with no pinned
-recogniser is refused by name rather than served another language's weights.
+`model` names a model rather than a language, `variant` is `mobile` or `server`, and a
+language profile lists the recognisers it may use. Nothing here names a language: the
+caller passes the list it was given, the machine decides `mobile` or `server`, and a model
+the catalogue does not pin is refused by name rather than served another language's
+weights.
 """
 
 import hashlib
@@ -21,6 +22,7 @@ import os
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from http.client import HTTPException
 from pathlib import Path
 from typing import BinaryIO
 from urllib.request import urlopen
@@ -30,7 +32,6 @@ from subsmith.paths import app_paths, configure_model_cache
 MANIFEST_FILENAME = "models.manifest"
 MANIFEST_PATH = Path(__file__).with_name(MANIFEST_FILENAME)
 
-SHARED_TAG = "*"
 ROLES: tuple[str, ...] = ("det", "rec", "rec-config")
 VARIANTS: tuple[str, ...] = ("mobile", "server")
 
@@ -47,7 +48,7 @@ CHUNK_BYTES = 1024 * 1024
 DOWNLOAD_TIMEOUT_S = 60
 
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
-_TAG = re.compile(r"^[a-z]{2,3}(-[a-z0-9]{2,8})*$")
+_MODEL_ID = re.compile(r"^[a-z][a-z0-9_]*$")
 Progress = Callable[[str, int, int], None]
 Opener = Callable[[str], BinaryIO]
 
@@ -64,7 +65,7 @@ class ModelSpec:
     size: int
     filename: str
     url: str
-    tag: str
+    model: str
     variant: str
     role: str
 
@@ -114,13 +115,18 @@ class ModelFiles:
         return (self.det, self.rec, self.config)
 
     def missing(self) -> tuple[ModelSpec, ...]:
-        """The pinned files that are absent or empty, in det, rec, config order."""
+        """The pinned files that are absent or the wrong size, in det, rec, config order.
+
+        A size that differs from the pin can never be the pinned file, so it is treated as
+        missing and replaced without a flag. A right-size file still needs its hash checked.
+        """
         return tuple(
-            spec
-            for spec in self.specs
-            if not (self.directory / spec.filename).is_file()
-            or (self.directory / spec.filename).stat().st_size == 0
+            spec for spec in self.specs if not _size_matches(self.directory / spec.filename, spec)
         )
+
+
+def _size_matches(path: Path, spec: ModelSpec) -> bool:
+    return path.is_file() and path.stat().st_size == spec.size
 
 
 def load_manifest(path: Path | None = None) -> tuple[ModelSpec, ...]:
@@ -141,9 +147,9 @@ def load_manifest(path: Path | None = None) -> tuple[ModelSpec, ...]:
         if len(fields) != 7:
             raise ModelError(
                 f"{manifest}:{number} has {len(fields)} fields; a manifest line is "
-                "sha256 size filename url tag variant role"
+                "sha256 size filename url model variant role"
             )
-        sha256, raw_size, filename, url, tag, variant, role = fields
+        sha256, raw_size, filename, url, model, variant, role = fields
         if not _SHA256.match(sha256):
             raise ModelError(f"{manifest}:{number} sha256 {sha256!r} is not 64 lowercase hex")
         try:
@@ -161,14 +167,12 @@ def load_manifest(path: Path | None = None) -> tuple[ModelSpec, ...]:
             )
         if not (url.startswith("https://") or url.startswith("file://")):
             raise ModelError(f"{manifest}:{number} url {url!r} is not https or file")
+        if not _MODEL_ID.match(model):
+            raise ModelError(f"{manifest}:{number} model {model!r} is not a lowercase id")
         if variant not in VARIANTS:
             raise ModelError(f"{manifest}:{number} variant {variant!r} is not one of {VARIANTS}")
         if role not in ROLES:
             raise ModelError(f"{manifest}:{number} role {role!r} is not one of {ROLES}")
-        if role == "det" and tag != SHARED_TAG:
-            raise ModelError(f"{manifest}:{number} a det model is shared, not tagged {tag!r}")
-        if role != "det" and (tag == SHARED_TAG or not _TAG.match(tag)):
-            raise ModelError(f"{manifest}:{number} tag {tag!r} is not a language tag")
         seen[filename] = number
         specs.append(
             ModelSpec(
@@ -176,7 +180,7 @@ def load_manifest(path: Path | None = None) -> tuple[ModelSpec, ...]:
                 size=size,
                 filename=filename,
                 url=url,
-                tag=tag,
+                model=model,
                 variant=variant,
                 role=role,
             )
@@ -184,12 +188,30 @@ def load_manifest(path: Path | None = None) -> tuple[ModelSpec, ...]:
 
     if not specs:
         raise ModelError(f"the model manifest at {manifest} pins no files")
+    _check_models(specs, manifest)
     _check_pairs(specs, manifest)
     return tuple(specs)
 
 
+def _check_models(specs: Sequence[ModelSpec], manifest: Path) -> None:
+    """A model is either a detector or a recogniser, and a detector is one file."""
+    for model in dict.fromkeys(spec.model for spec in specs):
+        rows = [spec for spec in specs if spec.model == model]
+        detectors = [spec for spec in rows if spec.role == "det"]
+        if len(detectors) > 1:
+            raise ModelError(
+                f"{manifest} pins {len(detectors)} detector files for {model}; "
+                "a detector is one file"
+            )
+        if detectors and len(rows) > 1:
+            raise ModelError(
+                f"{manifest} pins {model} as a detector and as something else; "
+                "a model is one or the other"
+            )
+
+
 def _check_pairs(specs: Sequence[ModelSpec], manifest: Path) -> None:
-    """Every recogniser has exactly one config with its stem, tag and variant."""
+    """Every recogniser has exactly one config with its model, variant and stem."""
     for spec in specs:
         if spec.role != "rec":
             continue
@@ -198,7 +220,7 @@ def _check_pairs(specs: Sequence[ModelSpec], manifest: Path) -> None:
             for other in specs
             if other.role == "rec-config"
             and other.stem == spec.stem
-            and other.tag == spec.tag
+            and other.model == spec.model
             and other.variant == spec.variant
         ]
         if len(configs) != 1:
@@ -210,49 +232,59 @@ def _check_pairs(specs: Sequence[ModelSpec], manifest: Path) -> None:
         if spec.role == "rec-config" and not any(
             other.role == "rec"
             and other.stem == spec.stem
-            and other.tag == spec.tag
+            and other.model == spec.model
             and other.variant == spec.variant
             for other in specs
         ):
             raise ModelError(f"{manifest} pins {spec.filename} with no recogniser beside it")
 
 
-def ocr_languages(specs: Sequence[ModelSpec] | None = None) -> tuple[str, ...]:
-    """Every language the catalogue can recognise on screen, in manifest order."""
+def ocr_models(specs: Sequence[ModelSpec] | None = None) -> tuple[str, ...]:
+    """Every recogniser the catalogue pins, in manifest order."""
     catalogue = load_manifest() if specs is None else specs
-    return tuple(dict.fromkeys(spec.tag for spec in catalogue if spec.role == "rec"))
+    return tuple(dict.fromkeys(spec.model for spec in catalogue if spec.role == "rec"))
 
 
 def ocr_files(
-    tag: str,
+    models: Sequence[str],
     directory: Path | None = None,
     *,
     server: bool = False,
     manifest: Path | None = None,
 ) -> ModelFiles:
-    """The installed files a local engine should read for `tag` (OS10.6, OS10.7).
+    """The installed files for the recognisers a language names (OS10.6, OS10.7).
 
-    `server` asks for the larger detection model. A recogniser falls back to the smaller
-    variant when the catalogue pins no server sized one for that language, which is the
-    Korean case: the machine decides detection, not which Korean weights exist.
+    `models` is the profile's list, most preferred first. The machine decides the variant:
+    with an accelerator the first recogniser that has a `server` build wins, otherwise the
+    first `mobile` one. A language whose listed models have only mobile builds, which is
+    Korean, runs mobile on every machine.
     """
     specs = load_manifest(manifest)
     target = Path(directory) if directory is not None else app_paths().models
     wanted = "server" if server else "mobile"
-
-    relatives = [spec for spec in specs if spec.tag == tag and spec.role == "rec"]
-    if not relatives:
-        languages = ", ".join(ocr_languages(specs)) or "none"
+    wanted_models = tuple(dict.fromkeys(models))
+    if not wanted_models:
         raise ModelError(
-            f"no on-screen recogniser is pinned for {tag!r}; the catalogue covers {languages}"
+            "no on-screen recogniser is pinned for this language; "
+            f"the catalogue carries {', '.join(ocr_models(specs))}"
         )
-    rec = _preferred(relatives, wanted)
+
+    candidates: list[ModelSpec] = []
+    for model in wanted_models:
+        rows = [spec for spec in specs if spec.model == model and spec.role == "rec"]
+        if not rows:
+            raise ModelError(
+                f"the catalogue pins no recogniser named {model!r}; "
+                f"it carries {', '.join(ocr_models(specs))}"
+            )
+        candidates.append(rows[0])
+    rec = _preferred(candidates, wanted)
     config = next(
         spec
         for spec in specs
         if spec.role == "rec-config"
         and spec.stem == rec.stem
-        and spec.tag == rec.tag
+        and spec.model == rec.model
         and spec.variant == rec.variant
     )
 
@@ -264,7 +296,7 @@ def ocr_files(
 
 
 def _preferred(candidates: Sequence[ModelSpec], wanted: str) -> ModelSpec:
-    """The `wanted` variant when it exists, else the first pinned variant."""
+    """The `wanted` variant when it exists, else the first candidate, which keeps order."""
     for spec in candidates:
         if spec.variant == wanted:
             return spec
@@ -297,18 +329,22 @@ def install(
 ) -> tuple[Path, ...]:
     """Download what is missing, verify every byte, and move it into place (OS10.7).
 
-    A file already installed and matching its pin downloads nothing. A file whose bytes do
-    not match is replaced only with `force`, because a half written or edited model is a
-    silent accuracy bug otherwise. Nothing is left behind on a refusal.
+    A file already installed and matching its pin downloads nothing. A file that is empty
+    or the wrong size is replaced without a flag, because it can never be the pinned file.
+    A right-size file whose bytes differ is refused unless `force` is set, and nothing is
+    left behind on a refusal.
     """
     target = Path(directory)
-    target.mkdir(parents=True, exist_ok=True)
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ModelError(f"cannot create the model directory {target}: {exc}") from exc
     written: list[Path] = []
     for spec in specs:
         destination = target / spec.filename
         if spec.matches(destination) and not force:
             continue
-        if destination.exists() and not force:
+        if destination.is_file() and not force and _size_matches(destination, spec):
             raise ModelError(
                 f"{destination} does not match the pinned {spec.filename}: "
                 f"expected {spec.sha256} ({spec.size} bytes); delete it or pass --force"
@@ -343,7 +379,7 @@ def _download(
                 f"{spec.sha256} ({spec.size} bytes), got {digest.hexdigest()} ({written} bytes)"
             )
         os.replace(partial, directory / spec.filename)
-    except OSError as exc:
+    except (OSError, HTTPException) as exc:
         raise ModelError(f"cannot download {spec.url}: {exc}") from exc
     finally:
         partial.unlink(missing_ok=True)
@@ -354,8 +390,9 @@ def _open_url(url: str) -> BinaryIO:
 
 
 def ensure_ocr(
-    tag: str,
+    models: Sequence[str],
     *,
+    language: str,
     directory: Path | None = None,
     server: bool | None = None,
     allow_download: bool = True,
@@ -363,15 +400,15 @@ def ensure_ocr(
     opener: Opener | None = None,
     progress: Progress | None = None,
 ) -> ModelFiles:
-    """The files for `tag`, downloading whatever is missing unless told not to (OS10.7).
+    """The files for a language's recognisers, downloading what is missing (OS10.7).
 
-    `server=None` asks this machine: an accelerator takes the larger detection model and a
-    CPU only machine does not. A run never needs a fetch by hand; the only way this raises
-    is a machine that cannot download, and then it names what is missing and the command
-    that installs it.
+    `server=None` asks this machine: an accelerator takes the server sized recogniser where
+    the language has one, and a CPU only machine does not. A run never needs a fetch by
+    hand; the only way this raises is a machine that cannot download, and then it names
+    what is missing and the command that installs it.
     """
     advanced = prefer_server() if server is None else server
-    files = ocr_files(tag, directory, server=advanced, manifest=manifest)
+    files = ocr_files(models, directory, server=advanced, manifest=manifest)
     missing = files.missing()
     if missing and allow_download:
         install(missing, files.directory, opener=opener, progress=progress)
@@ -379,8 +416,9 @@ def ensure_ocr(
     if missing:
         names = ", ".join(spec.filename for spec in missing)
         raise ModelError(
-            f"on-screen models for {tag!r} are not installed in {files.directory}: "
-            f"missing {names}; run `subsmith-cli models fetch --lang {tag}` or allow the download"
+            f"on-screen models for {language!r} are not installed in {files.directory}: "
+            f"missing {names}; run `subsmith-cli models fetch --lang {language}` "
+            "or allow the download"
         )
     return files
 
@@ -393,30 +431,36 @@ class FileStatus:
     path: Path
     size: int
     present: bool
+    size_matches: bool
     verified: bool
 
 
 def ocr_status(
-    tag: str,
+    models: Sequence[str],
     *,
     directory: Path | None = None,
     server: bool | None = None,
     manifest: Path | None = None,
     verify: bool = False,
 ) -> tuple[FileStatus, ...]:
-    """What this machine has for `tag`, without downloading anything."""
+    """What this machine has for a language's recognisers, without downloading anything."""
     advanced = prefer_server() if server is None else server
-    files = ocr_files(tag, directory, server=advanced, manifest=manifest)
-    return tuple(
-        FileStatus(
-            filename=spec.filename,
-            path=files.directory / spec.filename,
-            size=spec.size,
-            present=(files.directory / spec.filename).is_file(),
-            verified=spec.matches(files.directory / spec.filename) if verify else False,
+    files = ocr_files(models, directory, server=advanced, manifest=manifest)
+    statuses: list[FileStatus] = []
+    for spec in files.specs:
+        path = files.directory / spec.filename
+        present = path.is_file()
+        statuses.append(
+            FileStatus(
+                filename=spec.filename,
+                path=path,
+                size=spec.size,
+                present=present,
+                size_matches=present and path.stat().st_size == spec.size,
+                verified=spec.matches(path) if verify else False,
+            )
         )
-        for spec in files.specs
-    )
+    return tuple(statuses)
 
 
 def whisper_status(model: str) -> Path | None:
@@ -445,7 +489,6 @@ __all__ = [
     "MANIFEST_FILENAME",
     "MANIFEST_PATH",
     "ROLES",
-    "SHARED_TAG",
     "VARIANTS",
     "FileStatus",
     "ModelError",
@@ -458,7 +501,7 @@ __all__ = [
     "install",
     "load_manifest",
     "ocr_files",
-    "ocr_languages",
+    "ocr_models",
     "ocr_status",
     "prefer_server",
     "whisper_status",

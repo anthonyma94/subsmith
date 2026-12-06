@@ -19,6 +19,10 @@ def parse_character_dict(text: str) -> tuple[str, ...]:
     The list is the model's class order with the blank class omitted: the CTC decoder adds
     `blank` at index 0 and a space after the last entry. Only the YAML subset Paddle writes
     is supported (a block list of single scalars, optionally single or double quoted).
+
+    An entry may itself be whitespace, and the multilingual recognisers start with an
+    ideographic space, so a line is cut at its bullet and the value after it is kept
+    exactly. Stripping the line first would turn `- U+3000` into `-` and end the list.
     """
     lines = text.splitlines()
     header = None
@@ -33,13 +37,13 @@ def parse_character_dict(text: str) -> tuple[str, ...]:
 
     entries: list[str] = []
     for raw in lines[header + 1 :]:
-        stripped = raw.strip()
-        if not stripped:
+        if not raw.strip():
             continue
         indent = len(raw) - len(raw.lstrip())
-        if not stripped.startswith("- ") or indent < header_indent:
+        body = raw[indent:]
+        if indent < header_indent or not body.startswith("- "):
             break
-        entries.append(_unquote(stripped[2:]))
+        entries.append(_unquote(body[2:]))
 
     if not entries:
         raise ModelError("the recognition config has an empty PostProcess.character_dict")

@@ -5,8 +5,9 @@ a user never fetches anything by hand. This command exists for a headless run, f
 for the `scripts/fetch_models.sh` wrapper in a checkout; all three go through one
 implementation of the manifest, the checksums and the platform path (OS10.7).
 
-`dir` prints the directory a fetch would install into, which is `AppPaths.models`, the same
-expression the app reads from.
+Which recognisers a language may use is the language profile's statement, so `--lang` reads
+the profile rather than a list here. `dir` prints the directory a fetch would install into,
+which is `AppPaths.models`, the same expression the app reads from.
 """
 
 import argparse
@@ -14,12 +15,12 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from subsmith.languages import REGISTRY, LanguageProfile, ProfileError
 from subsmith.models import (
     ModelError,
     fetch_whisper,
     install,
     ocr_files,
-    ocr_languages,
     ocr_status,
     prefer_server,
     whisper_status,
@@ -62,18 +63,28 @@ def _server_choice(parser: argparse.ArgumentParser) -> None:
         dest="server",
         action="store_true",
         default=None,
-        help="take the larger detection model even without an accelerator",
+        help="take the server sized models even without an accelerator",
     )
     variants.add_argument(
         "--mobile",
         dest="server",
         action="store_false",
-        help="take the smaller detection model",
+        help="take the mobile sized models",
     )
 
 
 def _directory(argument: Path | None) -> Path:
     return argument if argument is not None else app_paths().models
+
+
+def _profiles(language: str | None) -> tuple[LanguageProfile, ...]:
+    """The profiles a command covers: one tag, or every shipped language with a recogniser."""
+    if language is not None:
+        try:
+            return (REGISTRY.profile(language),)
+        except ProfileError as error:
+            raise ModelError(str(error)) from error
+    return tuple(profile for profile in REGISTRY.profiles.values() if profile.onscreen.recognisers)
 
 
 def _print_progress(filename: str, done: int, total: int) -> None:
@@ -83,10 +94,18 @@ def _print_progress(filename: str, done: int, total: int) -> None:
 def _fetch(arguments: argparse.Namespace) -> int:
     directory = _directory(arguments.models_dir)
     server = prefer_server() if arguments.server is None else arguments.server
-    languages = (arguments.lang,) if arguments.lang else ocr_languages()
-    for language in languages:
-        print(f"{language}: {directory}")
-        files = ocr_files(language, directory, server=server, manifest=arguments.manifest)
+    variant = "server" if server else "mobile"
+    for profile in _profiles(arguments.lang):
+        if not profile.onscreen.recognisers:
+            print(f"{profile.tag}: no local recogniser")
+            continue
+        print(f"{profile.tag}: {directory} ({variant})")
+        files = ocr_files(
+            profile.onscreen.recognisers,
+            directory,
+            server=server,
+            manifest=arguments.manifest,
+        )
         pending = [spec for spec in files.specs if not spec.matches(directory / spec.filename)]
         if pending:
             install(
@@ -107,11 +126,13 @@ def _fetch(arguments: argparse.Namespace) -> int:
 
 def _status(arguments: argparse.Namespace) -> int:
     directory = _directory(arguments.models_dir)
-    languages = (arguments.lang,) if arguments.lang else ocr_languages()
-    for language in languages:
-        print(f"{language}: {directory}")
+    for profile in _profiles(arguments.lang):
+        if not profile.onscreen.recognisers:
+            print(f"{profile.tag}: no local recogniser")
+            continue
+        print(f"{profile.tag}: {directory}")
         for status in ocr_status(
-            language,
+            profile.onscreen.recognisers,
             directory=directory,
             server=arguments.server,
             manifest=arguments.manifest,
@@ -119,11 +140,13 @@ def _status(arguments: argparse.Namespace) -> int:
         ):
             if not status.present:
                 state = "missing"
+            elif not status.size_matches:
+                state = "wrong size"
             elif arguments.verify:
                 state = "verified" if status.verified else "corrupt"
             else:
                 state = "installed"
-            print(f"  {state:9} {status.filename} ({status.size} bytes)")
+            print(f"  {state:10} {status.filename} ({status.size} bytes)")
     if arguments.whisper:
         location = whisper_status(arguments.whisper)
         state = f"installed at {location}" if location is not None else "missing"

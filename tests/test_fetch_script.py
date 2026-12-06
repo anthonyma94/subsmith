@@ -34,15 +34,15 @@ def trio(tmp_path: Path) -> tuple[Path, Path, Path]:
 def manifest_for(
     tmp_path: Path, det: Path, rec: Path, config: Path, *, det_sha256: str | None = None
 ) -> Path:
-    def line(payload: Path, name: str, tag: str, variant: str, role: str, sha: str) -> str:
-        return f"{sha} {payload.stat().st_size} {name} {payload.as_uri()} {tag} {variant} {role}\n"
+    def line(payload: Path, name: str, model: str, role: str, sha: str) -> str:
+        return f"{sha} {payload.stat().st_size} {name} {payload.as_uri()} {model} mobile {role}\n"
 
     path = tmp_path / "test.manifest"
     path.write_text(
-        "# sha256 size filename url tag variant role\n"
-        + line(det, "det.onnx", "*", "mobile", "det", det_sha256 or sha256_of(det))
-        + line(rec, "rec.onnx", "ko", "mobile", "rec", sha256_of(rec))
-        + line(config, "rec.yml", "ko", "mobile", "rec-config", sha256_of(config)),
+        "# sha256 size filename url model variant role\n"
+        + line(det, "det.onnx", "ppocrv5_mobile_det", "det", det_sha256 or sha256_of(det))
+        + line(rec, "rec.onnx", "korean_mobile", "rec", sha256_of(rec))
+        + line(config, "rec.yml", "korean_mobile", "rec-config", sha256_of(config)),
         encoding="utf-8",
     )
     return path
@@ -120,13 +120,14 @@ def test_the_fetch_script_refuses_an_installed_file_that_does_not_match(
     manifest = manifest_for(tmp_path, det, rec, config)
     installed = tmp_path / "models" / "det.onnx"
     installed.parent.mkdir(parents=True)
-    installed.write_bytes(b"a stale or corrupt copy")
+    stale = b"x" * det.stat().st_size
+    installed.write_bytes(stale)
 
     result = fetch_language(tmp_path, manifest)
 
     assert result.returncode == 1, (result.returncode, result.stdout, result.stderr)
     assert "does not match the pinned det.onnx" in result.stdout + result.stderr
-    assert installed.read_bytes() == b"a stale or corrupt copy"
+    assert installed.read_bytes() == stale
 
 
 def test_the_fetch_script_replaces_a_mismatch_only_with_force(tmp_path: Path) -> None:

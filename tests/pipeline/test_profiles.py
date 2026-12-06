@@ -14,6 +14,7 @@ from subsmith.languages.profile import (
     CueSettings,
     LanguagePair,
     LanguageProfile,
+    OnscreenOcr,
     ProfileError,
     PromptRules,
     require_role_fragments,
@@ -41,6 +42,7 @@ def make_profile(
         cue=cue or CUE_DEFAULTS,
         codes=codes or Codes(),
         attribution=attribution,
+        onscreen=OnscreenOcr(recognisers=()),
     )
 
 
@@ -68,6 +70,7 @@ def test_an_unknown_field_is_refused() -> None:
             cue=CUE_DEFAULTS,
             codes=Codes(),
             attribution=None,
+            onscreen=OnscreenOcr(recognisers=()),
             colour="blue",  # type: ignore[call-arg]  # the refusal is the point
         )
 
@@ -81,7 +84,18 @@ def test_an_omitted_attribution_slot_is_refused() -> None:
             prompt=PromptRules(),
             cue=CUE_DEFAULTS,
             codes=Codes(),
+            onscreen=OnscreenOcr(recognisers=()),
         )
+
+
+def test_a_recogniser_that_is_not_a_model_id_is_refused() -> None:
+    with pytest.raises(ValidationError, match="model id"):
+        OnscreenOcr(recognisers=("Korean_Mobile",))
+
+
+def test_a_duplicate_recogniser_is_refused() -> None:
+    with pytest.raises(ValidationError, match="listed twice"):
+        OnscreenOcr(recognisers=("korean_mobile", "korean_mobile"))
 
 
 def test_cue_numbers_must_be_ordered() -> None:

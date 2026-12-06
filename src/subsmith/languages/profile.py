@@ -33,6 +33,8 @@ PositiveFloat = Annotated[float, Field(gt=0)]
 WHISPER_CODE = re.compile(r"^[a-z]{2,3}$")
 # Container language strings: 639-2/B, 639-2/T, lowercase, optionally region-qualified.
 ALIAS_CODE = re.compile(r"^[a-z]{2,3}(?:-[a-z]{2})?$")
+# A catalogue model id, the same grammar `subsmith.models` enforces on the manifest.
+MODEL_ID = re.compile(r"^[a-z][a-z0-9_]*$")
 
 
 class ProfileError(ValueError):
@@ -111,6 +113,32 @@ class Codes(BaseModel):
         return tuple(sorted(seen))
 
 
+class OnscreenOcr(BaseModel):
+    """The local recognisers this language may use, in preference order.
+
+    Names refer to `subsmith/models.manifest`. A language lists every build it can use and
+    the machine picks the variant: the server sized recogniser when an accelerator is
+    present, the mobile one otherwise. An empty list is a statement that the language has no
+    local recogniser, which the engine refuses by name instead of guessing.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    recognisers: tuple[str, ...]
+
+    @field_validator("recognisers")
+    @classmethod
+    def _model_ids(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        seen: set[str] = set()
+        for entry in value:
+            if not MODEL_ID.match(entry):
+                raise ValueError(f"{entry!r} is not a model id (lowercase letters, digits, _)")
+            if entry in seen:
+                raise ValueError(f"{entry!r} is listed twice")
+            seen.add(entry)
+        return value
+
+
 class LanguageProfile(BaseModel):
     """One language, validated. Frozen: a loaded profile is not edited in place."""
 
@@ -125,6 +153,7 @@ class LanguageProfile(BaseModel):
     # slot is required: a language states its rule, or states that it has none. A default
     # would let a new language forget the slot and silently lose the rule.
     attribution: Attribution | None
+    onscreen: OnscreenOcr
 
     @field_validator("name")
     @classmethod
@@ -174,6 +203,7 @@ __all__ = [
     "CueSettings",
     "LanguagePair",
     "LanguageProfile",
+    "OnscreenOcr",
     "ProfileError",
     "PromptRules",
     "require_role_fragments",

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from subsmith.languages.profile import Codes, CueSettings, LanguageProfile, PromptRules
+from subsmith.languages.profile import Codes, CueSettings, LanguageProfile, OnscreenOcr, PromptRules
 from subsmith.languages.tags import Tag
 from subsmith.pipeline.prompt import PromptError, compose_prompt
 
@@ -39,6 +39,7 @@ def profile(
         cue=CUE,
         codes=Codes(),
         attribution=None,
+        onscreen=OnscreenOcr(recognisers=()),
     )
 
 

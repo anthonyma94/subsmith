@@ -6,6 +6,7 @@ QA block carries it. OS10.7 is the model catalogue and the download, which is
 two `slow` tests read the committed fixture frame only when the Korean pair is installed.
 """
 
+import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -18,6 +19,8 @@ from subsmith.languages.profiles import ko
 from subsmith.models import ModelError, ModelFiles, ensure_ocr
 from subsmith.onscreen.models import parse_character_dict
 from subsmith.onscreen.ocr_image import (
+    REC_MAX_WIDTH,
+    SERVER_REC_MAX_WIDTH,
     DetBox,
     ctc_decode,
     det_input,
@@ -78,24 +81,39 @@ class ZeroDetSession:
 CONFIG = "PostProcess:\n  name: CTCLabelDecode\n  character_dict:\n  - 구\n  - 독\n"
 
 
-def stub_manifest(directory: Path) -> Path:
-    """A one language catalogue whose three files are stubs written by the caller."""
+def stub_manifest(directory: Path, *, variant: str = "mobile") -> Path:
+    """A one language catalogue over the stub files, with their real sizes and hashes."""
+
+    def line(name: str, model: str, role: str) -> str:
+        payload = directory / name
+        digest = hashlib.sha256(payload.read_bytes()).hexdigest()
+        return (
+            f"{digest} {payload.stat().st_size} {name} {payload.as_uri()} {model} {variant} {role}"
+        )
+
     lines = [
-        f"{'0' * 64} 11 det.onnx {(directory / 'det.onnx').as_uri()} * mobile det",
-        f"{'0' * 64} 11 rec.onnx {(directory / 'rec.onnx').as_uri()} ko mobile rec",
-        f"{'0' * 64} 60 rec.yml {(directory / 'rec.yml').as_uri()} ko mobile rec-config",
+        line("det.onnx", "ppocrv5_mobile_det", "det"),
+        line("rec.onnx", "korean_mobile", "rec"),
+        line("rec.yml", "korean_mobile", "rec-config"),
     ]
     path = directory / "test.manifest"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
 
 
-def model_files(directory: Path) -> ModelFiles:
+def model_files(directory: Path, *, variant: str = "mobile") -> ModelFiles:
     """The three stub files as a `ModelFiles`, so no test downloads or knows a filename."""
     (directory / "det.onnx").write_bytes(b"stub det model")
     (directory / "rec.onnx").write_bytes(b"stub rec model")
     (directory / "rec.yml").write_text(CONFIG, encoding="utf-8")
-    return ensure_ocr("ko", directory=directory, server=False, manifest=stub_manifest(directory))
+    manifest = stub_manifest(directory, variant=variant)
+    return ensure_ocr(
+        ("korean_mobile",),
+        language="ko",
+        directory=directory,
+        server=variant == "server",
+        manifest=manifest,
+    )
 
 
 def engine_with(
@@ -150,6 +168,21 @@ def test_the_character_dictionary_is_read_from_the_recognition_config() -> None:
     )
 
     assert parse_character_dict(text) == ("구", "!", "'", "좋")
+
+
+def test_a_dictionary_entry_that_is_a_space_is_kept() -> None:
+    """The multilingual dict starts with U+3000; stripping the line would end the list."""
+    text = (
+        "PostProcess:\n"
+        "  character_dict:\n"
+        "  - \u3000\n"
+        "  - 一\n"
+        "  - 二\n"
+        "Global:\n"
+        "  model_name: whatever\n"
+    )
+
+    assert parse_character_dict(text) == ("\u3000", "一", "二")
 
 
 def test_a_config_without_a_character_dictionary_is_refused() -> None:
@@ -244,6 +277,12 @@ def test_a_very_wide_crop_is_capped_at_the_model_width() -> None:
     tensor = rec_input(np.full((20, 1000, 3), 200, dtype=np.uint8))
 
     assert tensor.shape == (1, 3, 48, 320)
+
+
+def test_a_wide_crop_keeps_more_of_its_width_for_a_server_recogniser() -> None:
+    tensor = rec_input(np.full((20, 1000, 3), 200, dtype=np.uint8), max_width=SERVER_REC_MAX_WIDTH)
+
+    assert tensor.shape == (1, 3, 48, 960)
 
 
 def test_ctc_decode_collapses_repeats_drops_blank_and_keeps_the_space_class() -> None:
@@ -350,21 +389,42 @@ def test_for_language_opens_the_files_the_catalogue_selected(tmp_path: Path) -> 
     assert seen == [files.det_path, files.rec_path]
 
 
+def test_the_engine_takes_the_mobile_crop_width_for_a_mobile_recogniser(tmp_path: Path) -> None:
+    engine = OnnxOcrEngine.for_language(
+        "ko",
+        files=model_files(tmp_path),
+        session_factory=lambda p, s: ZeroDetSession(s),
+    )
+
+    assert engine.rec_max_width == REC_MAX_WIDTH
+
+
+def test_the_engine_takes_the_wider_crop_for_a_server_recogniser(tmp_path: Path) -> None:
+    """The server recogniser reads a long line at its natural ratio, so the 320 cap is wrong."""
+    engine = OnnxOcrEngine.for_language(
+        "ko",
+        files=model_files(tmp_path, variant="server"),
+        session_factory=lambda p, s: ZeroDetSession(s),
+    )
+
+    assert engine.rec_max_width == SERVER_REC_MAX_WIDTH
+
+
 def test_for_language_asks_the_catalogue_for_the_language_it_was_given(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     files = model_files(tmp_path)
-    asked: list[tuple[str, object]] = []
+    asked: list[tuple[tuple[str, ...], object]] = []
 
-    def fake_ensure(language: str, **kwargs: object) -> ModelFiles:
-        asked.append((language, kwargs.get("server")))
+    def fake_ensure(models: tuple[str, ...], **kwargs: object) -> ModelFiles:
+        asked.append((models, kwargs.get("server")))
         return files
 
     monkeypatch.setattr("subsmith.onscreen.onnx_engine.ensure_ocr", fake_ensure)
 
-    OnnxOcrEngine.for_language("ja", server=True, session_factory=lambda p, s: ZeroDetSession(s))
+    OnnxOcrEngine.for_language("ko", server=True, session_factory=lambda p, s: ZeroDetSession(s))
 
-    assert asked == [("ja", True)]
+    assert asked == [(("korean_mobile",), True)]
 
 
 def test_for_language_names_the_fetch_command_when_downloads_are_off(tmp_path: Path) -> None:
@@ -372,8 +432,8 @@ def test_for_language_names_the_fetch_command_when_downloads_are_off(tmp_path: P
         OnnxOcrEngine.for_language("ko", directory=tmp_path, allow_download=False)
 
 
-def test_for_language_refuses_a_language_the_catalogue_does_not_cover(tmp_path: Path) -> None:
-    with pytest.raises(ModelError, match=r"no on-screen recogniser is pinned for 'ja'"):
+def test_for_language_refuses_a_language_the_registry_does_not_carry(tmp_path: Path) -> None:
+    with pytest.raises(ModelError, match=r"no language profile for 'ja'"):
         OnnxOcrEngine.for_language("ja", directory=tmp_path, allow_download=False)
 
 
@@ -439,7 +499,7 @@ def test_the_onscreen_file_carries_the_card_the_engine_read(tmp_path: Path) -> N
 def installed_files() -> ModelFiles:
     """The Korean pair on this machine, or a skip naming what is absent."""
     try:
-        return ensure_ocr("ko", server=False, allow_download=False)
+        return ensure_ocr(("korean_mobile",), language="ko", server=False, allow_download=False)
     except ModelError as error:
         pytest.skip(str(error))
 

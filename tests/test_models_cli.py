@@ -25,15 +25,15 @@ def trio(tmp_path: Path) -> tuple[Path, Path, Path]:
 
 
 def manifest_for(tmp_path: Path, det: Path, rec: Path, config: Path) -> Path:
-    def line(payload: Path, name: str, tag: str, role: str) -> str:
+    def line(payload: Path, name: str, model: str, role: str) -> str:
         sha = hashlib.sha256(payload.read_bytes()).hexdigest()
-        return f"{sha} {payload.stat().st_size} {name} {payload.as_uri()} {tag} mobile {role}\n"
+        return f"{sha} {payload.stat().st_size} {name} {payload.as_uri()} {model} mobile {role}\n"
 
     path = tmp_path / "test.manifest"
     path.write_text(
-        line(det, "det.onnx", "*", "det")
-        + line(rec, "rec.onnx", "ko", "rec")
-        + line(config, "rec.yml", "ko", "rec-config"),
+        line(det, "det.onnx", "ppocrv5_mobile_det", "det")
+        + line(rec, "rec.onnx", "korean_mobile", "rec")
+        + line(config, "rec.yml", "korean_mobile", "rec-config"),
         encoding="utf-8",
     )
     return path
@@ -152,4 +152,4 @@ def test_models_fetch_refuses_a_language_the_catalogue_does_not_cover(
         )
         == 1
     )
-    assert "no on-screen recogniser is pinned for 'ja'" in capsys.readouterr().err
+    assert "no language profile for 'ja'" in capsys.readouterr().err
