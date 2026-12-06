@@ -47,10 +47,12 @@ it is tested without a model.
 the last frame it appeared on. A card is held for at least 2200 ms and never beyond 8000 ms,
 and it ends at the frame it was last seen, not at a fixed duration.
 
-**Attribution.** Cards matching an attribution pattern (`출처`, `Source`, `Credit`,
-`Photo`, `Video:`) are kept in `onscreen.json` with `kind` set to `attribution`, are not
-translated, and are listed in `qa.json`. They credit someone; inventing a translation
-for a credit is worse than leaving it.
+**Attribution.** A card that opens with a credit label, as the source language profile's
+attribution rule defines it, is recorded with `kind = attribution`: kept in `onscreen.json`,
+not translated, and listed in `qa.json`. The vocabulary is language data, so the lane names
+no language and holds none of its own; a source profile with no attribution rule treats
+every card as content. They credit someone; inventing a translation for a credit is worse
+than leaving it.
 
 **Engines.** `local` is the default and needs no network. `llm` sends each sampled frame
 to an OpenAI-compatible vision endpoint the user configures, for cases the local model
