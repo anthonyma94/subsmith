@@ -40,11 +40,11 @@ The shared coding standards are the default; this section records only what is t
 - Python 3.14 syntax: `list[str]`, `X | None`, no `from __future__ import annotations`.
 - No coverage gate and no test-count target.
 
-## Ownership lanes
+## Ownership
 
-| lane | paths | notes |
+| area | paths | notes |
 |---|---|---|
-| contract | `SPEC.md`, `docs/spec/`, `AGENTS.md`, `Makefile`, `scripts/check.sh` | changing an acceptance assertion needs maintainer agreement |
+| contract | `AGENTS.md`, `Makefile`, `scripts/check.sh` | the acceptance assertions live outside this repo; changing one needs maintainer agreement |
 | pipeline | `src/subsmith/pipeline/`, `tests/pipeline/` | pure functions, no Qt imports |
 | onscreen | `src/subsmith/onscreen/`, `tests/onscreen/` | OCR adapters behind a protocol; models are fetched, never committed |
 | languages | `src/subsmith/languages/` | one TOML file per language under `profiles/`, named by its tag, plus the loader and registry; data only in the files |
@@ -56,8 +56,8 @@ The shared coding standards are the default; this section records only what is t
 
 - `LICENSE` (legal text, MIT, owner decides)
 - `.github/workflows/release.yml` secrets and environment names
-- `docs/spec/*.md` numbered assertions, without maintainer agreement first
-- any file outside the lane the change declares
+- an acceptance assertion's meaning, without maintainer agreement first
+- any file outside the area the change declares
 
 ## Rules that are not negotiable
 

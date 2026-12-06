@@ -1,1 +1,1 @@
-"""Tests for lane 10, one package like every other lane."""
+"""Tests for on-screen text, one package like every other stage."""

@@ -132,7 +132,7 @@ def test_every_shipped_profile_matches_the_schema() -> None:
         path for path in sorted(PROFILE_DIR.glob("*.toml")) if path.name != "_defaults.toml"
     ]
     if not profiles:
-        pytest.skip("the languages lane is not in this tree yet")
+        pytest.skip("the languages module is not in this tree yet")
     for profile in profiles:
         text = profile.read_text(encoding="utf-8")
         assert text.splitlines()[0].startswith("#:schema "), (

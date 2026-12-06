@@ -10,7 +10,7 @@ of them. Line counts are deliberately absent: two dialogue lines and three lines
 screen are product rules in `pipeline/types.py`, not properties of a language.
 
 Nothing in this module names a language or one of its numbers: the loader reads what the
-file says. Reading a file is the only I/O in the languages lane, which is why the loader
+file says. Reading a file is the only I/O in the languages package, which is why the loader
 sits beside the data instead of in `pipeline/`.
 """
 

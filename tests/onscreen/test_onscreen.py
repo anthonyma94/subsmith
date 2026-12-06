@@ -1,9 +1,9 @@
-"""Lane 10: sampling, classification, grouping, hold and attribution.
+"""On-screen text: sampling, classification, grouping, hold and attribution.
 
 Named after the acceptance assertion each test protects: OS10.1 the sample times,
 OS10.2 one card for text on consecutive frames, OS10.3 dialogue captions discarded and
 other text kept, OS10.4 the 2200 ms hold, the 8000 ms cap and the 100 ms stop before a
-collision, OS10.5 engine off, OS10.8 the whole lane on the fake engine, OS10.9
+collision, OS10.5 engine off, OS10.8 the whole stage on the fake engine, OS10.9
 attribution, OS10.10 a frame with no text.
 
 Every test drives the fakes from `tests/onscreen/fakes.py`. No model, no network and no

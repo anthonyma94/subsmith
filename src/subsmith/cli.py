@@ -7,8 +7,8 @@ device, overwrite.
 
 The translation endpoint is not part of the job file yet. It comes from three environment
 variables (`SUBSMITH_TRANSLATE_BASE_URL`, `SUBSMITH_TRANSLATE_API_KEY`,
-`SUBSMITH_TRANSLATE_MODEL`), which is the scripting override the settings lane will grow
-a TOML file behind. A job that cannot answer where to translate to exits 2 with the
+`SUBSMITH_TRANSLATE_MODEL`), which is the scripting override a settings file
+will later replace. A job that cannot answer where to translate to exits 2 with the
 variables named, not with a traceback.
 
 Exit codes follow the check script's contract: 0 the job finished, 1 the pipeline refused

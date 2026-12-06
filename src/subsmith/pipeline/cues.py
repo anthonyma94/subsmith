@@ -1,6 +1,6 @@
 """Fit: translated text plus word times becomes cues a person can read.
 
-The lane is pure. It takes segments (word times from recognition), a map of translated
+The fit stage is pure. It takes segments (word times from recognition), a map of translated
 text, and one `CuePolicy`; it returns final cues plus the log of every decision. Nothing
 here knows a language, reads a file, starts a process or looks at a clock.
 
@@ -36,7 +36,7 @@ from subsmith.pipeline.types import (
 )
 
 # A condense request for exactly one cue: the current text and the policy it must meet.
-# The hook owns context, glossary and the network; this lane only judges the answer.
+# The hook owns context, glossary and the network; this stage only judges the answer.
 CondenseHook = Callable[[str, "CuePolicy"], str | None]
 
 # Characters that end a clause in the target text. Punctuation is not a language rule:
@@ -51,7 +51,7 @@ DIALOGUE_PREFIX = "» "
 
 
 class FitError(ValueError):
-    """The fit lane cannot turn this input into a valid cue."""
+    """The fit stage cannot turn this input into a valid cue."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -223,7 +223,7 @@ class CueDraft:
 
 @dataclass(frozen=True, slots=True)
 class FitResult:
-    """The lane's whole answer: final cues and the decisions that shaped them.
+    """The stage's whole answer: final cues and the decisions that shaped them.
 
     `adjustments` repeats what each cue already carries, flattened in time order, because
     `cues.json` and the QA report both want the whole log without walking the cues.
@@ -368,7 +368,7 @@ def build_drafts(
     """Pair each segment's translation with its word times, in time order.
 
     A missing or blank translation falls back to the segment's source text (XL4.6); the
-    cue is still made, and the QA lane can tell from the text which ones were not
+    cue is still made, and the QA report can tell from the text which ones were not
     translated. A segment without words is refused, because a cue edge that does not come
     from a word is the drift FT5.4 measures.
 

@@ -2,7 +2,7 @@
 
 `sample_times` is the whole sampling rule and it is pure: 1000 ms intervals from zero,
 stopping before the duration is reached. `FrameSource` is the seam the real extractor
-sits behind, so this lane's tests need no ffmpeg binary and no video file (OS10.8).
+sits behind, so these tests need no ffmpeg binary and no video file (OS10.8).
 """
 
 from __future__ import annotations

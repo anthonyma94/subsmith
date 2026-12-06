@@ -4,12 +4,13 @@ subsmith takes contributions against the repository contract, not against a conv
 
 ## Before you write code
 
-1. Read `SPEC.md` for scope and the lane file in `docs/spec/` for the acceptance
-   assertions your change will satisfy.
-2. Open an issue naming the assertion id. A change that does not map to one needs the
-   assertion added first, in its own pull request, because the assertion is the thing
-   that will still be true after your code is rewritten.
-3. One pull request, one lane, one purpose. If a change spans two lanes, split it.
+1. Open an issue describing the behaviour and why it is wrong or missing. The product
+   scope and the acceptance assertions are maintained outside this repository, so the
+   maintainer replies with the assertion id and its text.
+2. A change that does not map to an assertion needs one agreed first, as its own
+   change, because the assertion is the thing that will still be true after your code
+   is rewritten.
+3. One pull request, one area, one purpose. If a change spans two areas, split it.
 
 ## Working rules
 
@@ -18,7 +19,7 @@ subsmith takes contributions against the repository contract, not against a conv
   missing and is not a pass.
 - No network in tests. Speech recognition and translation sit behind protocols with
   fakes, so the suite runs on a machine with no GPU and no API key.
-- Do not edit `LICENSE`, change numbered assertions, or touch files outside your lane
+- Do not edit `LICENSE`, move an acceptance assertion, or touch files outside your area
   without maintainer agreement.
 
 ## Commits and pull requests
@@ -43,7 +44,7 @@ type(scope)!: description
 | `chore` | maintenance that fits nowhere else | none |
 | `revert` | undoing an earlier commit | follows the reverted commit |
 
-- `scope` is optional and names the lane or module: `fix(fit): cap cue end at next start`.
+- `scope` is optional and names the area or module: `fix(fit): cap cue end at next start`.
 - A breaking change takes `!` before the colon, and a `BREAKING CHANGE:` footer explains
   it. That is the only thing that moves the major version.
 - The subject is 72 characters or fewer, imperative, and has no trailing period.

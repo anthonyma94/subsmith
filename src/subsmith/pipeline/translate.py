@@ -1,6 +1,6 @@
 """Translate: chunk by id, ask, validate, retry once, then fall back per id.
 
-Lane 04. A translation answer is keyed by the string form of the segment id, so the only
+A translation answer is keyed by the string form of the segment id, so the only
 thing this module trusts about a model is text that arrived under an id it asked for. It
 never trusts a whole answer: a payload that misses an id, adds one, renumbers one or
 carries a non-string value is rejected wholesale, because a partly believable answer is
@@ -44,7 +44,7 @@ MAX_ATTEMPTS = 2
 # The attempt number recorded for a line that came from the per-id fallback.
 FALLBACK_ATTEMPT = MAX_ATTEMPTS + 1
 
-# Lane 04: the previous three finished lines go into the prompt for cohesion.
+# Translation: the previous three finished lines go into the prompt for cohesion.
 PREVIOUS_LINE_LIMIT = 3
 
 TRANSLATED_FILENAME = "translated.json"
@@ -58,7 +58,7 @@ CHUNK_FAILED = "failed"
 
 
 class TranslationError(Exception):
-    """The translate lane could not produce trustworthy text, and says why."""
+    """Translation could not produce trustworthy text, and says why."""
 
 
 class RequestFailed(TranslationError):
@@ -85,7 +85,7 @@ def chunk_segments(segments: Sequence[Segment], *, size: int = CHUNK_SIZE) -> li
     """Split segments into chunks of at most `size`, ids untouched.
 
     Refusing is better than repairing here: a repeated id means the transcriber or an
-    earlier stage produced a list this lane cannot key an answer against.
+    earlier stage produced a list this stage cannot key an answer against.
     """
     if isinstance(size, bool) or not isinstance(size, int) or size < 1:
         raise FieldError(f"chunk size must be a positive int, got {size!r}")
