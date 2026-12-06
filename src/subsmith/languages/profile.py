@@ -1,43 +1,30 @@
-"""Language profiles: rules and cue numbers live in TOML, validation lives here.
+"""Language profiles: the validated object a module builds, and the pair a job runs with.
 
-One file per language under `src/subsmith/languages/profiles/<tag>.toml`, named by its
-canonical BCP 47 tag in lowercase (`en.toml`, `zh-hant.toml`). The tag is the identity: it
-selects the file, keys the user's settings overrides and labels the deliverable, so the
-file does not repeat it.
+One module per language under `profiles/`, named by its canonical BCP 47 tag with `-`
+written as `_` (`zh_hant.py`). A module builds a `LanguageProfile` through this model, so a
+hand-written profile is checked by the same rules a loaded one was: cue numbers ordered, a
+prompt fragment that cannot be blank in the role the pair needs it for, unknown fields
+refused.
 
-Cue numbers come from `_defaults.toml` beside the profiles, and a profile overrides any
-of them. Line counts are deliberately absent: two dialogue lines and three lines on
-screen are product rules in `pipeline/types.py`, not properties of a language.
-
-Nothing in this module names a language or one of its numbers: the loader reads what the
-file says. Reading a file is the only I/O in the languages lane, which is why the loader
-sits beside the data instead of in `pipeline/`.
+Nothing in this module names a language or one of its numbers: the model reads what the
+module says. Behaviour whose rules differ per language is a slot on the profile, and the
+lane that needs it reads it from there rather than holding a vocabulary of its own.
 """
 
-from __future__ import annotations
-
 import re
-import tomllib
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Annotated, Any, Self
+from typing import Annotated, Self
 
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
-    ValidationError,
     field_validator,
     model_validator,
 )
 
-from subsmith.languages.tags import Tag, TagError
-
-# The shipped profiles live in their own directory inside the package, so the loader can
-# find them however the app is installed and the language files stay out of the Python.
-# Tests pass a directory to prove that every value comes from the file, not from code.
-PROFILE_DIR = Path(__file__).resolve().parent / "profiles"
-DEFAULTS_FILE = "_defaults.toml"
+from subsmith.languages.attribution import Attribution
+from subsmith.languages.tags import Tag
 
 PositiveInt = Annotated[int, Field(gt=0, strict=True)]
 PositiveFloat = Annotated[float, Field(gt=0)]
@@ -49,7 +36,7 @@ ALIAS_CODE = re.compile(r"^[a-z]{2,3}(?:-[a-z]{2})?$")
 
 
 class ProfileError(ValueError):
-    """A profile file is missing, unreadable, malformed or not usable in its role."""
+    """A profile is missing, malformed or not usable in the role a job asks for."""
 
 
 class CueSettings(BaseModel):
@@ -77,7 +64,7 @@ class CueSettings(BaseModel):
 
 
 class PromptRules(BaseModel):
-    """The two role-specific prompt fragments. A file may fill either or both."""
+    """The two role-specific prompt fragments. A language may fill either or both."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -125,7 +112,7 @@ class Codes(BaseModel):
 
 
 class LanguageProfile(BaseModel):
-    """One language file, validated. Frozen: a loaded profile is not edited in place."""
+    """One language, validated. Frozen: a loaded profile is not edited in place."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -134,6 +121,9 @@ class LanguageProfile(BaseModel):
     prompt: PromptRules
     cue: CueSettings
     codes: Codes
+    # Behaviour slots. A lane whose rules differ per language reads its slot here; `None`
+    # means the language has no such concept, not that the lane should supply a default.
+    attribution: Attribution | None = None
 
     @field_validator("name")
     @classmethod
@@ -162,134 +152,28 @@ class LanguagePair:
     target: LanguageProfile
 
 
-class _ProfileFile(BaseModel):
-    """The file as written: the cue table is merged with the defaults before checking."""
+def require_role_fragments(pair: LanguagePair) -> None:
+    """Refuse a pair whose source or target fragment is blank.
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    name: str
-    prompt: PromptRules = Field(default_factory=PromptRules)
-    cue: dict[str, Any] = Field(default_factory=dict)
-    codes: Codes = Field(default_factory=Codes)
-
-    @field_validator("name")
-    @classmethod
-    def _name_is_present(cls, value: str) -> str:
-        text = value.strip()
-        if not text:
-            raise ValueError("must not be blank")
-        return text
-
-
-def _read_toml(path: Path) -> dict[str, Any]:
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError as error:
-        raise ProfileError(f"cannot read language profile {path.name}: {error}") from error
-    try:
-        data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as error:
-        raise ProfileError(f"{path.name} is not valid TOML: {error}") from error
-    if not isinstance(data, dict):
-        raise ProfileError(f"{path.name} must hold a TOML table")
-    return data
-
-
-def load_cue_defaults(directory: Path | None = None) -> CueSettings | None:
-    """The shipped `_defaults.toml`, or `None` when a directory carries no defaults."""
-    base = PROFILE_DIR if directory is None else Path(directory)
-    path = base / DEFAULTS_FILE
-    if not path.is_file():
-        return None
-    data = _read_toml(path)
-    unknown = set(data) - {"cue"}
-    if unknown:
-        raise ProfileError(f"{DEFAULTS_FILE} has unknown keys {sorted(unknown)}")
-    table = data.get("cue")
-    if not isinstance(table, dict):
-        raise ProfileError(f"{DEFAULTS_FILE} needs a [cue] table")
-    try:
-        return CueSettings(**table)
-    except ValidationError as error:
-        raise ProfileError(f"{DEFAULTS_FILE}: {error}") from error
-
-
-def load_profile(
-    tag: str,
-    *,
-    directory: Path | None = None,
-    defaults: CueSettings | None = None,
-) -> LanguageProfile:
-    """Load one profile by tag. A missing or malformed file is a `ProfileError`."""
-    try:
-        normalized = Tag(tag)
-    except TagError as error:
-        raise ProfileError(str(error)) from error
-    base = PROFILE_DIR if directory is None else Path(directory)
-    path = base / f"{normalized}.toml"
-    if not path.is_file():
-        raise ProfileError(f"no language profile for {normalized!r} at {path}")
-    if defaults is None:
-        defaults = load_cue_defaults(base)
-    data = _read_toml(path)
-    if "tag" in data:
-        raise ProfileError(f"{path.name}: the tag is the filename, remove the `tag` key")
-    try:
-        parsed = _ProfileFile.model_validate(data)
-    except ValidationError as error:
-        raise ProfileError(f"{path.name}: {error}") from error
-    merged: dict[str, Any] = defaults.model_dump() if defaults is not None else {}
-    merged.update(parsed.cue)
-    try:
-        cue = CueSettings(**merged)
-    except ValidationError as error:
-        raise ProfileError(f"{path.name}: {error}") from error
-    return LanguageProfile(
-        tag=normalized,
-        name=parsed.name,
-        prompt=parsed.prompt,
-        cue=cue,
-        codes=parsed.codes,
-    )
-
-
-def _require_fragment(profile: LanguageProfile, field: str, role: str) -> None:
-    if not getattr(profile.prompt, field).strip():
-        raise ProfileError(
-            f"{profile.tag}.toml has no prompt.{field}, so it cannot be the {role} of a pair"
-        )
-
-
-def load_pair(
-    source_tag: str,
-    target_tag: str,
-    *,
-    directory: Path | None = None,
-) -> LanguagePair:
-    """Load both files of a pair, refusing a pair that lacks either or its fragment.
-
-    The app refuses a pair without both files (design); it also refuses a source file
-    with no source fragment or a target file with no target fragment, because an empty
-    fragment would silently drop the language's rules from every prompt.
+    An empty fragment would silently drop the language's rules from every prompt, so it is
+    refused when the pair is resolved rather than at the first request.
     """
-    defaults = load_cue_defaults(directory)
-    source = load_profile(source_tag, directory=directory, defaults=defaults)
-    target = load_profile(target_tag, directory=directory, defaults=defaults)
-    _require_fragment(source, "source_rules", "source")
-    _require_fragment(target, "target_rules", "target")
-    return LanguagePair(source=source, target=target)
+    for profile, field, role in (
+        (pair.source, "source_rules", "source"),
+        (pair.target, "target_rules", "target"),
+    ):
+        if not getattr(profile.prompt, field).strip():
+            raise ProfileError(f"{profile.tag} has no prompt.{field}, so it cannot be the {role}")
 
 
 __all__ = [
-    "DEFAULTS_FILE",
-    "PROFILE_DIR",
+    "ALIAS_CODE",
+    "WHISPER_CODE",
     "Codes",
     "CueSettings",
     "LanguagePair",
     "LanguageProfile",
     "ProfileError",
     "PromptRules",
-    "load_cue_defaults",
-    "load_pair",
-    "load_profile",
+    "require_role_fragments",
 ]

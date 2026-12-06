@@ -31,7 +31,8 @@ from typing import Any
 
 import pytest
 
-from subsmith.languages.profile import DEFAULTS_FILE, PROFILE_DIR, LanguagePair, load_pair
+from subsmith.languages.profile import LanguagePair, PromptRules, require_role_fragments
+from subsmith.languages.profiles import REGISTRY
 from subsmith.pipeline.glossary import GLOSSARY_FILENAME, NominatedTerm
 from subsmith.pipeline.protocols import TranslationRequest
 from subsmith.pipeline.run import run_job
@@ -230,37 +231,36 @@ def fixture_video(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return video
 
 
-def with_fragment(text: str, name: str, rules: str) -> str:
-    """Add one prompt fragment to a shipped profile, keeping the file's own values."""
-    return text.replace("[prompt]\n", f'[prompt]\n{name} = """\n{rules}\n"""\n')
-
-
 @pytest.fixture(scope="session")
-def profile_pair(tmp_path_factory: pytest.TempPathFactory) -> LanguagePair:
-    """A test-only en -> ko pair: the shipped files are role-specific.
+def profile_pair() -> LanguagePair:
+    """A test-only en -> ko pair: the shipped profiles are role-specific.
 
-    `ko.toml` ships as a source profile and `en.toml` as a target, so the English
-    fixture needs the missing fragments to form a pair. They are written into a
-    temporary directory rather than into the shipped files, which keeps the language
-    data honest and still exercises `load_pair` from files.
+    The English profile ships as a target and the Korean one as a source, so English needs
+    a source fragment and Korean a target fragment to form a pair. They are added in memory
+    rather than to the shipped modules, which keeps the language data honest.
     """
-    directory = tmp_path_factory.mktemp("e2e-languages")
-    english = with_fragment(
-        (PROFILE_DIR / "en.toml").read_text(encoding="utf-8"),
-        "source_rules",
-        "English source: keep proper nouns capitalised and as spoken.",
+    english = REGISTRY.profile("en")
+    korean = REGISTRY.profile("ko")
+    pair = LanguagePair(
+        source=english.model_copy(
+            update={
+                "prompt": PromptRules(
+                    source_rules="English source: keep proper nouns capitalised and as spoken.",
+                    target_rules=english.prompt.target_rules,
+                )
+            }
+        ),
+        target=korean.model_copy(
+            update={
+                "prompt": PromptRules(
+                    source_rules=korean.prompt.source_rules,
+                    target_rules="Write natural spoken Korean.",
+                )
+            }
+        ),
     )
-    korean = with_fragment(
-        (PROFILE_DIR / "ko.toml").read_text(encoding="utf-8"),
-        "target_rules",
-        "Write natural spoken Korean.",
-    )
-    (directory / "en.toml").write_text(english, encoding="utf-8")
-    (directory / "ko.toml").write_text(korean, encoding="utf-8")
-    (directory / DEFAULTS_FILE).write_text(
-        (PROFILE_DIR / DEFAULTS_FILE).read_text(encoding="utf-8"), encoding="utf-8"
-    )
-    return load_pair("en", "ko", directory=directory)
+    require_role_fragments(pair)
+    return pair
 
 
 # --- The run --------------------------------------------------------------------------

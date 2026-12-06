@@ -1,0 +1,23 @@
+"""English: the target profile for the first shipped pair."""
+
+from subsmith.languages.attribution import WordAttribution
+from subsmith.languages.profile import Codes, LanguageProfile, PromptRules
+from subsmith.languages.profiles._defaults import CUE_DEFAULTS, LATIN_CREDIT_WORDS
+from subsmith.languages.tags import Tag
+
+TARGET_RULES = """\
+Write natural spoken English in the register of the scene, not a word-for-word gloss.
+Use standard punctuation and capitalisation, and keep each subtitle line a unit of speech.
+Never use em-dashes or en-dashes in the subtitle text. Rewrite the line with a comma, a
+colon, parentheses or a full stop instead."""
+
+PROFILE = LanguageProfile(
+    tag=Tag("en"),
+    name="English",
+    prompt=PromptRules(target_rules=TARGET_RULES),
+    cue=CUE_DEFAULTS,
+    codes=Codes(),
+    attribution=WordAttribution(words=LATIN_CREDIT_WORDS),
+)
+
+__all__ = ["PROFILE", "TARGET_RULES"]

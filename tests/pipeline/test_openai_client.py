@@ -21,7 +21,8 @@ import httpx2
 import openai
 import pytest
 
-from subsmith.languages.profile import LanguageProfile, load_pair
+from subsmith.languages import load_pair
+from subsmith.languages.profile import LanguageProfile
 from subsmith.pipeline.glossary import NominatedTerm, NominatorError
 from subsmith.pipeline.openai_client import (
     JSON_OBJECT,

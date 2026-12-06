@@ -1,94 +1,112 @@
-"""The registry reads every profile once and builds the alias map from their claims.
+"""The registry reads every shipped profile once and builds the alias map from their claims.
 
-As with the loader tests, the shipped languages are discovered and checked structurally:
-the intended set is whatever the files declare, so adding a language does not break a
-hard-coded list, while a duplicate or a broken claim still fails.
+As with the profile tests, the shipped languages are discovered from the package rather
+than listed here: the intended set is whatever the modules declare, so adding a language
+does not break a hard-coded list, while a duplicate, a misnamed module or a broken claim
+still fails.
 """
 
-from __future__ import annotations
-
-from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from subsmith.languages.profile import DEFAULTS_FILE, PROFILE_DIR, ProfileError
-from subsmith.languages.registry import LanguageRegistry
+from subsmith.languages import profiles as profile_package
+from subsmith.languages.attribution import WordAttribution
+from subsmith.languages.profile import Codes, LanguageProfile, ProfileError, PromptRules
+from subsmith.languages.profiles import REGISTRY, LanguageRegistry, load_pair
+from subsmith.languages.profiles._defaults import CUE_DEFAULTS
+from subsmith.languages.tags import Tag
 
-DEFAULTS = """
-[cue]
-max_chars_per_line = 40
-max_cps = 20.0
-min_duration_ms = 900
-max_duration_ms = 8000
-"""
-
-SHIPPED = sorted(path.stem for path in PROFILE_DIR.glob("*.toml") if path.name != DEFAULTS_FILE)
+SHIPPED = tuple(module.__name__.rsplit(".", 1)[-1] for module in profile_package.MODULES)
 
 
-def profile_toml(name: str, *, aliases: tuple[str, ...] = ()) -> str:
-    listed = ", ".join(f'"{alias}"' for alias in aliases)
-    codes = f"\n[codes]\naliases = [{listed}]\n" if aliases else ""
-    return f'name = "{name}"\n{codes}'
-
-
-def write_languages(directory: Path, files: dict[str, str]) -> Path:
-    (directory / DEFAULTS_FILE).write_text(DEFAULTS, encoding="utf-8")
-    for stem, body in files.items():
-        (directory / f"{stem}.toml").write_text(body, encoding="utf-8")
-    return directory
+def make_profile(
+    tag: str,
+    *,
+    name: str = "Language",
+    aliases: tuple[str, ...] = (),
+    source_rules: str = "Keep honorifics.",
+    target_rules: str = "",
+) -> LanguageProfile:
+    return LanguageProfile(
+        tag=Tag(tag),
+        name=name,
+        prompt=PromptRules(source_rules=source_rules, target_rules=target_rules),
+        cue=CUE_DEFAULTS,
+        codes=Codes(aliases=aliases),
+    )
 
 
 @pytest.mark.parametrize("tag", SHIPPED)
 def test_every_shipped_profile_is_registered_and_folds_case(tag: str) -> None:
-    registry = LanguageRegistry.load()
+    assert REGISTRY.profile(tag).tag == tag
+    assert REGISTRY.profile(tag.upper()).tag == tag
 
-    assert registry.profile(tag).tag == tag
-    assert registry.profile(tag.upper()).tag == tag
+
+def test_the_shipped_set_is_every_module_in_the_package() -> None:
+    assert REGISTRY.supported() == tuple(sorted(SHIPPED))
 
 
 def test_every_alias_resolves_to_the_profile_that_claims_it() -> None:
-    registry = LanguageRegistry.load()
-
-    for profile in registry.profiles.values():
+    for profile in REGISTRY.profiles.values():
         for alias in profile.codes.aliases:
-            assert profile.tag in registry.tags_for_alias(alias)
+            assert profile.tag in REGISTRY.tags_for_alias(alias)
 
 
 def test_an_unknown_alias_matches_nothing() -> None:
-    registry = LanguageRegistry.load()
-
-    assert registry.tags_for_alias("not-a-code") == ()
-    assert registry.tags_for_alias("  ") == ()
+    assert REGISTRY.tags_for_alias("not-a-code") == ()
+    assert REGISTRY.tags_for_alias("  ") == ()
 
 
 def test_an_unknown_tag_is_refused() -> None:
     with pytest.raises(ProfileError, match="zz"):
-        LanguageRegistry.load().profile("zz")
+        REGISTRY.profile("zz")
 
 
-def test_a_deprecated_tag_in_a_filename_is_refused_at_load(tmp_path: Path) -> None:
-    write_languages(tmp_path, {"jw": profile_toml("Javanese")})
-
+def test_a_deprecated_tag_is_refused_with_its_replacement() -> None:
     with pytest.raises(ProfileError, match="jv"):
-        LanguageRegistry.load(tmp_path)
+        REGISTRY.profile("jw")
 
 
-def test_the_defaults_file_is_not_a_language(tmp_path: Path) -> None:
-    write_languages(tmp_path, {"aa": profile_toml("Source")})
-
-    assert LanguageRegistry.load(tmp_path).supported() == ("aa",)
-
-
-def test_two_profiles_claiming_one_alias_are_reported_as_ambiguous(tmp_path: Path) -> None:
-    write_languages(
-        tmp_path,
-        {
-            "zh-hant": profile_toml("Chinese (Traditional)", aliases=("chi", "zho")),
-            "yue": profile_toml("Cantonese", aliases=("chi",)),
-        },
+def test_a_module_named_for_another_tag_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    misnamed = SimpleNamespace(
+        __name__="subsmith.languages.profiles.ja", PROFILE=make_profile("ko")
     )
+    monkeypatch.setattr(profile_package, "MODULES", (misnamed,))
 
-    registry = LanguageRegistry.load(tmp_path)
+    with pytest.raises(ProfileError, match=r"ja\.py declares ko"):
+        LanguageRegistry.load()
+
+
+def test_two_profiles_resolving_to_one_tag_are_refused() -> None:
+    with pytest.raises(ProfileError, match="aa"):
+        LanguageRegistry.from_profiles([make_profile("aa"), make_profile("aa", name="Other")])
+
+
+def test_two_profiles_claiming_one_alias_are_reported_as_ambiguous() -> None:
+    registry = LanguageRegistry.from_profiles(
+        [
+            make_profile("zh-hant", name="Chinese (Traditional)", aliases=("chi", "zho")),
+            make_profile("yue", name="Cantonese", aliases=("chi",)),
+        ]
+    )
 
     assert registry.tags_for_alias("chi") == ("yue", "zh-hant")
     assert registry.tags_for_alias("zho") == ("zh-hant",)
+
+
+def test_the_defaults_module_is_not_a_language() -> None:
+    assert "_defaults" not in REGISTRY.supported()
+
+
+def test_load_pair_resolves_both_sides() -> None:
+    pair = load_pair("ko", "en")
+
+    assert pair.source.tag == "ko"
+    assert pair.target.tag == "en"
+    assert isinstance(pair.source.attribution, WordAttribution)
+
+
+def test_load_pair_refuses_a_language_that_cannot_take_its_role() -> None:
+    with pytest.raises(ProfileError, match="source"):
+        load_pair("en", "en")

@@ -47,8 +47,8 @@ Answer again with one JSON object whose keys are exactly the requested ids and w
 values are the translated strings. Do not add, drop, merge or renumber a line.
 """
 
-# One call per job. The headword rule is what stops `지효 씨` or `원스분들` becoming rows:
-# the honorific and the plural stay in the line, where the translator can attach them.
+# One call per job. The headword rule is what keeps an honorific or a plural suffix out of
+# its own glossary row: it stays in the line, where the translator can attach it.
 NOMINATION_TEMPLATE = """\
 You build the glossary for one subtitled video.
 List the names, places, organisations, works, brands, dishes and recurring terms whose

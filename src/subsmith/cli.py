@@ -26,7 +26,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 
-from subsmith.languages.profile import LanguagePair, ProfileError, load_pair
+from subsmith.languages import LanguagePair, ProfileError, load_pair
 from subsmith.paths import app_paths, configure_model_cache, resolve_user_path
 from subsmith.pipeline.cues import FitError
 from subsmith.pipeline.glossary import GlossaryError

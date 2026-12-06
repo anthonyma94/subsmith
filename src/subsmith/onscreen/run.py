@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from subsmith.languages.profile import LanguageProfile
 from subsmith.onscreen.classify import is_dialogue_caption
 from subsmith.onscreen.engine import OcrEngine
 from subsmith.onscreen.grouping import FrameRead, group_cards
@@ -100,6 +101,7 @@ def run_onscreen(
     segments: Sequence[Segment],
     job_dir: str | Path,
     *,
+    profile: LanguageProfile,
     engine: EngineName = "local",
     ocr: OcrEngine | None = None,
     frames: FrameSource | None = None,
@@ -107,7 +109,8 @@ def run_onscreen(
     """Read the picture's text into `onscreen.json` and return what it found.
 
     `segments` is lane 02's output for the same video: it is what a caption fragment is
-    compared against (OS10.3). `frames` is the seam the real extractor sits behind, and
+    compared against (OS10.3). `profile` is the source language profile, which supplies the
+    attribution rule (OS10.9). `frames` is the seam the real extractor sits behind, and
     `ocr` the engine; both are required for `local` and `llm` and ignored for `off`.
     """
     if engine not in ENGINES:
@@ -151,7 +154,7 @@ def run_onscreen(
                 kept.append(fragment)
         reads.append(FrameRead(index=index, time_ms=time_ms, fragments=tuple(kept)))
 
-    cards = group_cards(reads)
+    cards = group_cards(reads, profile.attribution)
     path = _write_onscreen(directory, cards)
     qa = OnscreenQa(
         engine=engine,

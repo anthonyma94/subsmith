@@ -1,186 +1,154 @@
-"""Language profiles: identity from the filename, numbers from the defaults.
+"""A profile is a validated object: identity from the module, values from the model.
 
-These tests assert the loader's contract, not the content of a shipped file. Wording or
-numbers in `profiles/*.toml` may change and keep them green; a change to how identity is
-read, how defaults are merged or how bad input is refused still fails. The shipped
-profiles are discovered rather than listed, so adding a language needs no test edit.
+These tests assert the model's contract, not the content of a shipped profile. Wording or
+numbers in `profiles/*.py` may change and keep them green; a change to how a profile is
+validated still fails. Language rules that need code are covered in `test_attribution.py`.
 """
-
-from __future__ import annotations
-
-from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
+from subsmith.languages.attribution import WordAttribution
 from subsmith.languages.profile import (
-    DEFAULTS_FILE,
-    PROFILE_DIR,
+    Codes,
+    CueSettings,
+    LanguagePair,
+    LanguageProfile,
     ProfileError,
-    load_pair,
-    load_profile,
+    PromptRules,
+    require_role_fragments,
 )
+from subsmith.languages.profiles._defaults import CUE_DEFAULTS
+from subsmith.languages.tags import Tag
 
-DEFAULTS = """
-[cue]
-max_chars_per_line = 40
-max_cps = 20.0
-min_duration_ms = 900
-max_duration_ms = 8000
-"""
-
-SOURCE = """
-name = "Source"
-
-[prompt]
-source_rules = "Keep honorifics."
-"""
-
-TARGET = """
-name = "Target"
-
-[prompt]
-target_rules = "Write plain sentences."
-"""
-
-# Every shipped profile, discovered rather than listed: a new language is covered here
-# without editing this file.
-SHIPPED = sorted(path.stem for path in PROFILE_DIR.glob("*.toml") if path.name != DEFAULTS_FILE)
+WORDS = ("Photo", "Credit")
 
 
-def write_languages(
-    directory: Path,
+def make_profile(
+    tag: str = "aa",
     *,
-    source: str = SOURCE,
-    target: str = TARGET,
-    defaults: str | None = DEFAULTS,
-) -> Path:
-    """Write a two-language directory; `defaults=None` omits the shared defaults file."""
-    (directory / "aa.toml").write_text(source, encoding="utf-8")
-    (directory / "bb.toml").write_text(target, encoding="utf-8")
-    if defaults is not None:
-        (directory / DEFAULTS_FILE).write_text(defaults, encoding="utf-8")
-    return directory
-
-
-@pytest.mark.parametrize("tag", SHIPPED)
-def test_a_shipped_profile_loads_under_its_filename(tag: str) -> None:
-    assert load_profile(tag).tag == tag
-    assert load_profile(tag.upper()).tag == tag
-
-
-@pytest.mark.parametrize(
-    ("cue", "expected"),
-    [
-        ("", (40, 20.0, 900, 8000)),
-        ("\n[cue]\nmax_chars_per_line = 30\n", (30, 20.0, 900, 8000)),
-    ],
-)
-def test_cue_defaults_apply_and_a_profile_may_override_one(
-    tmp_path: Path, cue: str, expected: tuple[int, float, int, int]
-) -> None:
-    write_languages(tmp_path, source=SOURCE + cue)
-
-    loaded = load_profile("aa", directory=tmp_path).cue
-
-    assert (
-        loaded.max_chars_per_line,
-        loaded.max_cps,
-        loaded.min_duration_ms,
-        loaded.max_duration_ms,
-    ) == expected
-
-
-def test_values_are_read_from_the_file_not_from_code(tmp_path: Path) -> None:
-    write_languages(
-        tmp_path,
-        source=SOURCE.replace("Source", "Source (demo)").replace(
-            "Keep honorifics.", "Mark every honorific."
-        ),
-        target=TARGET.replace("Target", "Target (demo)"),
+    name: str = "Source",
+    source_rules: str = "Keep honorifics.",
+    target_rules: str = "",
+    cue: CueSettings | None = None,
+    codes: Codes | None = None,
+    attribution: WordAttribution | None = None,
+) -> LanguageProfile:
+    return LanguageProfile(
+        tag=Tag(tag),
+        name=name,
+        prompt=PromptRules(source_rules=source_rules, target_rules=target_rules),
+        cue=cue or CUE_DEFAULTS,
+        codes=codes or Codes(),
+        attribution=attribution,
     )
 
-    pair = load_pair("aa", "bb", directory=tmp_path)
 
-    assert pair.source.name == "Source (demo)"
-    assert pair.source.prompt.source_rules == "Mark every honorific."
-    assert pair.target.name == "Target (demo)"
+def test_a_profile_carries_the_values_it_was_built_with() -> None:
+    profile = make_profile("aa", name="Source (demo)", source_rules="Mark every honorific.")
 
-
-def test_a_tag_written_inside_the_file_is_refused(tmp_path: Path) -> None:
-    write_languages(tmp_path, source='tag = "aa"\n' + SOURCE)
-
-    with pytest.raises(ProfileError, match="filename"):
-        load_profile("aa", directory=tmp_path)
+    assert profile.tag == "aa"
+    assert profile.name == "Source (demo)"
+    assert profile.prompt.source_rules == "Mark every honorific."
+    assert profile.cue == CUE_DEFAULTS
 
 
-def test_a_missing_profile_is_refused() -> None:
-    with pytest.raises(ProfileError, match="zz"):
-        load_profile("zz")
+@pytest.mark.parametrize("name", ["", "   "])
+def test_a_blank_name_is_refused(name: str) -> None:
+    with pytest.raises(ValidationError, match="name"):
+        make_profile(name=name)
 
 
-def test_a_pair_needs_both_files(tmp_path: Path) -> None:
-    write_languages(tmp_path)
-    (tmp_path / "bb.toml").unlink()
+def test_an_unknown_field_is_refused() -> None:
+    with pytest.raises(ValidationError, match="colour"):
+        LanguageProfile(
+            tag=Tag("aa"),
+            name="Source",
+            prompt=PromptRules(),
+            cue=CUE_DEFAULTS,
+            codes=Codes(),
+            colour="blue",  # type: ignore[call-arg]  # the refusal is the point
+        )
 
-    with pytest.raises(ProfileError, match="bb"):
-        load_pair("aa", "bb", directory=tmp_path)
+
+def test_cue_numbers_must_be_ordered() -> None:
+    with pytest.raises(ValidationError, match="min_duration_ms"):
+        CueSettings(max_chars_per_line=42, max_cps=21.0, min_duration_ms=9000, max_duration_ms=7000)
 
 
-@pytest.mark.parametrize("missing", ["source_rules", "target_rules"])
-def test_a_pair_needs_the_fragment_for_its_role(tmp_path: Path, missing: str) -> None:
-    source = SOURCE.replace('source_rules = "Keep honorifics."\n', "")
-    target = TARGET.replace('target_rules = "Write plain sentences."\n', "")
-    write_languages(
-        tmp_path,
-        source=source if missing == "source_rules" else SOURCE,
-        target=target if missing == "target_rules" else TARGET,
-    )
+def test_a_line_count_in_a_cue_table_is_refused() -> None:
+    with pytest.raises(ValidationError, match="max_lines"):
+        CueSettings(
+            max_chars_per_line=42,
+            max_cps=21.0,
+            min_duration_ms=800,
+            max_duration_ms=7000,
+            max_lines=2,  # type: ignore[call-arg]  # the refusal is the point
+        )
 
-    with pytest.raises(ProfileError, match=missing):
-        load_pair("aa", "bb", directory=tmp_path)
+
+@pytest.mark.parametrize("token", ["korean", "k", "ko-KR"])
+def test_a_whisper_token_must_be_two_or_three_letters(token: str) -> None:
+    with pytest.raises(ValidationError, match="whisper"):
+        Codes(whisper=token)
 
 
 @pytest.mark.parametrize(
-    ("defaults", "cue", "match"),
+    ("aliases", "expected"),
     [
-        (DEFAULTS, "\n[cue]\nmax_lines = 2\n", "max_lines"),
-        (DEFAULTS, "\n[cue]\nmin_duration_ms = 9000\n", "min_duration_ms"),
-        (None, "", "max_chars_per_line"),
+        ((), ()),
+        (("kor",), ("kor",)),
+        (("KOR",), ("kor",)),
+        (("zho", "kor"), ("kor", "zho")),
     ],
 )
-def test_an_invalid_cue_policy_is_refused(
-    tmp_path: Path, defaults: str | None, cue: str, match: str
+def test_aliases_are_lowercased_and_sorted(
+    aliases: tuple[str, ...], expected: tuple[str, ...]
 ) -> None:
-    write_languages(tmp_path, source=SOURCE + cue, defaults=defaults)
+    assert Codes(aliases=aliases).aliases == expected
 
-    with pytest.raises(ProfileError, match=match):
-        load_profile("aa", directory=tmp_path)
+
+def test_an_alias_listed_twice_is_refused() -> None:
+    with pytest.raises(ValidationError, match="twice"):
+        Codes(aliases=("kor", "KOR"))
+
+
+@pytest.mark.parametrize("alias", ["korean", "k", "ko_KR"])
+def test_an_alias_that_is_not_an_iso_code_is_refused(alias: str) -> None:
+    with pytest.raises(ValidationError, match="ISO 639"):
+        Codes(aliases=(alias,))
+
+
+def test_a_profile_without_an_attribution_rule_is_valid() -> None:
+    assert make_profile().attribution is None
+
+
+def test_an_attribution_rule_rides_on_the_profile() -> None:
+    rules = WordAttribution(words=WORDS)
+
+    profile = make_profile(attribution=rules)
+
+    assert profile.attribution is rules
+    assert profile.attribution is not None
+    assert profile.attribution.check_attribution("Photo Credit: Jane Doe") is True
 
 
 @pytest.mark.parametrize(
-    ("codes", "match"),
-    [
-        ('\n[codes]\nwhisper = "korean"\n', "whisper"),
-        ('\n[codes]\naliases = ["kor", "KOR"]\n', "kor"),
-    ],
+    ("source_rules", "target_rules", "match"),
+    [("", "Write English.", "source_rules"), ("Keep honorifics.", "", "target_rules")],
 )
-def test_invalid_codes_are_refused(tmp_path: Path, codes: str, match: str) -> None:
-    write_languages(tmp_path, source=SOURCE + codes)
+def test_a_pair_needs_the_fragment_for_its_role(
+    source_rules: str, target_rules: str, match: str
+) -> None:
+    source = make_profile("aa", source_rules=source_rules)
+    target = make_profile("bb", target_rules=target_rules)
 
     with pytest.raises(ProfileError, match=match):
-        load_profile("aa", directory=tmp_path)
+        require_role_fragments(LanguagePair(source=source, target=target))
 
 
-@pytest.mark.parametrize(
-    ("body", "match"),
-    [
-        (SOURCE.replace('name = "Source"', 'name = "  "'), "name"),
-        (SOURCE + '\ncolour = "blue"\n', "colour"),
-        ("name = \n", r"aa\.toml"),
-    ],
-)
-def test_a_malformed_profile_is_refused(tmp_path: Path, body: str, match: str) -> None:
-    write_languages(tmp_path, source=body)
+def test_a_pair_with_both_fragments_is_accepted() -> None:
+    source = make_profile("aa")
+    target = make_profile("bb", source_rules="", target_rules="Write English.")
 
-    with pytest.raises(ProfileError, match=match):
-        load_profile("aa", directory=tmp_path)
+    require_role_fragments(LanguagePair(source=source, target=target))
