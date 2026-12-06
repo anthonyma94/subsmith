@@ -1,6 +1,6 @@
 """QA and the job's JSON artifacts: the numbers that make a run reviewable.
 
-Lane 06. `qa.json` carries every field the lane lists (OUT6.4): the cue count, the
+`qa.json` carries every field the output contract lists (OUT6.4): the cue count, the
 covered duration, the reading speed, the longest line, overlap count, the furthest
 cue-to-word delta, the trim and condense counts, the glossary audit (GL3.4), the energy
 onset against the first cue, and the device and model that actually ran (TR2.5).

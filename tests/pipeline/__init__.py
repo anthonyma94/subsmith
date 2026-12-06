@@ -1,1 +1,1 @@
-"""Pipeline lane tests."""
+"""Pipeline stage tests."""

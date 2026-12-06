@@ -1,6 +1,6 @@
 """Glossary: the hidden working file that keeps names consistent across a job.
 
-Lane 03. Generated after the first recognition pass, used as hotwords for the second
+Generated after the first recognition pass, used as hotwords for the second
 (GL3.1, TR2.6), injected into every translation prompt (GL3.3) and audited against the
 finished cues (GL3.4). It is also loaded and extended rather than replaced, so a re-run
 of the same job inherits the rows already in the file (GL3.2).

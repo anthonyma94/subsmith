@@ -1,6 +1,6 @@
-"""The network edge of the translate lane: one chat call per chunk, JSON mode only.
+"""The network edge of translation: one chat call per chunk, JSON mode only.
 
-Lane 04 asks for provider portability without provider features, so the only thing this
+Translation asks for provider portability without provider features, so the only thing this
 module uses is the OpenAI chat-completions shape against a base URL the caller chooses.
 A base URL that already carries a path prefix, such as a LiteLLM proxy at `/v1`, is
 passed to the SDK unchanged; the SDK appends `/chat/completions` itself.
@@ -31,7 +31,7 @@ from subsmith.pipeline.protocols import TranslationRequest
 from subsmith.pipeline.translate import RequestFailed, ResponseRejected
 from subsmith.pipeline.types import FieldError, Segment
 
-# The one response format this lane asks for (XL4.2, design "Translation protocol").
+# The one response format this stage asks for (XL4.2, design "Translation protocol").
 JSON_OBJECT: Mapping[str, str] = {"type": "json_object"}
 
 DEFAULT_TIMEOUT_S = 120.0
