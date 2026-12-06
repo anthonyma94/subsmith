@@ -1,16 +1,16 @@
-"""The local OCR engine: PP-OCRv5 detection plus Korean recognition on ONNX Runtime.
+"""The local OCR engine: PP-OCRv5 detection plus a recognition model on ONNX Runtime.
 
 The provider rule (OS10.6) is one decision made once, at construction: when the runtime
 lists the CUDA provider and both sessions register it, the engine reports `cuda`; otherwise,
 or when a CUDA session raises, it reports `cpu` and the job records that in QA. The same
 code path serves both, and no test needs either.
 
-Model files are never in the repository (OS10.7). `scripts/fetch_models.sh` installs the
-pinned detection model, the Korean recognition model and its config into the app data
-directory, verifying each checksum; `from_models` reads only from there.
+Model files are never in the repository (OS10.7). The catalogue in `subsmith.models` names
+which detection and recognition pair a language reads, downloads whatever this machine is
+missing when a run asks for it, and verifies every byte; this module opens the files and
+reads one frame at a time. Which language it is reading comes from the caller, never from a
+constant here.
 """
-
-from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -19,7 +19,8 @@ from typing import Protocol
 import numpy as np
 from numpy.typing import NDArray
 
-from subsmith.onscreen.models import ModelError, ModelFiles, read_dictionary
+from subsmith.models import ModelError, ModelFiles, Opener, Progress, ensure_ocr
+from subsmith.onscreen.models import read_dictionary
 from subsmith.onscreen.ocr_image import (
     DB_UNCLIP_RATIO,
     REC_DROP_SCORE,
@@ -81,7 +82,7 @@ def registered_provider(det: InferenceSession, rec: InferenceSession) -> str:
 
 
 class OnnxOcrEngine:
-    """An `OcrEngine` over ONNX Runtime, reading Korean from one frame at a time."""
+    """An `OcrEngine` over ONNX Runtime, reading one language's script from a frame."""
 
     def __init__(
         self,
@@ -94,12 +95,14 @@ class OnnxOcrEngine:
     ) -> None:
         self._det_path = Path(det_model)
         self._rec_path = Path(rec_model)
-        for path in (self._det_path, self._rec_path, Path(rec_config)):
+        config_path = Path(rec_config)
+        for path in (self._det_path, self._rec_path, config_path):
             if not path.is_file() or path.stat().st_size == 0:
                 raise ModelError(
-                    f"the on-screen model {path} is not installed; run scripts/fetch_models.sh"
+                    f"the on-screen model {path} is not installed; "
+                    "run `subsmith-cli models fetch` to download it"
                 )
-        self._dictionary = read_dictionary(Path(rec_config))
+        self._dictionary = read_dictionary(config_path)
 
         factory = session_factory or _open_session
         available = (
@@ -118,16 +121,45 @@ class OnnxOcrEngine:
         self._provider = registered_provider(self._det, self._rec)
 
     @classmethod
-    def from_models(cls, directory: Path | None = None) -> OnnxOcrEngine:
-        """The engine over the installed models, or a `ModelError` naming what is missing."""
-        files = ModelFiles.resolve(directory)
-        missing = files.missing()
-        if missing:
-            raise ModelError(
-                f"on-screen models are not installed in {files.directory}: missing "
-                f"{', '.join(missing)}; run scripts/fetch_models.sh to fetch and verify them"
+    def for_language(
+        cls,
+        language: str,
+        *,
+        files: ModelFiles | None = None,
+        directory: Path | None = None,
+        server: bool | None = None,
+        allow_download: bool = True,
+        opener: Opener | None = None,
+        progress: Progress | None = None,
+        available_providers: Sequence[str] | None = None,
+        session_factory: SessionFactory | None = None,
+    ) -> OnnxOcrEngine:
+        """The engine over one source language's models, fetching what is missing (OS10.7).
+
+        `server=None` asks the machine: an accelerator takes the larger detection model, a
+        CPU only machine does not. `files` is the seam tests use to name three fakes without
+        a download; a caller that skips it gets the installed models, downloaded on first
+        use when `allow_download` is true.
+        """
+        resolved = (
+            files
+            if files is not None
+            else ensure_ocr(
+                language,
+                directory=directory,
+                server=server,
+                allow_download=allow_download,
+                opener=opener,
+                progress=progress,
             )
-        return cls(files.det, files.rec, files.config)
+        )
+        return cls(
+            resolved.det_path,
+            resolved.rec_path,
+            resolved.config_path,
+            available_providers=available_providers,
+            session_factory=session_factory,
+        )
 
     @property
     def provider(self) -> str:

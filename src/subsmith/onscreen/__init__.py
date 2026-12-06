@@ -8,6 +8,7 @@ translated set (OS10.9). This package writes `onscreen.json` and returns the QA 
 merges into `qa.json`; `engine = off` writes an empty list and says so (OS10.5).
 """
 
+from subsmith.models import ModelError, ModelFiles
 from subsmith.onscreen.classify import is_attribution, is_dialogue_caption, normalise
 from subsmith.onscreen.engine import OcrEngine
 from subsmith.onscreen.grouping import (
@@ -17,7 +18,6 @@ from subsmith.onscreen.grouping import (
     FrameRead,
     group_cards,
 )
-from subsmith.onscreen.models import ModelError, ModelFiles, models_dir
 from subsmith.onscreen.onnx_engine import OnnxOcrEngine, plan_provider
 from subsmith.onscreen.run import (
     CPU_PROVIDER_NOTE,
@@ -71,7 +71,6 @@ __all__ = [
     "group_cards",
     "is_attribution",
     "is_dialogue_caption",
-    "models_dir",
     "normalise",
     "plan_provider",
     "run_onscreen",

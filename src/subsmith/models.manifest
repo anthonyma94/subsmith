@@ -1,0 +1,25 @@
+# Pinned model catalogue, fetched by `subsmith-cli models fetch` (OS10.7).
+#
+# One line per file, seven fields:
+#
+#   sha256  size  filename  url  tag  variant  role
+#
+# `tag` is `*` for a model every language shares (detection) or the language's BCP 47 tag
+# for a recogniser. `variant` is `mobile` or `server`, so a machine with an accelerator can
+# take the larger detection model without the core naming a language or a device.
+# `role` is `det`, `rec` or `rec-config`; a `rec` and its `rec-config` share a stem and a
+# tag, and the loader refuses a pair that does not match.
+#
+# The URL names a repository revision, not a branch, so the bytes behind it cannot change.
+# No model file is ever committed; every byte is verified before it is installed.
+#
+# Korean recognition is mobile only: Paddle ships no server sized Korean recogniser, so the
+# GPU decides detection, not the Korean recognition model. English has a dedicated mobile
+# recogniser; the server sized recognition model is the multilingual one and is not used
+# for an English only source.
+a431985659dc921974177a95adcfbb90fd9e51989a5e04d70d0b75f597b6e61d 4826518 det_ppocrv5_mobile.onnx https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx/resolve/e6f4fa85f00e168c862bc462aebca69eef9b3d3d/inference.onnx * mobile det
+10803475a591f7dc623e24670fb5752ec94d39a1f8cf069aac1b6f0ce19cfc85 88116791 det_ppocrv5_server.onnx https://huggingface.co/PaddlePaddle/PP-OCRv5_server_det_onnx/resolve/dcf248c4dcc064c6d030db241255f9e8fbc6733a/inference.onnx * server det
+92f0b7785e64fc9090106a241cf4c1eb97472824558272751b88a2a4476d3a08 13418787 korean_ppocrv5_mobile_rec.onnx https://huggingface.co/PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx/resolve/5c6f574b8e2230adf4287b33e736d71b9fabd28e/inference.onnx ko mobile rec
+f757fa1c40e99edcf27e9cce879b93eb2a51fa46f5ef39095689b8c37dd75998 96039 korean_ppocrv5_mobile_rec.yml https://huggingface.co/PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx/resolve/5c6f574b8e2230adf4287b33e736d71b9fabd28e/inference.yml ko mobile rec-config
+b5f833dfc5d0eb71da397b4efa06ebeee9b431b690a47d6af40d77d8eabc557f 7848423 english_ppocrv5_mobile_rec.onnx https://huggingface.co/PaddlePaddle/en_PP-OCRv5_mobile_rec_onnx/resolve/3fafbc3b5dcf93dd72add9f48368be8a3a2cd33b/inference.onnx en mobile rec
+27e91d0582f40168aa218303c76e184bc78fa7a5d105aad0cfbad8458b441067 3964 english_ppocrv5_mobile_rec.yml https://huggingface.co/PaddlePaddle/en_PP-OCRv5_mobile_rec_onnx/resolve/3fafbc3b5dcf93dd72add9f48368be8a3a2cd33b/inference.yml en mobile rec-config

@@ -1,40 +1,22 @@
-"""The local engine: the manifest, the fetch script, the provider, the pixels.
+"""The local engine: the provider decision, the dictionary, the pixels, the QA note.
 
 OS10.6 is the provider: the engine reports the execution provider it actually used and the
-QA block carries it. OS10.7 is the model fetch: `scripts/fetch_models.sh` installs pinned
-files into the app data directory, refuses a sha256 mismatch, is idempotent, and no model
-file exists anywhere in the repository.
-
-Everything except the two `slow` tests runs without a model, a GPU or a network. The model
-files are represented by a manifest and by fake sessions; the slow pair reads the committed
-Korean fixture frame only when `scripts/fetch_models.sh` has installed the models.
+QA block carries it. OS10.7 is the model catalogue and the download, which is
+`tests/test_models.py`; this file never touches the network and needs no model on disk. The
+two `slow` tests read the committed fixture frame only when the Korean pair is installed.
 """
 
-from __future__ import annotations
-
-import hashlib
-import os
-import subprocess
+import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import numpy as np
-import platformdirs.windows as platformdirs_windows
 import pytest
 from numpy.typing import NDArray
 
-import subsmith.paths
-from subsmith.onscreen import models
-from subsmith.onscreen.models import (
-    DET_FILENAME,
-    REC_CONFIG_FILENAME,
-    REC_FILENAME,
-    ModelError,
-    ModelFiles,
-    load_manifest,
-    models_dir,
-    parse_character_dict,
-)
+from subsmith.languages.profiles import ko
+from subsmith.models import ModelError, ModelFiles, ensure_ocr
+from subsmith.onscreen.models import parse_character_dict
 from subsmith.onscreen.ocr_image import (
     DetBox,
     ctc_decode,
@@ -53,29 +35,9 @@ from subsmith.onscreen.onnx_engine import (
 )
 from subsmith.onscreen.run import run_onscreen
 from subsmith.onscreen.types import Box, Frame
-from subsmith.paths import app_paths
 from subsmith.pipeline.types import Probe
 from tests.onscreen.fakes import FakeEngine, FakeFrameSource, fragment
 from tests.onscreen.fixtures import FIXTURES, load_ppm
-
-REPO = Path(__file__).resolve().parents[2]
-FETCH_SCRIPT = REPO / "scripts" / "fetch_models.sh"
-MANIFEST = REPO / "scripts" / "models.manifest"
-
-EXPECTED_MANIFEST = [
-    (DET_FILENAME, 4_826_518, "a431985659dc921974177a95adcfbb90fd9e51989a5e04d70d0b75f597b6e61d"),
-    (
-        REC_FILENAME,
-        13_418_787,
-        "92f0b7785e64fc9090106a241cf4c1eb97472824558272751b88a2a4476d3a08",
-    ),
-    (
-        REC_CONFIG_FILENAME,
-        96_039,
-        "f757fa1c40e99edcf27e9cce879b93eb2a51fa46f5ef39095689b8c37dd75998",
-    ),
-]
-
 
 # --- helpers ---------------------------------------------------------------------------
 
@@ -97,38 +59,6 @@ def rgb_frame(
     return Frame(time_ms=0, width=width, height=height, pixels=pixels.tobytes())
 
 
-def sha256_of(path: Path) -> str:
-    digest = hashlib.sha256()
-    digest.update(path.read_bytes())
-    return digest.hexdigest()
-
-
-def run_fetch(
-    tmp_path: Path, manifest: Path, *, models_path: Path | None = None
-) -> subprocess.CompletedProcess[str]:
-    environment = {
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-        "HOME": str(tmp_path / "home"),
-        "XDG_DATA_HOME": str(tmp_path / "xdg"),
-    }
-    command = [
-        "bash",
-        str(FETCH_SCRIPT),
-        "--manifest",
-        str(manifest),
-        "--models-dir",
-        str(models_path or tmp_path / "models"),
-    ]
-    return subprocess.run(command, capture_output=True, text=True, env=environment, timeout=120)
-
-
-def manifest_for(tmp_path: Path, payload: Path, *, sha256: str, name: str = "model.onnx") -> Path:
-    path = tmp_path / "test.manifest"
-    line = f"{sha256} {payload.stat().st_size} {name} {payload.as_uri()}\n"
-    path.write_text("# sha256 size filename url\n" + line, encoding="utf-8")
-    return path
-
-
 class ZeroDetSession:
     """A session with an empty probability map that reports what it registered."""
 
@@ -143,6 +73,29 @@ class ZeroDetSession:
     ) -> list[NDArray[np.float32]]:
         x = feed["x"]
         return [np.zeros((1, 1, x.shape[2], x.shape[3]), dtype=np.float32)]
+
+
+CONFIG = "PostProcess:\n  name: CTCLabelDecode\n  character_dict:\n  - 구\n  - 독\n"
+
+
+def stub_manifest(directory: Path) -> Path:
+    """A one language catalogue whose three files are stubs written by the caller."""
+    lines = [
+        f"{'0' * 64} 11 det.onnx {(directory / 'det.onnx').as_uri()} * mobile det",
+        f"{'0' * 64} 11 rec.onnx {(directory / 'rec.onnx').as_uri()} ko mobile rec",
+        f"{'0' * 64} 60 rec.yml {(directory / 'rec.yml').as_uri()} ko mobile rec-config",
+    ]
+    path = directory / "test.manifest"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def model_files(directory: Path) -> ModelFiles:
+    """The three stub files as a `ModelFiles`, so no test downloads or knows a filename."""
+    (directory / "det.onnx").write_bytes(b"stub det model")
+    (directory / "rec.onnx").write_bytes(b"stub rec model")
+    (directory / "rec.yml").write_text(CONFIG, encoding="utf-8")
+    return ensure_ocr("ko", directory=directory, server=False, manifest=stub_manifest(directory))
 
 
 def engine_with(
@@ -163,10 +116,7 @@ def engine_with(
     config = tmp_path / "rec.yml"
     det.write_bytes(b"stub det model")
     rec.write_bytes(b"stub rec model")
-    config.write_text(
-        "PostProcess:\n  name: CTCLabelDecode\n  character_dict:\n  - 구\n  - 독\n",
-        encoding="utf-8",
-    )
+    config.write_text(CONFIG, encoding="utf-8")
     registry = dict(registered or {})
 
     def factory(path: Path, providers: Sequence[str]) -> InferenceSession:
@@ -183,152 +133,10 @@ def engine_with(
     )
 
 
-# --- OS10.7: the manifest and the fetch script -----------------------------------------
-
-
-def test_the_manifest_pins_the_detection_and_korean_recognition_models() -> None:
-    specs = load_manifest(MANIFEST)
-
-    assert [(spec.filename, spec.size, spec.sha256) for spec in specs] == EXPECTED_MANIFEST
-    assert all(spec.url.startswith("https://huggingface.co/") for spec in specs)
-    assert all("/resolve/" in spec.url for spec in specs), "a branch URL is not pinned"
-    assert not any("/resolve/main/" in spec.url for spec in specs), "pin a revision, not main"
-
-
-def test_no_model_file_exists_anywhere_in_the_repository() -> None:
-    tracked = subprocess.run(
-        ["git", "ls-files"], cwd=REPO, capture_output=True, text=True, check=True
-    ).stdout.split()
-    model_suffixes = {".onnx", ".pdmodel", ".pdiparams", ".pth", ".pt", ".ckpt", ".safetensors"}
-
-    committed = [name for name in tracked if Path(name).suffix in model_suffixes]
-
-    assert committed == []
-
-
-def test_the_model_directory_honours_the_environment_override(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    monkeypatch.setenv(models.MODELS_DIR_ENV, str(tmp_path / "models"))
-
-    assert models_dir() == tmp_path / "models"
-
-
-def test_the_default_model_directory_is_the_app_data_directory(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    monkeypatch.delenv(models.MODELS_DIR_ENV, raising=False)
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
-
-    assert models_dir() == tmp_path / "xdg" / "subsmith" / "models"
-
-
-def test_the_engine_reads_the_models_directory_the_app_resolves(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """One expression, so the fetch script and the engine cannot drift apart (OS10.7)."""
-    monkeypatch.delenv(models.MODELS_DIR_ENV, raising=False)
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
-
-    assert models_dir() == app_paths().models
-
-
-def test_the_model_directory_has_one_app_segment_on_windows(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """Without `appauthor=False` Windows repeats the name and the engine misses every model."""
-    monkeypatch.delenv(models.MODELS_DIR_ENV, raising=False)
-    local = tmp_path / "LocalAppData"
-    monkeypatch.setattr(platformdirs_windows, "get_win_folder", lambda _name: str(local))
-    monkeypatch.setattr(
-        subsmith.paths,
-        "PlatformDirs",
-        lambda **kwargs: platformdirs_windows.Windows(**kwargs),
-    )
-
-    assert models_dir() == local / "subsmith" / "models"
-
-
-def test_the_fetch_script_prints_the_same_default_directory_as_python(tmp_path: Path) -> None:
-    environment = {
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-        "HOME": str(tmp_path / "home"),
-        "XDG_DATA_HOME": str(tmp_path / "xdg"),
-    }
-
-    result = subprocess.run(
-        ["bash", str(FETCH_SCRIPT), "--print-models-dir"],
-        capture_output=True,
-        text=True,
-        env=environment,
-        timeout=60,
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == str(tmp_path / "xdg" / "subsmith" / "models")
-
-
-def test_the_fetch_script_refuses_a_checksum_mismatch(tmp_path: Path) -> None:
-    payload = tmp_path / "payload.bin"
-    payload.write_bytes(b"a model that is not the pinned model")
-    manifest = manifest_for(tmp_path, payload, sha256="0" * 64)
-
-    result = run_fetch(tmp_path, manifest)
-
-    assert result.returncode == 1, (result.returncode, result.stdout, result.stderr)
-    output = result.stdout + result.stderr
-    assert "mismatch" in output.lower()
-    assert "model.onnx" in output
-    assert not (tmp_path / "models" / "model.onnx").exists()
-
-
-def test_the_fetch_script_installs_a_verified_file_and_serves_it_from_cache(
-    tmp_path: Path,
-) -> None:
-    payload = tmp_path / "payload.bin"
-    payload.write_bytes(b"the pinned bytes")
-    manifest = manifest_for(tmp_path, payload, sha256=sha256_of(payload))
-
-    first = run_fetch(tmp_path, manifest)
-    assert first.returncode == 0, (first.returncode, first.stdout, first.stderr)
-    installed = tmp_path / "models" / "model.onnx"
-    assert installed.read_bytes() == payload.read_bytes()
-
-    payload.unlink()
-    second = run_fetch(tmp_path, manifest)
-
-    assert second.returncode == 0, (second.returncode, second.stdout, second.stderr)
-    assert "cached" in (second.stdout + second.stderr).lower()
-    assert installed.read_bytes() == b"the pinned bytes"
-
-
-def test_the_fetch_script_refuses_an_installed_file_that_does_not_match(
-    tmp_path: Path,
-) -> None:
-    payload = tmp_path / "payload.bin"
-    payload.write_bytes(b"the pinned bytes")
-    manifest = manifest_for(tmp_path, payload, sha256=sha256_of(payload))
-    installed = tmp_path / "models" / "model.onnx"
-    installed.parent.mkdir(parents=True)
-    installed.write_bytes(b"a stale or corrupt copy")
-
-    result = run_fetch(tmp_path, manifest)
-
-    assert result.returncode == 1, (result.returncode, result.stdout, result.stderr)
-    assert "mismatch" in (result.stdout + result.stderr).lower()
-    assert installed.read_bytes() == b"a stale or corrupt copy"
-
-
-def test_models_files_reports_every_missing_file(tmp_path: Path) -> None:
-    files = ModelFiles.resolve(tmp_path)
-
-    assert files.missing() == (DET_FILENAME, REC_FILENAME, REC_CONFIG_FILENAME)
-
-
 # --- the recognition character dictionary ----------------------------------------------
 
 
-def test_the_korean_character_dictionary_is_read_from_the_recognition_config() -> None:
+def test_the_character_dictionary_is_read_from_the_recognition_config() -> None:
     text = (
         "PostProcess:\n"
         "  name: CTCLabelDecode\n"
@@ -460,24 +268,25 @@ def test_ctc_decode_of_blanks_alone_is_empty_text() -> None:
     assert ctc_decode(probabilities, ("구", "독")) == ("", 0.0)
 
 
+# --- OS10.6: which provider ran, and what QA says about it ------------------------------
+
+
 def test_the_provider_is_cuda_when_the_runtime_lists_it() -> None:
-    assert plan_provider(("CPUExecutionProvider", "CUDAExecutionProvider")) == (
+    assert plan_provider((CPU_PROVIDER, CUDA_PROVIDER)) == (
         "cuda",
-        ["CUDAExecutionProvider", "CPUExecutionProvider"],
+        [CUDA_PROVIDER, CPU_PROVIDER],
     )
 
 
 def test_the_provider_is_cpu_without_a_cuda_runtime() -> None:
-    assert plan_provider(("AzureExecutionProvider", "CPUExecutionProvider")) == (
+    assert plan_provider(("AzureExecutionProvider", CPU_PROVIDER)) == (
         "cpu",
-        ["CPUExecutionProvider"],
+        [CPU_PROVIDER],
     )
 
 
 def test_the_engine_reports_cuda_when_a_cuda_session_loads(tmp_path: Path) -> None:
-    engine = engine_with(
-        tmp_path, available_providers=("CPUExecutionProvider", "CUDAExecutionProvider")
-    )
+    engine = engine_with(tmp_path, available_providers=(CPU_PROVIDER, CUDA_PROVIDER))
 
     assert engine.provider == "cuda"
 
@@ -485,7 +294,7 @@ def test_the_engine_reports_cuda_when_a_cuda_session_loads(tmp_path: Path) -> No
 def test_the_engine_falls_back_to_cpu_when_the_cuda_session_fails(tmp_path: Path) -> None:
     engine = engine_with(
         tmp_path,
-        available_providers=("CPUExecutionProvider", "CUDAExecutionProvider"),
+        available_providers=(CPU_PROVIDER, CUDA_PROVIDER),
         fail_cuda=True,
     )
 
@@ -513,28 +322,75 @@ def test_the_engine_reports_cpu_when_only_one_session_registered_cuda(tmp_path: 
     assert engine.provider == "cpu"
 
 
-def test_a_missing_model_file_is_named_with_the_fetch_command(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    monkeypatch.setenv(models.MODELS_DIR_ENV, str(tmp_path / "empty"))
-
-    with pytest.raises(ModelError, match=r"fetch_models\.sh") as raised:
-        OnnxOcrEngine.from_models()
-
-    assert DET_FILENAME in str(raised.value)
-
-
 def test_a_frame_with_no_text_returns_no_fragments_through_the_engine(tmp_path: Path) -> None:
     engine = engine_with(tmp_path)
 
     assert engine.read(rgb_frame()) == ()
 
 
+# --- the language the engine is built for ------------------------------------------------
+
+
+def test_for_language_opens_the_files_the_catalogue_selected(tmp_path: Path) -> None:
+    files = model_files(tmp_path)
+    seen: list[Path] = []
+
+    def factory(path: Path, providers: Sequence[str]) -> InferenceSession:
+        seen.append(path)
+        return ZeroDetSession(providers)
+
+    engine = OnnxOcrEngine.for_language(
+        "ko",
+        files=files,
+        available_providers=(CPU_PROVIDER,),
+        session_factory=factory,
+    )
+
+    assert engine.provider == "cpu"
+    assert seen == [files.det_path, files.rec_path]
+
+
+def test_for_language_asks_the_catalogue_for_the_language_it_was_given(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    files = model_files(tmp_path)
+    asked: list[tuple[str, object]] = []
+
+    def fake_ensure(language: str, **kwargs: object) -> ModelFiles:
+        asked.append((language, kwargs.get("server")))
+        return files
+
+    monkeypatch.setattr("subsmith.onscreen.onnx_engine.ensure_ocr", fake_ensure)
+
+    OnnxOcrEngine.for_language("ja", server=True, session_factory=lambda p, s: ZeroDetSession(s))
+
+    assert asked == [("ja", True)]
+
+
+def test_for_language_names_the_fetch_command_when_downloads_are_off(tmp_path: Path) -> None:
+    with pytest.raises(ModelError, match=r"subsmith-cli models fetch --lang ko"):
+        OnnxOcrEngine.for_language("ko", directory=tmp_path, allow_download=False)
+
+
+def test_for_language_refuses_a_language_the_catalogue_does_not_cover(tmp_path: Path) -> None:
+    with pytest.raises(ModelError, match=r"no on-screen recogniser is pinned for 'ja'"):
+        OnnxOcrEngine.for_language("ja", directory=tmp_path, allow_download=False)
+
+
+# --- the QA block ------------------------------------------------------------------------
+
+
 def test_run_onscreen_records_the_provider_in_qa(tmp_path: Path) -> None:
     engine = FakeEngine({0: (fragment("구독과 좋아요"),)}, provider="cuda")
 
     result = run_onscreen(
-        probe(), (), tmp_path, engine="local", ocr=engine, frames=FakeFrameSource()
+        probe(),
+        (),
+        tmp_path,
+        profile=ko.PROFILE,
+        engine="local",
+        ocr=engine,
+        frames=FakeFrameSource(),
     )
 
     assert result.qa.provider == "cuda"
@@ -546,7 +402,13 @@ def test_run_onscreen_says_once_that_it_ran_on_the_cpu(tmp_path: Path) -> None:
     engine = FakeEngine({0: (fragment("구독과 좋아요"),)}, provider="cpu")
 
     result = run_onscreen(
-        probe(), (), tmp_path, engine="local", ocr=engine, frames=FakeFrameSource()
+        probe(),
+        (),
+        tmp_path,
+        profile=ko.PROFILE,
+        engine="local",
+        ocr=engine,
+        frames=FakeFrameSource(),
     )
 
     assert result.qa.provider == "cpu"
@@ -554,20 +416,37 @@ def test_run_onscreen_says_once_that_it_ran_on_the_cpu(tmp_path: Path) -> None:
     assert "cpu" in result.qa.notes[0].lower()
 
 
-# --- the committed fixture --------------------------------------------------------------
+def test_the_onscreen_file_carries_the_card_the_engine_read(tmp_path: Path) -> None:
+    engine = FakeEngine({0: (fragment("구독과 좋아요"),)}, provider="cpu")
+
+    result = run_onscreen(
+        probe(),
+        (),
+        tmp_path,
+        profile=ko.PROFILE,
+        engine="local",
+        ocr=engine,
+        frames=FakeFrameSource(),
+    )
+
+    written = json.loads(result.path.read_text(encoding="utf-8"))
+    assert written[0]["text"] == "구독과 좋아요"
+
+
+# --- the committed fixture ---------------------------------------------------------------
+
+
+def installed_files() -> ModelFiles:
+    """The Korean pair on this machine, or a skip naming what is absent."""
+    try:
+        return ensure_ocr("ko", server=False, allow_download=False)
+    except ModelError as error:
+        pytest.skip(str(error))
 
 
 @pytest.mark.slow
-def test_the_local_engine_reads_korean_from_the_committed_fixture() -> None:
-    files = ModelFiles.resolve()
-    missing = files.missing()
-    if missing:
-        pytest.skip(
-            "local models are not installed; run scripts/fetch_models.sh (missing: "
-            + ", ".join(missing)
-            + ")"
-        )
-    engine = OnnxOcrEngine.from_models()
+def test_the_local_engine_reads_the_committed_fixture() -> None:
+    engine = OnnxOcrEngine.for_language("ko", files=installed_files())
     frame = load_ppm(FIXTURES / "notice.ppm")
 
     fragments = engine.read(frame)
@@ -581,9 +460,6 @@ def test_the_local_engine_reads_korean_from_the_committed_fixture() -> None:
 
 @pytest.mark.slow
 def test_the_local_engine_finds_no_text_in_a_blank_frame() -> None:
-    files = ModelFiles.resolve()
-    if files.missing():
-        pytest.skip("local models are not installed; run scripts/fetch_models.sh")
-    engine = OnnxOcrEngine.from_models()
+    engine = OnnxOcrEngine.for_language("ko", files=installed_files())
 
     assert engine.read(rgb_frame()) == ()

@@ -40,6 +40,12 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/subsmith"]
 
+# The pinned catalogue is data the installed app reads, so a wheel must carry it. It sits
+# inside the package, which the `packages` list normally includes; naming it here makes the
+# wheel contents explicit, since a missing manifest is a fetch that cannot start (OS10.7).
+[tool.hatch.build.targets.wheel.force-include]
+"src/subsmith/models.manifest" = "subsmith/models.manifest"
+
 [tool.ruff]
 line-length = 100
 target-version = "py314"
@@ -59,6 +65,11 @@ files = ["src"]
 # onnxruntime ships no type information; the engine talks to it through a Protocol.
 [[tool.mypy.overrides]]
 module = ["onnxruntime", "onnxruntime.*"]
+ignore_missing_imports = true
+
+# faster-whisper's download helper is not typed and the package carries no marker for it.
+[[tool.mypy.overrides]]
+module = ["faster_whisper.utils"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

@@ -144,11 +144,20 @@ def main(
     runner: Runner | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> int:
-    """Run one job. The seams are injectable so the wiring itself is testable."""
-    arguments = _parse(argv)
+    """Run one job. The seams are injectable so the wiring itself is testable.
+
+    `models` before the job path is the model command (`subsmith-cli models status`), so a
+    machine can be provisioned without a job; every other first argument is a job path.
+    """
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    if arguments[:1] == ["models"]:
+        from subsmith.models_cli import main as models_main
+
+        return models_main(arguments[1:])
+    parsed = _parse(arguments)
     try:
-        job = load_job(arguments.job)
-        if arguments.overwrite and not job.overwrite:
+        job = load_job(parsed.job)
+        if parsed.overwrite and not job.overwrite:
             job = replace(job, overwrite=True)
         pair = load_pair(job.source_lang, job.target_lang)
         if transcriber is not None:
@@ -171,7 +180,7 @@ def main(
             pair=pair,
             runner=runner,
             on_stage=lambda stage, status: print(f"{stage}: {status}"),
-            source_path=arguments.job,
+            source_path=parsed.job,
         )
     except (ConfigurationError, ProfileError) as error:
         print(f"subsmith-cli: {error}", file=sys.stderr)
