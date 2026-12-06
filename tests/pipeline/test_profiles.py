@@ -67,7 +67,20 @@ def test_an_unknown_field_is_refused() -> None:
             prompt=PromptRules(),
             cue=CUE_DEFAULTS,
             codes=Codes(),
+            attribution=None,
             colour="blue",  # type: ignore[call-arg]  # the refusal is the point
+        )
+
+
+def test_an_omitted_attribution_slot_is_refused() -> None:
+    """The slot is required so a new language cannot forget it and lose the rule."""
+    with pytest.raises(ValidationError, match="attribution"):
+        LanguageProfile(  # type: ignore[call-arg]  # the omission is the point
+            tag=Tag("aa"),
+            name="Source",
+            prompt=PromptRules(),
+            cue=CUE_DEFAULTS,
+            codes=Codes(),
         )
 
 

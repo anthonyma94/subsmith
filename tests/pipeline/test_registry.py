@@ -34,6 +34,7 @@ def make_profile(
         prompt=PromptRules(source_rules=source_rules, target_rules=target_rules),
         cue=CUE_DEFAULTS,
         codes=Codes(aliases=aliases),
+        attribution=None,
     )
 
 

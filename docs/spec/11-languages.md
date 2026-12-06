@@ -51,9 +51,11 @@ its own. The slot is a frozen model carrying data and one typed method: for attr
 the words a credit label is built from, the connectors between label and party, and the
 label tails that take a space where the language writes no separator. The default
 implementation evaluates that data the same way for every language; a language whose shape
-genuinely differs subclasses it and overrides the method. A stage that needs the rule takes
-the profile, and a language with no such concept carries no rule, which means every card is
-content. `pipeline/` and `onscreen/` name no language and hold no per-language vocabulary.
+genuinely differs subclasses it and overrides the method. The slot is required: a language
+states its rule, or states that it has none, because a default would let a new language
+forget it and silently translate its credit lines. A stage that needs the rule takes the
+profile, and a language with no rule means every card is content. `pipeline/` and
+`onscreen/` name no language and hold no per-language vocabulary.
 
 **Cue numbers are settings with shipped seeds.** The defaults module carries characters per
 line, characters per second, minimum duration and maximum duration. A profile overrides any
@@ -93,7 +95,8 @@ because the model reads the name and the tag disambiguates the script.
 - LG11.5 Every alias claimed by a profile resolves through the registry to that profile, and
   a string claimed by two languages is reported as ambiguous rather than resolved.
 - LG11.6 A profile is refused when its cue numbers are unordered, its prompt fragment is
-  blank in the role the pair needs it for, or it carries an unknown field.
+  blank in the role the pair needs it for, it carries an unknown field, or it omits its
+  attribution slot.
 - LG11.7 Cue numbers reach the fit stage from the in-memory settings object, seeded by the
   defaults module and the target profile, and a line count inside a cue table is refused.
 - LG11.8 The cue policy a job uses is the target language's.

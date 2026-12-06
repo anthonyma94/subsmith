@@ -121,9 +121,10 @@ class LanguageProfile(BaseModel):
     prompt: PromptRules
     cue: CueSettings
     codes: Codes
-    # Behaviour slots. A lane whose rules differ per language reads its slot here; `None`
-    # means the language has no such concept, not that the lane should supply a default.
-    attribution: Attribution | None = None
+    # Behaviour slots. A lane whose rules differ per language reads its slot here, and the
+    # slot is required: a language states its rule, or states that it has none. A default
+    # would let a new language forget the slot and silently lose the rule.
+    attribution: Attribution | None
 
     @field_validator("name")
     @classmethod
