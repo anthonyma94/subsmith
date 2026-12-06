@@ -1,12 +1,12 @@
-"""`subsmith-cli models`: what is downloaded on this machine, and downloading the rest.
+"""`subsmith-cli models`: install the weights this machine needs, and report what is there.
 
-The app calls the same functions when a user chooses an engine that needs model weights, so
-a user never fetches anything by hand. This command exists for a headless run, for CI, and
-for the `scripts/fetch_models.sh` wrapper in a checkout; all three go through one
-implementation of the manifest, the checksums and the platform path (OS10.7).
+`install` is the one command a person runs. In a checkout it resolves `models.toml` into
+`models.lock` first, so the pins and the bytes a run reads come from the same resolution; in
+an installed app there is no source, so it installs from the lock the wheel carries. A user
+never fetches by hand: the app calls the same code when it needs a model (OS10.7).
 
 Which recognisers a language may use is the language profile's statement, so `--lang` reads
-the profile rather than a list here. `dir` prints the directory a fetch would install into,
+the profile rather than a list here. `dir` prints the directory an install would write to,
 which is `AppPaths.models`, the same expression the app reads from.
 """
 
@@ -16,7 +16,17 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from subsmith.languages import REGISTRY, LanguageProfile, ProfileError
+from subsmith.model_lock import (
+    SOURCE_FILENAME,
+    Fetcher,
+    build_lock,
+    detector_ids,
+    load_source,
+    referenced_models,
+    write_lock,
+)
 from subsmith.models import (
+    LOCK_FILENAME,
     ModelError,
     fetch_whisper,
     install,
@@ -31,28 +41,33 @@ from subsmith.paths import app_paths, configure_model_cache
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="subsmith-cli models",
-        description="Show and fetch the model weights the app runs on.",
+        description="Install the model weights the app runs on, and show what is installed.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
 
-    directory = commands.add_parser("dir", help="print the directory a fetch installs into")
+    directory = commands.add_parser("dir", help="print the directory an install writes to")
     directory.add_argument("--models-dir", type=Path, default=None)
 
     status = commands.add_parser("status", help="what is installed, without downloading")
     status.add_argument("--lang", default=None, help="one source language tag (ko, en)")
     status.add_argument("--whisper", default=None, help="a whisper model name, e.g. small")
     status.add_argument("--models-dir", type=Path, default=None)
-    status.add_argument("--manifest", type=Path, default=None, help=argparse.SUPPRESS)
+    status.add_argument("--lock", type=Path, default=None, help=argparse.SUPPRESS)
     status.add_argument("--verify", action="store_true", help="hash every installed file")
     _server_choice(status)
 
-    fetch = commands.add_parser("fetch", help="download and verify what is missing")
-    fetch.add_argument("--lang", default=None, help="one source language tag (ko, en)")
-    fetch.add_argument("--whisper", default=None, help="a whisper model name, e.g. small")
-    fetch.add_argument("--models-dir", type=Path, default=None)
-    fetch.add_argument("--manifest", type=Path, default=None, help=argparse.SUPPRESS)
-    fetch.add_argument("--force", action="store_true", help="replace a file that does not match")
-    _server_choice(fetch)
+    installed = commands.add_parser(
+        "install", help="generate the lock and download what is missing"
+    )
+    installed.add_argument("--lang", default=None, help="one source language tag (ko, en)")
+    installed.add_argument("--whisper", default=None, help="a whisper model name, e.g. small")
+    installed.add_argument("--models-dir", type=Path, default=None)
+    installed.add_argument("--source", type=Path, default=None, help=argparse.SUPPRESS)
+    installed.add_argument("--lock", type=Path, default=None, help=argparse.SUPPRESS)
+    installed.add_argument(
+        "--force", action="store_true", help="replace a file that does not match"
+    )
+    _server_choice(installed)
     return parser
 
 
@@ -91,10 +106,47 @@ def _print_progress(filename: str, done: int, total: int) -> None:
     print(f"downloading {filename}: {done}/{total} bytes", file=sys.stderr)
 
 
-def _fetch(arguments: argparse.Namespace) -> int:
+def _check_references(source: Path, models: Sequence[str], detectors: Sequence[str]) -> None:
+    """Refuse a source and a profile set that disagree, before the lock is written."""
+    profiles = {
+        str(profile.tag): profile.onscreen.recognisers
+        for profile in REGISTRY.profiles.values()
+        if profile.onscreen.recognisers
+    }
+    named = referenced_models(profiles, detectors)
+    pinned = set(models)
+    missing = sorted(named - pinned)
+    unused = sorted(pinned - named)
+    if missing:
+        raise ModelError(f"{source} does not pin {', '.join(missing)}, named by a profile")
+    if unused:
+        raise ModelError(f"{source} pins {', '.join(unused)}, which nothing uses")
+
+
+def _install(arguments: argparse.Namespace, fetcher: Fetcher | None) -> int:
     directory = _directory(arguments.models_dir)
+    lock = Path(arguments.lock) if arguments.lock else Path(LOCK_FILENAME)
+    # An explicit --lock means "install from this", which is what tests and an installed app
+    # do. Otherwise a checkout regenerates the lock from models.toml before installing.
+    if arguments.source:
+        source: Path | None = Path(arguments.source)
+    elif arguments.lock:
+        source = None
+    else:
+        source = Path(SOURCE_FILENAME)
+
+    if source is not None:
+        if not source.is_file():
+            raise ModelError(f"cannot read the model source at {source}")
+        authored = load_source(source)
+        _check_references(source, [model.model for model in authored], detector_ids(source))
+        rows = build_lock(authored, fetcher=fetcher)
+        write_lock(lock, rows)
+        print(f"lock {lock}: {len(rows)} files")
+
     server = prefer_server() if arguments.server is None else arguments.server
     variant = "server" if server else "mobile"
+    explicit_lock = Path(arguments.lock) if arguments.lock else None
     for profile in _profiles(arguments.lang):
         if not profile.onscreen.recognisers:
             print(f"{profile.tag}: no local recogniser")
@@ -104,7 +156,7 @@ def _fetch(arguments: argparse.Namespace) -> int:
             profile.onscreen.recognisers,
             directory,
             server=server,
-            manifest=arguments.manifest,
+            lock=explicit_lock,
         )
         pending = [spec for spec in files.specs if not spec.matches(directory / spec.filename)]
         if pending:
@@ -126,6 +178,7 @@ def _fetch(arguments: argparse.Namespace) -> int:
 
 def _status(arguments: argparse.Namespace) -> int:
     directory = _directory(arguments.models_dir)
+    explicit_lock = Path(arguments.lock) if arguments.lock else None
     for profile in _profiles(arguments.lang):
         if not profile.onscreen.recognisers:
             print(f"{profile.tag}: no local recogniser")
@@ -135,7 +188,7 @@ def _status(arguments: argparse.Namespace) -> int:
             profile.onscreen.recognisers,
             directory=directory,
             server=arguments.server,
-            manifest=arguments.manifest,
+            lock=explicit_lock,
             verify=arguments.verify,
         ):
             if not status.present:
@@ -154,7 +207,7 @@ def _status(arguments: argparse.Namespace) -> int:
     return 0
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(argv: Sequence[str] | None = None, *, fetcher: Fetcher | None = None) -> int:
     """Run one models subcommand; a refusal is exit 1, a bad invocation exit 2."""
     arguments = _parser().parse_args(list(sys.argv[1:] if argv is None else argv))
     configure_model_cache(app_paths())
@@ -164,7 +217,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if arguments.command == "status":
             return _status(arguments)
-        return _fetch(arguments)
+        return _install(arguments, fetcher)
     except ModelError as error:
         print(f"models: {error}", file=sys.stderr)
         return 1

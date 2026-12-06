@@ -84,20 +84,28 @@ CONFIG = "PostProcess:\n  name: CTCLabelDecode\n  character_dict:\n  - 구\n  - 
 def stub_manifest(directory: Path, *, variant: str = "mobile") -> Path:
     """A one language catalogue over the stub files, with their real sizes and hashes."""
 
-    def line(name: str, model: str, role: str) -> str:
+    def table(name: str, model: str, role: str) -> str:
         payload = directory / name
         digest = hashlib.sha256(payload.read_bytes()).hexdigest()
         return (
-            f"{digest} {payload.stat().st_size} {name} {payload.as_uri()} {model} {variant} {role}"
+            "[[file]]\n"
+            f'model = "{model}"\n'
+            f'variant = "{variant}"\n'
+            f'role = "{role}"\n'
+            f'filename = "{name}"\n'
+            f'sha256 = "{digest}"\n'
+            f"size = {payload.stat().st_size}\n"
+            f'url = "{payload.as_uri()}"\n'
         )
 
-    lines = [
-        line("det.onnx", "ppocrv5_mobile_det", "det"),
-        line("rec.onnx", "korean_mobile", "rec"),
-        line("rec.yml", "korean_mobile", "rec-config"),
-    ]
-    path = directory / "test.manifest"
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    path = directory / "test.lock"
+    path.write_text(
+        "# a test lock\n"
+        + table("det.onnx", "ppocrv5_mobile_det", "det")
+        + table("rec.onnx", "korean_mobile", "rec")
+        + table("rec.yml", "korean_mobile", "rec-config"),
+        encoding="utf-8",
+    )
     return path
 
 
@@ -112,7 +120,7 @@ def model_files(directory: Path, *, variant: str = "mobile") -> ModelFiles:
         language="ko",
         directory=directory,
         server=variant == "server",
-        manifest=manifest,
+        lock=manifest,
     )
 
 
@@ -428,7 +436,7 @@ def test_for_language_asks_the_catalogue_for_the_language_it_was_given(
 
 
 def test_for_language_names_the_fetch_command_when_downloads_are_off(tmp_path: Path) -> None:
-    with pytest.raises(ModelError, match=r"subsmith-cli models fetch --lang ko"):
+    with pytest.raises(ModelError, match=r"subsmith-cli models install --lang ko"):
         OnnxOcrEngine.for_language("ko", directory=tmp_path, allow_download=False)
 
 

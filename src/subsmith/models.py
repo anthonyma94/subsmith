@@ -3,12 +3,11 @@
 Both model families land under `AppPaths.models`: the on-screen recognisers here, and the
 whisper weights in `models/hf`, which `configure_model_cache` points `HF_HOME` at. Nothing
 is fetched by hand. A run that needs a model downloads it once, verifies every byte against
-the pinned manifest and installs it atomically, and every later run serves it from disk.
+the generated lock and installs it atomically, and every later run serves it from disk.
 
-The manifest is package data beside this module, so an installed wheel carries it even
-though the repository holds no model file (OS10.7). Each line pins one file:
-
-    sha256  size  filename  url  model  variant  role
+The lock is package data beside this module, generated from `models.toml` by
+`subsmith-cli models install`, and it is the only file the app reads (OS10.7). Each table
+pins one file with its model, variant, role, filename, sha256, size, revision and URL.
 
 `model` names a model rather than a language, `variant` is `mobile` or `server`, and a
 language profile lists the recognisers it may use. Nothing here names a language: the
@@ -20,6 +19,7 @@ weights.
 import hashlib
 import os
 import re
+import tomllib
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from http.client import HTTPException
@@ -29,8 +29,8 @@ from urllib.request import urlopen
 
 from subsmith.paths import app_paths, configure_model_cache
 
-MANIFEST_FILENAME = "models.manifest"
-MANIFEST_PATH = Path(__file__).with_name(MANIFEST_FILENAME)
+LOCK_FILENAME = "models.lock"
+LOCK_PATH = Path(__file__).with_name(LOCK_FILENAME)
 
 ROLES: tuple[str, ...] = ("det", "rec", "rec-config")
 VARIANTS: tuple[str, ...] = ("mobile", "server")
@@ -54,7 +54,7 @@ Opener = Callable[[str], BinaryIO]
 
 
 class ModelError(Exception):
-    """A model, a manifest or a download cannot be trusted, and says why."""
+    """A model, a lock or a download cannot be trusted, and says why."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +68,7 @@ class ModelSpec:
     model: str
     variant: str
     role: str
+    revision: str = ""
 
     @property
     def stem(self) -> str:
@@ -129,51 +130,92 @@ def _size_matches(path: Path, spec: ModelSpec) -> bool:
     return path.is_file() and path.stat().st_size == spec.size
 
 
-def load_manifest(path: Path | None = None) -> tuple[ModelSpec, ...]:
-    """Parse and cross-check the pinned catalogue. A malformed line is refused, not skipped."""
-    manifest = Path(path) if path is not None else MANIFEST_PATH
+def lock_path() -> Path:
+    """The lock this process reads.
+
+    The packaged copy when installed, the repository root in a checkout, so one file author
+    location serves both and the build maps it into the package.
+    """
+    packaged = Path(__file__).with_name(LOCK_FILENAME)
+    if packaged.is_file():
+        return packaged
+    checkout = Path(__file__).resolve().parents[2] / LOCK_FILENAME
+    if checkout.is_file():
+        return checkout
+    raise ModelError(
+        f"no model lock at {packaged} or {checkout}; run `subsmith-cli models install`"
+    )
+
+
+LOCK_FIELDS = frozenset(
+    {"model", "variant", "role", "filename", "sha256", "size", "url", "revision"}
+)
+
+
+def load_lock(path: Path | None = None) -> tuple[ModelSpec, ...]:
+    """Parse and cross-check the generated lock. A malformed table is refused, not skipped."""
+    lock = Path(path) if path is not None else lock_path()
     try:
-        text = manifest.read_text(encoding="utf-8")
+        data = tomllib.loads(lock.read_text(encoding="utf-8"))
     except OSError as exc:
-        raise ModelError(f"cannot read the model manifest at {manifest}: {exc}") from exc
+        raise ModelError(f"cannot read the model lock at {lock}: {exc}") from exc
+    except tomllib.TOMLDecodeError as exc:
+        raise ModelError(f"{lock} is not valid TOML: {exc}") from exc
+
+    rows = data.get("file")
+    if not isinstance(rows, list) or not rows:
+        raise ModelError(f"{lock} pins no files")
 
     specs: list[ModelSpec] = []
-    seen: dict[str, int] = {}
-    for number, raw in enumerate(text.splitlines(), start=1):
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        fields = line.split()
-        if len(fields) != 7:
-            raise ModelError(
-                f"{manifest}:{number} has {len(fields)} fields; a manifest line is "
-                "sha256 size filename url model variant role"
-            )
-        sha256, raw_size, filename, url, model, variant, role = fields
-        if not _SHA256.match(sha256):
-            raise ModelError(f"{manifest}:{number} sha256 {sha256!r} is not 64 lowercase hex")
+    seen: dict[str, str] = {}
+    for number, row in enumerate(rows, start=1):
+        if not isinstance(row, dict):
+            raise ModelError(f"{lock}: file {number} is not a table")
+        unknown = sorted(set(row) - LOCK_FIELDS)
+        if unknown:
+            raise ModelError(f"{lock}:{number} has unknown field(s): {', '.join(unknown)}")
         try:
-            size = int(raw_size)
-        except ValueError as exc:
-            raise ModelError(f"{manifest}:{number} size {raw_size!r} is not an integer") from exc
-        if size <= 0:
-            raise ModelError(f"{manifest}:{number} size {size} is not positive")
-        if not filename or "/" in filename or "\\" in filename or filename.startswith("."):
-            raise ModelError(f"{manifest}:{number} filename {filename!r} is not a bare name")
-        if filename in seen:
-            pinned_on = seen[filename]
-            raise ModelError(
-                f"{manifest}:{number} installs {filename!r}, already pinned on line {pinned_on}"
-            )
-        if not (url.startswith("https://") or url.startswith("file://")):
-            raise ModelError(f"{manifest}:{number} url {url!r} is not https or file")
+            model = row["model"]
+            variant = row["variant"]
+            role = row["role"]
+            filename = row["filename"]
+            sha256 = row["sha256"]
+            size = row["size"]
+            url = row["url"]
+            revision = row.get("revision", "")
+        except KeyError as exc:
+            raise ModelError(f"{lock}:{number} is missing {exc.args[0]!r}") from exc
+        where = f"{lock}:{number}"
+        for name, value in (
+            ("model", model),
+            ("variant", variant),
+            ("role", role),
+            ("filename", filename),
+            ("sha256", sha256),
+            ("url", url),
+            ("revision", revision),
+        ):
+            if not isinstance(value, str):
+                raise ModelError(f"{where} {name} must be a string")
+        if not isinstance(size, int) or isinstance(size, bool):
+            raise ModelError(f"{where} size must be an integer")
         if not _MODEL_ID.match(model):
-            raise ModelError(f"{manifest}:{number} model {model!r} is not a lowercase id")
+            raise ModelError(f"{where} model {model!r} is not a lowercase id")
+        if not _SHA256.match(sha256):
+            raise ModelError(f"{where} sha256 {sha256!r} is not 64 lowercase hex")
+        if size <= 0:
+            raise ModelError(f"{where} size {size} is not positive")
+        if not filename or "/" in filename or "\\" in filename or filename.startswith("."):
+            raise ModelError(f"{where} filename {filename!r} is not a bare name")
+        if filename in seen:
+            raise ModelError(f"{where} installs {filename!r}, already pinned as {seen[filename]!r}")
+        if not (url.startswith("https://") or url.startswith("file://")):
+            raise ModelError(f"{where} url {url!r} is not https or file")
         if variant not in VARIANTS:
-            raise ModelError(f"{manifest}:{number} variant {variant!r} is not one of {VARIANTS}")
+            raise ModelError(f"{where} variant {variant!r} is not one of {VARIANTS}")
         if role not in ROLES:
-            raise ModelError(f"{manifest}:{number} role {role!r} is not one of {ROLES}")
-        seen[filename] = number
+            raise ModelError(f"{where} role {role!r} is not one of {ROLES}")
+        seen[filename] = model
         specs.append(
             ModelSpec(
                 sha256=sha256,
@@ -183,34 +225,32 @@ def load_manifest(path: Path | None = None) -> tuple[ModelSpec, ...]:
                 model=model,
                 variant=variant,
                 role=role,
+                revision=revision,
             )
         )
 
-    if not specs:
-        raise ModelError(f"the model manifest at {manifest} pins no files")
-    _check_models(specs, manifest)
-    _check_pairs(specs, manifest)
+    _check_models(specs, lock)
+    _check_pairs(specs, lock)
     return tuple(specs)
 
 
-def _check_models(specs: Sequence[ModelSpec], manifest: Path) -> None:
+def _check_models(specs: Sequence[ModelSpec], lock: Path) -> None:
     """A model is either a detector or a recogniser, and a detector is one file."""
     for model in dict.fromkeys(spec.model for spec in specs):
         rows = [spec for spec in specs if spec.model == model]
         detectors = [spec for spec in rows if spec.role == "det"]
         if len(detectors) > 1:
             raise ModelError(
-                f"{manifest} pins {len(detectors)} detector files for {model}; "
-                "a detector is one file"
+                f"{lock} pins {len(detectors)} detector files for {model}; a detector is one file"
             )
         if detectors and len(rows) > 1:
             raise ModelError(
-                f"{manifest} pins {model} as a detector and as something else; "
+                f"{lock} pins {model} as a detector and as something else; "
                 "a model is one or the other"
             )
 
 
-def _check_pairs(specs: Sequence[ModelSpec], manifest: Path) -> None:
+def _check_pairs(specs: Sequence[ModelSpec], lock: Path) -> None:
     """Every recogniser has exactly one config with its model, variant and stem."""
     for spec in specs:
         if spec.role != "rec":
@@ -225,7 +265,7 @@ def _check_pairs(specs: Sequence[ModelSpec], manifest: Path) -> None:
         ]
         if len(configs) != 1:
             raise ModelError(
-                f"{manifest} pins {spec.filename} with {len(configs)} matching configs; "
+                f"{lock} pins {spec.filename} with {len(configs)} matching configs; "
                 "a recogniser needs exactly one rec-config of the same stem"
             )
     for spec in specs:
@@ -236,12 +276,12 @@ def _check_pairs(specs: Sequence[ModelSpec], manifest: Path) -> None:
             and other.variant == spec.variant
             for other in specs
         ):
-            raise ModelError(f"{manifest} pins {spec.filename} with no recogniser beside it")
+            raise ModelError(f"{lock} pins {spec.filename} with no recogniser beside it")
 
 
 def ocr_models(specs: Sequence[ModelSpec] | None = None) -> tuple[str, ...]:
-    """Every recogniser the catalogue pins, in manifest order."""
-    catalogue = load_manifest() if specs is None else specs
+    """Every recogniser the lock pins, in lock order."""
+    catalogue = load_lock() if specs is None else specs
     return tuple(dict.fromkeys(spec.model for spec in catalogue if spec.role == "rec"))
 
 
@@ -250,7 +290,7 @@ def ocr_files(
     directory: Path | None = None,
     *,
     server: bool = False,
-    manifest: Path | None = None,
+    lock: Path | None = None,
 ) -> ModelFiles:
     """The installed files for the recognisers a language names (OS10.6, OS10.7).
 
@@ -259,7 +299,7 @@ def ocr_files(
     first `mobile` one. A language whose listed models have only mobile builds, which is
     Korean, runs mobile on every machine.
     """
-    specs = load_manifest(manifest)
+    specs = load_lock(lock)
     target = Path(directory) if directory is not None else app_paths().models
     wanted = "server" if server else "mobile"
     wanted_models = tuple(dict.fromkeys(models))
@@ -277,7 +317,9 @@ def ocr_files(
                 f"the catalogue pins no recogniser named {model!r}; "
                 f"it carries {', '.join(ocr_models(specs))}"
             )
-        candidates.append(rows[0])
+        # A model pinned in both variants contributes both rows; pick the one this machine
+        # can run instead of trusting the file order (PR-005).
+        candidates.append(_preferred(rows, wanted))
     rec = _preferred(candidates, wanted)
     config = next(
         spec
@@ -290,7 +332,7 @@ def ocr_files(
 
     detectors = [spec for spec in specs if spec.role == "det"]
     if not detectors:
-        raise ModelError("the model manifest pins no detection model")
+        raise ModelError("the model lock pins no detection model")
     det = _preferred(detectors, wanted)
     return ModelFiles(directory=target, det=det, rec=rec, config=config)
 
@@ -396,7 +438,7 @@ def ensure_ocr(
     directory: Path | None = None,
     server: bool | None = None,
     allow_download: bool = True,
-    manifest: Path | None = None,
+    lock: Path | None = None,
     opener: Opener | None = None,
     progress: Progress | None = None,
 ) -> ModelFiles:
@@ -408,7 +450,7 @@ def ensure_ocr(
     what is missing and the command that installs it.
     """
     advanced = prefer_server() if server is None else server
-    files = ocr_files(models, directory, server=advanced, manifest=manifest)
+    files = ocr_files(models, directory, server=advanced, lock=lock)
     missing = files.missing()
     if missing and allow_download:
         install(missing, files.directory, opener=opener, progress=progress)
@@ -417,8 +459,24 @@ def ensure_ocr(
         names = ", ".join(spec.filename for spec in missing)
         raise ModelError(
             f"on-screen models for {language!r} are not installed in {files.directory}: "
-            f"missing {names}; run `subsmith-cli models fetch --lang {language}` "
+            f"missing {names}; run `subsmith-cli models install --lang {language}` "
             "or allow the download"
+        )
+    # A file of the right size can still be wrong bytes, and the app owns this directory, so
+    # verify and replace it rather than opening a damaged model (PR-003).
+    damaged = tuple(
+        spec for spec in files.specs if not spec.matches(files.directory / spec.filename)
+    )
+    if damaged and allow_download:
+        install(damaged, files.directory, opener=opener, progress=progress, force=True)
+        damaged = tuple(
+            spec for spec in files.specs if not spec.matches(files.directory / spec.filename)
+        )
+    if damaged:
+        names = ", ".join(spec.filename for spec in damaged)
+        raise ModelError(
+            f"the pinned models in {files.directory} do not match the lock: {names}; "
+            f"run `subsmith-cli models install --lang {language}` or allow the download"
         )
     return files
 
@@ -440,12 +498,12 @@ def ocr_status(
     *,
     directory: Path | None = None,
     server: bool | None = None,
-    manifest: Path | None = None,
+    lock: Path | None = None,
     verify: bool = False,
 ) -> tuple[FileStatus, ...]:
     """What this machine has for a language's recognisers, without downloading anything."""
     advanced = prefer_server() if server is None else server
-    files = ocr_files(models, directory, server=advanced, manifest=manifest)
+    files = ocr_files(models, directory, server=advanced, lock=lock)
     statuses: list[FileStatus] = []
     for spec in files.specs:
         path = files.directory / spec.filename
@@ -486,8 +544,8 @@ def fetch_whisper(model: str) -> Path:
 
 __all__ = [
     "ACCELERATOR_PROVIDERS",
-    "MANIFEST_FILENAME",
-    "MANIFEST_PATH",
+    "LOCK_FILENAME",
+    "LOCK_PATH",
     "ROLES",
     "VARIANTS",
     "FileStatus",
@@ -499,7 +557,8 @@ __all__ = [
     "ensure_ocr",
     "fetch_whisper",
     "install",
-    "load_manifest",
+    "load_lock",
+    "lock_path",
     "ocr_files",
     "ocr_models",
     "ocr_status",

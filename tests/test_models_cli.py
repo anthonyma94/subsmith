@@ -1,42 +1,62 @@
-"""`subsmith-cli models`: the one command a machine needs before a local run.
+"""`subsmith-cli models`: install the weights, generating the lock in a checkout.
 
-The app fetches lazily when a user chooses an engine that needs weights, so this command is
-for a headless run and for CI. It prints what is installed, installs what is missing, and
-says which directory both use, all through `subsmith.models` (OS10.7).
+`install` is the user-facing path. In a checkout it resolves `models.toml` into
+`models.lock` first, then downloads what the selected language names; an explicit `--lock`
+is installed as-is, which is what a test and an installed app do. Nothing here touches the
+network: the resolver gets a fake fetcher and the download finds matching files on disk.
 """
 
 import hashlib
+import io
 from pathlib import Path
+from typing import Any, BinaryIO
 
 import pytest
 
 from subsmith.cli import main
 from subsmith.paths import app_paths
 
-
-def trio(tmp_path: Path) -> tuple[Path, Path, Path]:
-    det = tmp_path / "det.onnx"
-    rec = tmp_path / "rec.onnx"
-    config = tmp_path / "rec.yml"
-    det.write_bytes(b"the detector")
-    rec.write_bytes(b"the recogniser")
-    config.write_text("PostProcess:\n  character_dict:\n  - a\n", encoding="utf-8")
-    return det, rec, config
+REPO = Path(__file__).resolve().parents[1]
+COMMIT = "b" * 40
+KOREAN_REPO = "PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx"
+DETECTOR_REPO = "PaddlePaddle/PP-OCRv5_mobile_det_onnx"
 
 
-def manifest_for(tmp_path: Path, det: Path, rec: Path, config: Path) -> Path:
-    def line(payload: Path, name: str, model: str, role: str) -> str:
-        sha = hashlib.sha256(payload.read_bytes()).hexdigest()
-        return f"{sha} {payload.stat().st_size} {name} {payload.as_uri()} {model} mobile {role}\n"
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
 
-    path = tmp_path / "test.manifest"
-    path.write_text(
-        line(det, "det.onnx", "ppocrv5_mobile_det", "det")
-        + line(rec, "rec.onnx", "korean_mobile", "rec")
-        + line(config, "rec.yml", "korean_mobile", "rec-config"),
-        encoding="utf-8",
-    )
-    return path
+
+def payload(repo: str, path: str) -> bytes:
+    """Deterministic bytes per artifact, so a test can pre-place a matching file."""
+    return f"{repo}:{path}".encode()
+
+
+class FakeHub:
+    """Answers the revision, tree and file reads for any repo the source names."""
+
+    def json(self, url: str) -> Any:
+        if "/revision/" in url:
+            return {"sha": COMMIT}
+        repo = url.split("/api/models/", 1)[1].split("/tree/", 1)[0]
+        paths = ("inference.onnx",) if "_det_" in repo else ("inference.onnx", "inference.yml")
+        return [
+            {
+                "path": path,
+                "size": len(payload(repo, path)),
+                "lfs": {"oid": sha(payload(repo, path)), "size": len(payload(repo, path))},
+            }
+            for path in paths
+        ]
+
+    def read(self, url: str) -> BinaryIO:
+        repo = url.split("huggingface.co/", 1)[1].split("/resolve/", 1)[0]
+        path = url.rsplit("/", 1)[1]
+        return io.BytesIO(payload(repo, path))
+
+
+def place(directory: Path, name: str, data: bytes) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / name).write_bytes(data)
 
 
 def test_models_dir_prints_the_directory_the_app_reads(
@@ -57,57 +77,83 @@ def test_models_status_names_every_file_that_is_absent(
     assert output.count("missing") == 3
 
 
-def test_models_fetch_installs_the_language_from_a_pinned_manifest(
+def test_models_install_generates_the_lock_and_installs_from_it(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    det, rec, config = trio(tmp_path)
-    manifest = manifest_for(tmp_path, det, rec, config)
+    lock = tmp_path / "models.lock"
     models = tmp_path / "models"
+    place(models, "ppocrv5_mobile_det.onnx", payload(DETECTOR_REPO, "inference.onnx"))
+    place(models, "korean_mobile.onnx", payload(KOREAN_REPO, "inference.onnx"))
+    place(models, "korean_mobile.yml", payload(KOREAN_REPO, "inference.yml"))
 
-    assert (
-        main(
-            [
-                "models",
-                "fetch",
-                "--lang",
-                "ko",
-                "--manifest",
-                str(manifest),
-                "--models-dir",
-                str(models),
-            ]
-        )
-        == 0
+    code = main(
+        [
+            "models",
+            "install",
+            "--source",
+            str(REPO / "models.toml"),
+            "--lock",
+            str(lock),
+            "--models-dir",
+            str(models),
+            "--lang",
+            "ko",
+        ],
+        fetcher=FakeHub(),
     )
 
+    assert code == 0
+    assert lock.is_file()
+    assert lock.read_text(encoding="utf-8").count("[[file]]") == 8
     output = capsys.readouterr().out
-    assert "installed det.onnx" in output
-    assert (models / "rec.onnx").read_bytes() == rec.read_bytes()
+    assert "lock" in output and "8 files" in output
+    assert output.count("cached") == 3
 
 
-def test_models_status_verifies_the_bytes_against_the_manifest(
+def test_models_install_refuses_a_language_the_registry_does_not_carry(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    det, rec, config = trio(tmp_path)
-    manifest = manifest_for(tmp_path, det, rec, config)
+    lock = tmp_path / "models.lock"
+    lock.write_text("# empty\n", encoding="utf-8")
+
+    code = main(
+        ["models", "install", "--lock", str(lock), "--lang", "ja"],
+        fetcher=FakeHub(),
+    )
+
+    assert code == 1
+    assert "no language profile for 'ja'" in capsys.readouterr().err
+
+
+def test_models_status_verifies_the_bytes_against_the_lock(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    lock = tmp_path / "models.lock"
     models = tmp_path / "models"
+    place(models, "ppocrv5_mobile_det.onnx", payload(DETECTOR_REPO, "inference.onnx"))
+    place(models, "korean_mobile.onnx", payload(KOREAN_REPO, "inference.onnx"))
+    place(models, "korean_mobile.yml", payload(KOREAN_REPO, "inference.yml"))
     assert (
         main(
             [
                 "models",
-                "fetch",
-                "--lang",
-                "ko",
-                "--manifest",
-                str(manifest),
+                "install",
+                "--source",
+                str(REPO / "models.toml"),
+                "--lock",
+                str(lock),
                 "--models-dir",
                 str(models),
-            ]
+                "--lang",
+                "ko",
+            ],
+            fetcher=FakeHub(),
         )
         == 0
     )
     capsys.readouterr()
-    (models / "rec.onnx").write_bytes(b"an edited copy")
+    size = len(payload(KOREAN_REPO, "inference.onnx"))
+    (models / "korean_mobile.onnx").write_bytes(b"x" * size)
 
     assert (
         main(
@@ -117,8 +163,8 @@ def test_models_status_verifies_the_bytes_against_the_manifest(
                 "--lang",
                 "ko",
                 "--verify",
-                "--manifest",
-                str(manifest),
+                "--lock",
+                str(lock),
                 "--models-dir",
                 str(models),
             ]
@@ -129,27 +175,3 @@ def test_models_status_verifies_the_bytes_against_the_manifest(
 
     assert output.count("verified") == 2
     assert output.count("corrupt") == 1
-
-
-def test_models_fetch_refuses_a_language_the_catalogue_does_not_cover(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    det, rec, config = trio(tmp_path)
-    manifest = manifest_for(tmp_path, det, rec, config)
-
-    assert (
-        main(
-            [
-                "models",
-                "fetch",
-                "--lang",
-                "ja",
-                "--manifest",
-                str(manifest),
-                "--models-dir",
-                str(tmp_path / "models"),
-            ]
-        )
-        == 1
-    )
-    assert "no language profile for 'ja'" in capsys.readouterr().err

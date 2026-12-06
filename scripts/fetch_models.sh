@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
-# Fetch and verify the model weights from a checkout (OS10.7).
+# Install the model weights from a checkout (OS10.7).
 #
-# A wrapper, not an implementation: the catalogue, the checksums, the platform directory,
-# the download and the atomic install all live in `subsmith.models`, the same code the app
-# runs when a user chooses an engine that needs weights. A second copy here is how the two
-# drift apart, and PR-001 was exactly that bug.
+# A wrapper, not an implementation: the source, the lock, the checksums, the platform
+# directory, the download and the atomic install all live in `subsmith.model_lock` and
+# `subsmith.models`, the same code the app runs when it needs weights. A second copy here is
+# how the two drift apart, and PR-001 was exactly that bug.
 #
 # Kept for a repository checkout and CI. An installed app has no scripts directory; it
-# fetches through `subsmith-cli models fetch`, which is this same code.
+# installs through `subsmith-cli models install`, which is this same code. In a checkout the
+# command also regenerates `models.lock` from `models.toml` before installing.
 #
 #   scripts/fetch_models.sh                       install every pinned language, auto variant
 #   scripts/fetch_models.sh --lang ko             one language
 #   scripts/fetch_models.sh --mobile              the smaller detection model
-#   scripts/fetch_models.sh --manifest FILE       a test manifest (subprocess tests)
+#   scripts/fetch_models.sh --lock FILE           a test lock (subprocess tests)
 #   scripts/fetch_models.sh --models-dir DIR      install somewhere other than the app dir
 #   scripts/fetch_models.sh --force               replace a file whose bytes do not match
 #   scripts/fetch_models.sh --print-models-dir    print the install directory and exit
@@ -31,6 +32,7 @@ fi
 
 # A checkout is not installed, so the package is importable only through its source tree.
 export PYTHONPATH="${root}/src${PYTHONPATH:+:${PYTHONPATH}}"
+cd -- "$root"
 
 for argument in "$@"; do
   if [ "$argument" = "--print-models-dir" ]; then
@@ -38,4 +40,4 @@ for argument in "$@"; do
   fi
 done
 
-exec "$python" -m subsmith.models_cli fetch "$@"
+exec "$python" -m subsmith.models_cli install "$@"

@@ -27,6 +27,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from subsmith.languages import LanguagePair, ProfileError, load_pair
+from subsmith.model_lock import Fetcher
 from subsmith.paths import app_paths, configure_model_cache, resolve_user_path
 from subsmith.pipeline.cues import FitError
 from subsmith.pipeline.glossary import GlossaryError
@@ -143,6 +144,7 @@ def main(
     nominator: TermNominator | None = None,
     runner: Runner | None = None,
     environ: Mapping[str, str] | None = None,
+    fetcher: Fetcher | None = None,
 ) -> int:
     """Run one job. The seams are injectable so the wiring itself is testable.
 
@@ -153,7 +155,7 @@ def main(
     if arguments[:1] == ["models"]:
         from subsmith.models_cli import main as models_main
 
-        return models_main(arguments[1:])
+        return models_main(arguments[1:], fetcher=fetcher)
     parsed = _parse(arguments)
     try:
         job = load_job(parsed.job)

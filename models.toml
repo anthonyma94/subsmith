@@ -1,0 +1,24 @@
+# Model artifacts. `subsmith-cli models install` resolves these pins into `models.lock` and
+# downloads what this machine is missing. The lock is generated, never edited by hand.
+#
+# One model per line, keyed by its id; the id is also the installed filename stem. `repo` is
+# `owner/repo@revision`, where the revision is a commit prefix and the resolver writes the
+# full sha into the lock. The variant comes from the repo name (`_mobile_` or `_server_`),
+# and the files come from the role: a `rec` contributes `inference.onnx` and
+# `inference.yml`, a `det` contributes `inference.onnx`. Add `paths = [...]` only for a repo
+# that does not follow that convention.
+#
+# A language profile names the models it may use. A profile that names an id absent here is
+# a build error, and so is a model here that no profile and no detector names.
+
+[models]
+korean_mobile       = { repo = "PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx@5c6f574", role = "rec" }
+english_mobile      = { repo = "PaddlePaddle/en_PP-OCRv5_mobile_rec_onnx@3fafbc3", role = "rec" }
+multilingual_server = { repo = "PaddlePaddle/PP-OCRv5_server_rec_onnx@b70df21", role = "rec" }
+ppocrv5_mobile_det  = { repo = "PaddlePaddle/PP-OCRv5_mobile_det_onnx@e6f4fa8", role = "det" }
+ppocrv5_server_det  = { repo = "PaddlePaddle/PP-OCRv5_server_det_onnx@dcf248c", role = "det" }
+
+# Which detector each machine profile takes.
+[detectors]
+mobile = "ppocrv5_mobile_det"
+server = "ppocrv5_server_det"
