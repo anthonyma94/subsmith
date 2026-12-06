@@ -1,6 +1,6 @@
 """Fit: translated text plus word times becomes cues a person can read.
 
-The lane is pure. It takes segments (word times from recognition), a map of translated
+The fit stage is pure. It takes segments (word times from recognition), a map of translated
 text, and one `CuePolicy`; it returns final cues plus the log of every decision. Nothing
 here knows a language, reads a file, starts a process or looks at a clock.
 
@@ -25,10 +25,18 @@ import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 
-from subsmith.pipeline.types import Adjustment, AdjustmentKind, Cue, FieldError, Segment, Word
+from subsmith.pipeline.types import (
+    MAX_DIALOGUE_LINES,
+    Adjustment,
+    AdjustmentKind,
+    Cue,
+    FieldError,
+    Segment,
+    Word,
+)
 
 # A condense request for exactly one cue: the current text and the policy it must meet.
-# The hook owns context, glossary and the network; this lane only judges the answer.
+# The hook owns context, glossary and the network; this stage only judges the answer.
 CondenseHook = Callable[[str, "CuePolicy"], str | None]
 
 # Characters that end a clause in the target text. Punctuation is not a language rule:
@@ -43,20 +51,21 @@ DIALOGUE_PREFIX = "» "
 
 
 class FitError(ValueError):
-    """The fit lane cannot turn this input into a valid cue."""
+    """The fit stage cannot turn this input into a valid cue."""
 
 
 @dataclass(frozen=True, slots=True)
 class CuePolicy:
     """The target language profile's cue policy, as data.
 
-    Nothing in this module supplies a language's numbers: a profile loads the five values
-    from its own file. `split_gap_ms` and `extend_gap_ms` are timing rules rather than
-    language rules, so they carry the design's numbers as defaults.
+    Nothing in this module supplies a language's numbers: a profile loads the four values
+    from its own file. The line count is not here: two dialogue lines is a screen rule the
+    whole app shares (FT5.9), so it comes from `types.MAX_DIALOGUE_LINES`.
+    `split_gap_ms` and `extend_gap_ms` are timing rules rather than language rules, so they
+    carry the design's numbers as defaults.
     """
 
     max_chars_per_line: int
-    max_lines: int
     max_cps: float
     min_duration_ms: int
     max_duration_ms: int
@@ -66,7 +75,6 @@ class CuePolicy:
     def __post_init__(self) -> None:
         for name in (
             "max_chars_per_line",
-            "max_lines",
             "min_duration_ms",
             "max_duration_ms",
             "split_gap_ms",
@@ -215,7 +223,7 @@ class CueDraft:
 
 @dataclass(frozen=True, slots=True)
 class FitResult:
-    """The lane's whole answer: final cues and the decisions that shaped them.
+    """The stage's whole answer: final cues and the decisions that shaped them.
 
     `adjustments` repeats what each cue already carries, flattened in time order, because
     `cues.json` and the QA report both want the whole log without walking the cues.
@@ -317,8 +325,8 @@ def characters_per_second(text: str, duration_ms: int) -> float:
 
 
 def line_shape_ok(text: str, policy: CuePolicy) -> bool:
-    """True when the wrapped text fits the profile's line count."""
-    return len(wrap_text(text, policy)) <= policy.max_lines
+    """True when the wrapped text stays inside the screen's dialogue budget."""
+    return len(wrap_text(text, policy)) <= MAX_DIALOGUE_LINES
 
 
 def text_fits(text: str, duration_ms: int, policy: CuePolicy) -> bool:
@@ -336,7 +344,7 @@ def _turns_fit(turns: Sequence[CueTurn], text: str, duration_ms: int, policy: Cu
         lines = wrap_turns(turns, policy)
     except FitError:
         return False
-    return len(lines) <= policy.max_lines
+    return len(lines) <= MAX_DIALOGUE_LINES
 
 
 def _fits(item: CueDraft, policy: CuePolicy) -> bool:
@@ -360,7 +368,7 @@ def build_drafts(
     """Pair each segment's translation with its word times, in time order.
 
     A missing or blank translation falls back to the segment's source text (XL4.6); the
-    cue is still made, and the QA lane can tell from the text which ones were not
+    cue is still made, and the QA report can tell from the text which ones were not
     translated. A segment without words is refused, because a cue edge that does not come
     from a word is the drift FT5.4 measures.
 
@@ -756,7 +764,7 @@ def condense(
 def _hard_trim(text: str, policy: CuePolicy, duration_ms: int) -> str:
     """Cut inside the last remaining token when dropping words cannot make it fit."""
     characters = max(1, math.floor(policy.max_cps * duration_ms / 1000.0))
-    capacity = policy.max_lines * policy.max_chars_per_line
+    capacity = MAX_DIALOGUE_LINES * policy.max_chars_per_line
     return normalize_text(text[: min(characters, capacity)])
 
 
@@ -885,10 +893,10 @@ def _finalize(drafts: Sequence[CueDraft], policy: CuePolicy) -> FitResult:
     cues: list[Cue] = []
     for position, item in enumerate(ordered):
         lines = wrap_turns(item.turns, policy)
-        if len(lines) > policy.max_lines:
+        if len(lines) > MAX_DIALOGUE_LINES:
             raise FitError(
                 f"cue {item.id} still needs {len(lines)} lines after shaping;"
-                f" the profile allows {policy.max_lines}"
+                f" the screen budget allows {MAX_DIALOGUE_LINES}"
             )
         adjustments = tuple(
             replace(adjustment, cue_id=mapping[adjustment.cue_id])

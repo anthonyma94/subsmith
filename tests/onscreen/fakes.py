@@ -1,17 +1,15 @@
-"""Fakes for lane 10: a frame source and an OCR engine with no model and no ffmpeg.
+"""Fakes for on-screen text: a frame source and an OCR engine with no model and no ffmpeg.
 
 `FakeFrameSource` produces a blank frame for any time it is asked for and records the
 times it was asked, so a test can assert the sampling rule from the outside. `FakeEngine`
 answers from a script keyed by sample time and records every frame it read, so a test can
-assert what the lane asked the engine, not only what came back (OS10.8).
+assert what the stage asked the engine, not only what came back (OS10.8).
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
-from subsmith.onscreen.engine import OcrEngine
-from subsmith.onscreen.sampling import FrameSource
 from subsmith.onscreen.types import Box, Fragment, Frame
 
 FRAME_WIDTH = 16
@@ -65,13 +63,3 @@ class FakeEngine:
     def read(self, frame: Frame) -> tuple[Fragment, ...]:
         self.frames.append(frame)
         return self.script.get(frame.time_ms, ())
-
-
-def read_once(engine: OcrEngine, frame: Frame) -> Sequence[Fragment]:
-    """Read through the protocol, so a fake that drifts from it fails type checking."""
-    return engine.read(frame)
-
-
-def frames_once(source: FrameSource, time_ms: int) -> Frame:
-    """Ask through the protocol, so a fake that drifts from it fails type checking."""
-    return source.frame_at(time_ms)

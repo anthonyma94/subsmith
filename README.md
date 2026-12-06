@@ -6,9 +6,9 @@ Give it a file, pick a source and target language, and it produces an SRT plus t
 artifacts needed to revise it later. Speech recognition runs locally with
 faster-whisper. Translation goes to any OpenAI-compatible endpoint.
 
-Status: pre-alpha. The design is in
-[`docs/superpowers/specs/2026-12-03-subsmith-design.md`](docs/superpowers/specs/2026-12-03-subsmith-design.md).
-Nothing here runs yet.
+Status: pre-alpha. The product spec and the design are maintained by the maintainer
+outside this repository, so what is still unfinished is not advertised here. This
+repository holds the code, the tests and the contract that runs them.
 
 - Python 3.14, PySide6 (Qt widgets), faster-whisper, ffmpeg
 - Windows and Linux. macOS is out of scope until asked for.
@@ -16,8 +16,9 @@ Nothing here runs yet.
 
 ## Layout
 
-- `SPEC.md` product scope
-- `docs/spec/` one file per lane, each ending in numbered acceptance assertions
+- `src/subsmith/` the application, one package per stage
+- `tests/` the suite, named after the acceptance assertion it protects
+- `docs/schema/` editor schema for language profile TOML files
 - `AGENTS.md` build, test and ownership rules
 - `CONTRIBUTING.md` how to land a change
 - `make check` the contract: typecheck, lint, tests

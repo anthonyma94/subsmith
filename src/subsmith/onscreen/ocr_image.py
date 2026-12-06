@@ -122,7 +122,7 @@ def detect_boxes(
 ) -> list[DetBox]:
     """Text boxes from a DB probability map, merged per line, in reading order.
 
-    Paddle finds polygons with OpenCV and scores them inside the contour. This lane reads
+    Paddle finds polygons with OpenCV and scores them inside the contour. This package reads
     horizontal picture text, so a connected region's rectangle is the box and its mean
     probability is the score; regions on one line are merged before they reach recognition.
     """
@@ -278,7 +278,7 @@ def frame_boxes(boxes: list[DetBox], geometry: DetGeometry) -> tuple[FrameBox, .
 
 @dataclass(frozen=True, slots=True)
 class FrameBox:
-    """A box in source pixels. `to_box` converts it to the lane's persisted `Box`."""
+    """A box in source pixels. `to_box` converts it to the persisted `Box`."""
 
     x: int
     y: int

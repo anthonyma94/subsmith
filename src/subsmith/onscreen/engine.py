@@ -2,7 +2,7 @@
 
 `local` recognition is ONNX Runtime and `llm` recognition is an HTTP call; neither can run
 in CI, so both sit behind this protocol and every test uses `FakeEngine` from
-`tests/onscreen/fakes.py`. The lane talks to the protocol and never imports a runtime.
+`tests/onscreen/fakes.py`. This package talks to the protocol and never imports a runtime.
 """
 
 from __future__ import annotations

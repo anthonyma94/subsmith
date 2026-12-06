@@ -7,11 +7,13 @@ not glued into one long one.
 A card starts at the time of its first frame. It would end at its last frame, is held to
 at least 2200 ms, is never held past 8000 ms, and stops 100 ms before a later card starts
 when the two would collide. Cards that start on the same frame are on screen together, so
-the collision stop does not apply between them.
+the collision stop does not apply between them, though each of them still stops before a
+card that starts later.
 """
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -107,8 +109,15 @@ def group_cards(reads: Sequence[FrameRead]) -> tuple[Card, ...]:
         active = following
 
     ends = [_held_end(card) for card in opened]
-    for position, card in enumerate(opened[:-1]):
-        next_start = opened[position + 1].start_ms
+    # A card stops before the next card that starts strictly later. Several cards can
+    # share a start frame: they are on screen together, so none is clamped against another
+    # of the same frame, and all of them stop before a card that starts later.
+    starts = sorted({card.start_ms for card in opened})
+    for position, card in enumerate(opened):
+        later_index = bisect_right(starts, card.start_ms)
+        if later_index == len(starts):
+            continue
+        next_start = starts[later_index]
         if next_start - COLLISION_GAP_MS > card.start_ms:
             ends[position] = min(ends[position], next_start - COLLISION_GAP_MS)
 

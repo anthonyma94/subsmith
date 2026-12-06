@@ -1,4 +1,4 @@
-"""Lane 10's local engine: the manifest, the fetch script, the provider, the pixels.
+"""The local engine: the manifest, the fetch script, the provider, the pixels.
 
 OS10.6 is the provider: the engine reports the execution provider it actually used and the
 QA block carries it. OS10.7 is the model fetch: `scripts/fetch_models.sh` installs pinned

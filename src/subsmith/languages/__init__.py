@@ -1,4 +1,4 @@
-"""The languages lane: TOML profiles, the tag type and the registry."""
+"""Languages: TOML profiles, the tag type and the registry."""
 
 from __future__ import annotations
 

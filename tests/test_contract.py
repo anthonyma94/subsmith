@@ -6,10 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-ASSERTION = re.compile(r"^- [A-Z]{2,3}\d+\.\d+ ", re.MULTILINE)
-
 REQUIRED = (
-    "SPEC.md",
     "AGENTS.md",
     "README.md",
     "Makefile",
@@ -21,19 +18,6 @@ REQUIRED = (
 def test_required_files_exist() -> None:
     for name in REQUIRED:
         assert (ROOT / name).is_file(), f"missing {name}"
-
-
-def test_lane_specs_have_numbered_assertions() -> None:
-    specs = sorted((ROOT / "docs" / "spec").glob("*.md"))
-    assert specs, "no lane specs found"
-    for spec in specs:
-        hits = ASSERTION.findall(spec.read_text(encoding="utf-8"))
-        assert len(hits) >= 5, f"{spec.name} has {len(hits)} numbered assertions, want 5+"
-
-
-def test_design_doc_is_committed() -> None:
-    docs = list((ROOT / "docs" / "superpowers" / "specs").glob("*-design.md"))
-    assert docs, "no design document"
 
 
 def test_pyproject_declares_python_314() -> None:
@@ -71,7 +55,6 @@ def test_versioned_docs_hold_no_agent_or_operator_specifics() -> None:
     """The docs describe the code. Anything about a runtime, a board or a person is out."""
     docs = [
         ROOT / "README.md",
-        ROOT / "SPEC.md",
         ROOT / "AGENTS.md",
         ROOT / "CONTRIBUTING.md",
     ]

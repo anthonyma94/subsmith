@@ -1,4 +1,4 @@
-"""Values lane 10 passes around: a box, a fragment, a frame, a card.
+"""Values on-screen text passes around: a box, a fragment, a frame, a card.
 
 Pure data, checked on construction. A box that is negative, or a card whose end is before
 its start, would reach `onscreen.json` and then the cue table before anyone noticed, so
@@ -19,9 +19,23 @@ ONSCREEN_FILENAME = "onscreen.json"
 CardKind = Literal["graphic", "attribution"]
 CARD_KINDS: tuple[CardKind, ...] = ("graphic", "attribution")
 
-# The markers that make a card an attribution. Matched case-insensitively; `Video:` keeps
-# its colon because a bare "video" is an ordinary word and not a credit.
-ATTRIBUTION_MARKERS: tuple[str, ...] = ("출처", "Source", "Credit", "Photo", "Video:")
+# The words a credit label is built from. A label is one or more of them in sequence:
+# `Photo`, `Photo Credit`, `Image Source`, `자료 출처`, `사진제공`. A label only marks the
+# card as a credit when the credited party follows it, so `Resource Center` and
+# `Photo Zone` stay graphics.
+ATTRIBUTION_WORDS: tuple[str, ...] = (
+    "Photo",
+    "Video",
+    "Credit",
+    "Source",
+    "Image",
+    "출처",
+    "제공",
+    "사진",
+    "자료",
+    "영상",
+    "이미지",
+)
 
 
 def _reject_unknown(data: Mapping[str, Any], allowed: tuple[str, ...], where: str) -> None:
@@ -68,7 +82,7 @@ def _confidence(value: object, name: str) -> float:
 
 @dataclass(frozen=True, slots=True)
 class Box:
-    """A text region in source pixels: x, y, width, height (lane 10 outputs)."""
+    """A text region in source pixels: x, y, width, height (on-screen output)."""
 
     x: int
     y: int
@@ -139,7 +153,7 @@ class Fragment:
 class Frame:
     """One sampled picture: when it was taken, its size, and its packed RGB pixels.
 
-    The pixels stay opaque to this lane. It exists so the fake frame source and a real
+    The pixels stay opaque to this package. It exists so the fake frame source and a real
     extractor behind the same protocol return the same value (OS10.8).
     """
 
@@ -170,7 +184,7 @@ class Frame:
 class Card:
     """One on-screen text card: what it said, how long it was held, and where it was.
 
-    This is one record of `onscreen.json`, in the field order lane 10 writes it.
+    This is one record of `onscreen.json`, in the field order this package writes it.
     """
 
     start_ms: int
@@ -210,14 +224,6 @@ class Card:
             )
         if self.kind not in CARD_KINDS:
             raise FieldError(f"card.kind must be one of {CARD_KINDS}, got {self.kind!r}")
-
-    @property
-    def duration_ms(self) -> int:
-        return self.end_ms - self.start_ms
-
-    @property
-    def is_attribution(self) -> bool:
-        return self.kind == "attribution"
 
     def to_dict(self) -> dict[str, Any]:
         return {
