@@ -46,7 +46,8 @@ class FakeHub:
     def json(self, url: str) -> Any:
         self.calls.append(url)
         if "/revision/" in url:
-            return {"sha": COMMIT}
+            revision = url.rsplit("/revision/", 1)[1]
+            return {"sha": revision.ljust(40, "0")}
         rows = []
         for name, data in self.files.items():
             entry: dict[str, Any] = {"path": name, "size": len(data)}
@@ -224,9 +225,10 @@ def test_the_lfs_metadata_supplies_the_hash_without_a_download() -> None:
         len(b"the onnx bytes"),
     )
     assert [row.role for row in rows] == ["rec", "rec-config"]
+    resolved = "5c6f574".ljust(40, "0")
     assert hub.reads == [
         "https://huggingface.co/PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx/resolve/"
-        f"{COMMIT}/inference.yml"
+        f"{resolved}/inference.yml"
     ], "only the non-LFS file is fetched"
 
 
@@ -270,6 +272,41 @@ def test_the_lock_is_rendered_in_a_stable_order() -> None:
 
     assert first == second
     assert first.index('model = "alpha"') < first.index('model = "zeta"')
+
+
+def test_an_unknown_key_in_a_pin_is_refused(tmp_path: Path) -> None:
+    path = source_file(
+        tmp_path,
+        '[models.a]\nrepo = "o/a_mobile_rec@abcdef1"\nrole = "rec"\nvariantt = "server"\n'
+        '[detectors]\nmobile = "a"\n',
+    )
+
+    with pytest.raises(ModelError, match="has unknown key variantt"):
+        load_source(path)
+
+
+def test_an_unknown_table_is_refused(tmp_path: Path) -> None:
+    path = source_file(
+        tmp_path,
+        '[models.a]\nrepo = "o/a_mobile_rec@abcdef1"\nrole = "rec"\n'
+        '[detectors]\nmobile = "a"\n[mirrors]\nx = "y"\n',
+    )
+
+    with pytest.raises(ModelError, match="unknown table mirrors"):
+        load_source(path)
+
+
+def test_a_resolved_commit_the_pin_is_not_a_prefix_of_is_refused() -> None:
+    class WrongCommit(FakeHub):
+        def json(self, url: Any) -> Any:
+            if "/revision/" in url:
+                return {"sha": COMMIT}
+            return super().json(url)
+
+    hub = WrongCommit({"inference.onnx": b"x", "inference.yml": b"y"})
+
+    with pytest.raises(ModelError, match="which it is not a prefix of"):
+        resolve(rec_source(revision="bbbbbbb"), hub)
 
 
 def test_writing_and_checking_the_lock(tmp_path: Path) -> None:

@@ -105,7 +105,7 @@ class OnnxOcrEngine:
             if not path.is_file() or path.stat().st_size == 0:
                 raise ModelError(
                     f"the on-screen model {path} is not installed; "
-                    "run `subsmith-cli models fetch` to download it"
+                    "run `subsmith-cli models install` to download it"
                 )
         self._dictionary = read_dictionary(config_path)
 

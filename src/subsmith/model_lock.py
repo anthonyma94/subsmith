@@ -83,6 +83,10 @@ def load_source(path: Path | None = None) -> tuple[SourceModel, ...]:
     except tomllib.TOMLDecodeError as exc:
         raise ModelError(f"{project} is not valid TOML: {exc}") from exc
 
+    unknown = sorted(set(data) - {"models", "detectors"})
+    if unknown:
+        raise ModelError(f"{project}: unknown table {', '.join(unknown)}")
+
     authored = data.get("models", {})
     if not isinstance(authored, dict) or not authored:
         raise ModelError(f"{project} has no [models] entries")
@@ -114,6 +118,9 @@ def _source_model(project: Path, model: str, entry: object) -> SourceModel:
         raise ModelError(f"{project}: {model!r} is not a model id")
     if not isinstance(entry, dict):
         raise ModelError(f"{project}: {model} is not a table")
+    unknown = sorted(set(entry) - {"repo", "role", "variant", "paths"})
+    if unknown:
+        raise ModelError(f"{project}: {model} has unknown key {', '.join(unknown)}")
     pin = entry.get("repo")
     if not isinstance(pin, str):
         raise ModelError(f"{project}: {model}.repo must be 'owner/repo@revision'")
@@ -161,6 +168,10 @@ def resolve(model: SourceModel, fetcher: Fetcher) -> tuple[ModelSpec, ...]:
     revision = info["sha"]
     if not COMMIT.match(revision):
         raise ModelError(f"{model.repo}@{model.revision} resolved to {revision!r}")
+    if not revision.startswith(model.revision.lower()):
+        raise ModelError(
+            f"{model.repo}@{model.revision} resolved to {revision}, which it is not a prefix of"
+        )
 
     tree = fetcher.json(f"{api}/tree/{revision}")
     if not isinstance(tree, list):

@@ -13,7 +13,9 @@ from typing import Any, BinaryIO
 
 import pytest
 
+from subsmith import models as models_module
 from subsmith.cli import main
+from subsmith.models import ModelError
 from subsmith.paths import app_paths
 
 REPO = Path(__file__).resolve().parents[1]
@@ -36,7 +38,8 @@ class FakeHub:
 
     def json(self, url: str) -> Any:
         if "/revision/" in url:
-            return {"sha": COMMIT}
+            revision = url.rsplit("/revision/", 1)[1]
+            return {"sha": revision.ljust(40, "0")}
         repo = url.split("/api/models/", 1)[1].split("/tree/", 1)[0]
         paths = ("inference.onnx",) if "_det_" in repo else ("inference.onnx", "inference.yml")
         return [
@@ -123,6 +126,66 @@ def test_models_install_refuses_a_language_the_registry_does_not_carry(
 
     assert code == 1
     assert "no language profile for 'ja'" in capsys.readouterr().err
+
+
+def staged_lock(tmp_path: Path) -> Path:
+    """A lock whose files sit beside it, addressed by file:// so no network is needed."""
+    det = ("ppocrv5_mobile_det", "det", "det.onnx")
+    rec = ("korean_mobile", "rec", "rec.onnx")
+    config = ("korean_mobile", "rec-config", "rec.yml")
+    rows = []
+    for model, role, name in (det, rec, config):
+        data = payload(model, name)
+        path = tmp_path / "payload" / name
+        place(path.parent, name, data)
+        rows.append(
+            "[[file]]\n"
+            f'model = "{model}"\n'
+            'variant = "mobile"\n'
+            f'role = "{role}"\n'
+            f'filename = "{name}"\n'
+            f'sha256 = "{sha(data)}"\n'
+            f"size = {len(data)}\n"
+            f'url = "{path.as_uri()}"\n'
+        )
+    lock = tmp_path / "models.lock"
+    lock.write_text("# a staged lock\n" + "".join(rows), encoding="utf-8")
+    return lock
+
+
+def test_models_install_without_a_source_installs_from_the_packaged_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    lock = staged_lock(tmp_path)
+    empty = tmp_path / "cwd"
+    empty.mkdir()
+    monkeypatch.chdir(empty)
+    monkeypatch.setattr(models_module, "lock_path", lambda: lock)
+
+    code = main(["models", "install", "--lang", "ko", "--models-dir", str(tmp_path / "models")])
+
+    captured = capsys.readouterr()
+    assert code == 0, captured.err
+    assert "cannot read the model source" not in captured.err
+    assert captured.out.count("installed") == 3
+
+
+def test_models_install_without_a_source_or_lock_names_the_missing_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    empty = tmp_path / "cwd"
+    empty.mkdir()
+    monkeypatch.chdir(empty)
+
+    def missing() -> Path:
+        raise ModelError("no model lock is installed; reinstall subsmith")
+
+    monkeypatch.setattr(models_module, "lock_path", missing)
+
+    code = main(["models", "install", "--lang", "ko", "--models-dir", str(tmp_path / "models")])
+
+    assert code == 1
+    assert "no model lock is installed" in capsys.readouterr().err
 
 
 def test_models_status_verifies_the_bytes_against_the_lock(

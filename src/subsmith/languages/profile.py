@@ -116,7 +116,7 @@ class Codes(BaseModel):
 class OnscreenOcr(BaseModel):
     """The local recognisers this language may use, in preference order.
 
-    Names refer to `subsmith/models.manifest`. A language lists every build it can use and
+    Names refer to the pins in `models.toml`. A language lists every build it can use and
     the machine picks the variant: the server sized recogniser when an accelerator is
     present, the mobile one otherwise. An empty list is a statement that the language has no
     local recogniser, which the engine refuses by name instead of guessing.

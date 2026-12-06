@@ -125,28 +125,30 @@ def _check_references(source: Path, models: Sequence[str], detectors: Sequence[s
 
 def _install(arguments: argparse.Namespace, fetcher: Fetcher | None) -> int:
     directory = _directory(arguments.models_dir)
-    lock = Path(arguments.lock) if arguments.lock else Path(LOCK_FILENAME)
-    # An explicit --lock means "install from this", which is what tests and an installed app
-    # do. Otherwise a checkout regenerates the lock from models.toml before installing.
+    explicit = Path(arguments.lock) if arguments.lock else None
+    # Regeneration is signalled by a source being present, not by a flag being absent, so
+    # the same command works in an installed app where no `models.toml` ships. An explicit
+    # --lock installs from that file and skips regeneration, which is what a test does.
     if arguments.source:
         source: Path | None = Path(arguments.source)
-    elif arguments.lock:
+    elif explicit is not None:
         source = None
     else:
-        source = Path(SOURCE_FILENAME)
+        candidate = Path(SOURCE_FILENAME)
+        source = candidate if candidate.is_file() else None
 
+    lock = explicit
     if source is not None:
-        if not source.is_file():
-            raise ModelError(f"cannot read the model source at {source}")
         authored = load_source(source)
         _check_references(source, [model.model for model in authored], detector_ids(source))
         rows = build_lock(authored, fetcher=fetcher)
-        write_lock(lock, rows)
-        print(f"lock {lock}: {len(rows)} files")
+        target = explicit or source.with_name(LOCK_FILENAME)
+        write_lock(target, rows)
+        lock = target
+        print(f"lock {target}: {len(rows)} files")
 
     server = prefer_server() if arguments.server is None else arguments.server
     variant = "server" if server else "mobile"
-    explicit_lock = Path(arguments.lock) if arguments.lock else None
     for profile in _profiles(arguments.lang):
         if not profile.onscreen.recognisers:
             print(f"{profile.tag}: no local recogniser")
@@ -156,7 +158,7 @@ def _install(arguments: argparse.Namespace, fetcher: Fetcher | None) -> int:
             profile.onscreen.recognisers,
             directory,
             server=server,
-            lock=explicit_lock,
+            lock=lock,
         )
         pending = [spec for spec in files.specs if not spec.matches(directory / spec.filename)]
         if pending:
