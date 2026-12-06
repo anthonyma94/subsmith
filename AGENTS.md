@@ -47,7 +47,7 @@ The shared coding standards are the default; this section records only what is t
 | contract | `AGENTS.md`, `Makefile`, `scripts/check.sh` | the acceptance assertions live outside this repo; changing one needs maintainer agreement |
 | pipeline | `src/subsmith/pipeline/`, `tests/pipeline/` | pure functions, no Qt imports |
 | onscreen | `src/subsmith/onscreen/`, `tests/onscreen/` | OCR adapters behind a protocol; models are fetched, never committed |
-| languages | `src/subsmith/languages/` | one TOML file per language under `profiles/`, named by its tag, plus the loader and registry; data only in the files |
+| languages | `src/subsmith/languages/` | one module per language under `profiles/`, named by its tag; data and per-language rules live there |
 | worker | `src/subsmith/worker/` | process boundary, JSON-lines protocol |
 | ui | `src/subsmith/ui/` | Qt widgets only, no pipeline logic |
 | packaging | `packaging/`, `.github/workflows/`, `flake.nix` | release artifacts |
@@ -70,11 +70,13 @@ The shared coding standards are the default; this section records only what is t
 - No silent truncation. Every trim and every condense is logged with its cue id.
 - No network in tests. Speech and translation go behind protocols with fakes.
 - Never commit a model file, an audio file, or a generated SRT.
-- A user-editable TOML names its JSON Schema with a `#:schema` directive on its first
-  line, and CI validates it. TOML has no schema key of its own, so the directive is a
-  comment that editors read and the loader ignores.
-- A language profile is named by its canonical lowercase BCP 47 tag, and the tag is its
-  identity: filenames, settings keys and deliverables all use it. The only codes a profile
-  stores are the ones that differ from the tag, under `[codes]`: `whisper` for the model's
+- A language profile is a Python module under `src/subsmith/languages/profiles/`, named by
+  its canonical lowercase BCP 47 tag with `-` written as `_` (`zh_hant.py`). The module
+  declares its tag and the registry refuses one that disagrees with the name. The only
+  codes a profile stores are the ones that differ from the tag: `whisper` for the model's
   token and `aliases` for the spellings containers write. No ISO code is stored.
+- Core stages are language-agnostic: no per-language vocabulary, script literal or language
+  name in `src/subsmith/pipeline/` or `src/subsmith/onscreen/`. A stage whose rules differ
+  per language reads them from the source or target profile, and a rule that needs code
+  lives beside the profile that supplies it.
 - Never push to the default branch. Branch, push, open a PR, a human merges.

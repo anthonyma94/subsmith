@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from subsmith.cli import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, build_translator, load_job, main
-from subsmith.languages.profile import load_pair
+from subsmith.languages import load_pair
 from subsmith.pipeline.glossary import NominatedTerm
 from subsmith.pipeline.openai_client import OpenAIChatClient, OpenAITranslator
 from subsmith.pipeline.types import JobConfig
