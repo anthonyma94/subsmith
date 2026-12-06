@@ -220,6 +220,14 @@ def test_build_falls_back_to_the_source_text_when_a_translation_is_missing() -> 
     assert drafts[0].text == "You came early."
 
 
+def test_fit_takes_the_cue_edges_from_the_words_not_the_segment() -> None:
+    # FT5.4: the segment ends 700 ms after its last word; the cue must not carry that.
+    source = segment(1, "You came early.", EARLY_WORDS, end_ms=2800)
+    result = fit_cues([source], {1: "You came early."}, POLICY)
+    cue = result.cues[0]
+    assert (cue.start_ms, cue.end_ms) == (EARLY_WORDS[0].start_ms, EARLY_WORDS[-1].end_ms)
+
+
 def test_build_sorts_by_word_start_and_clamps_an_overlap_by_moving_only_the_end() -> None:
     first = segment(
         1,
