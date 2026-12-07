@@ -141,9 +141,15 @@ def _install(arguments: argparse.Namespace, fetcher: Fetcher | None) -> int:
     if source is not None:
         authored = load_source(source)
         _check_references(source, [model.model for model in authored], detector_ids(source))
-        rows = build_lock(authored, fetcher=fetcher)
+        try:
+            rows = build_lock(authored, fetcher=fetcher)
+        except OSError as exc:
+            raise ModelError(f"cannot resolve the pins in {source}: {exc}") from exc
         target = explicit or source.with_name(LOCK_FILENAME)
-        write_lock(target, rows)
+        try:
+            write_lock(target, rows)
+        except OSError as exc:
+            raise ModelError(f"cannot write {target}: {exc}") from exc
         lock = target
         print(f"lock {target}: {len(rows)} files")
     elif lock is None:

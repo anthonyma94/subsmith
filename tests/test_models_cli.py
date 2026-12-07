@@ -10,6 +10,7 @@ import hashlib
 import io
 from pathlib import Path
 from typing import Any, BinaryIO
+from urllib.error import URLError
 
 import pytest
 
@@ -233,6 +234,55 @@ def test_models_install_without_a_source_or_lock_names_the_missing_lock(
 
     assert code == 1
     assert "no model lock is installed" in capsys.readouterr().err
+
+
+def test_models_install_refuses_cleanly_when_the_resolver_is_unreachable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class Offline:
+        def json(self, url: str) -> Any:
+            raise URLError("connection refused")
+
+        def read(self, url: str) -> BinaryIO:
+            raise URLError("connection refused")
+
+    source = tmp_path / "models.toml"
+    source.write_bytes((REPO / "models.toml").read_bytes())
+    monkeypatch.setattr(models_cli, "source_path", lambda: source)
+
+    code = main(
+        ["models", "install", "--lang", "ko", "--models-dir", str(tmp_path / "models")],
+        fetcher=Offline(),
+    )
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "cannot resolve the pins in" in captured.err
+    assert "Traceback" not in captured.err
+    assert not source.with_name("models.lock").exists()
+
+
+def test_models_install_refuses_cleanly_when_the_lock_cannot_be_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = tmp_path / "models.toml"
+    source.write_bytes((REPO / "models.toml").read_bytes())
+    monkeypatch.setattr(models_cli, "source_path", lambda: source)
+
+    def refused(path: Path, rows: Any) -> None:
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(models_cli, "write_lock", refused)
+
+    code = main(
+        ["models", "install", "--lang", "ko", "--models-dir", str(tmp_path / "models")],
+        fetcher=FakeHub(),
+    )
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "cannot write" in captured.err
+    assert "Traceback" not in captured.err
 
 
 def test_models_status_verifies_the_bytes_against_the_lock(

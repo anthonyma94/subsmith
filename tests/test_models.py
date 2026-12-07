@@ -31,6 +31,7 @@ from subsmith.models import (
     ocr_models,
     ocr_status,
     prefer_server,
+    source_path,
 )
 from subsmith.paths import app_paths
 
@@ -573,6 +574,16 @@ def test_ensure_ocr_asks_the_machine_for_the_bigger_build(tmp_path: Path) -> Non
 
 
 # --- status ------------------------------------------------------------------------------
+
+
+def test_source_path_finds_the_checkout_from_any_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = source_path()
+    monkeypatch.chdir(tmp_path)
+
+    assert before == REPO / "models.toml"
+    assert source_path() == before, "the answer must not depend on the working directory"
 
 
 def test_status_reports_missing_files_without_downloading(tmp_path: Path) -> None:
