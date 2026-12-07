@@ -12,7 +12,13 @@ import pytest
 
 from subsmith.languages import profiles as profile_package
 from subsmith.languages.attribution import WordAttribution
-from subsmith.languages.profile import Codes, LanguageProfile, ProfileError, PromptRules
+from subsmith.languages.profile import (
+    Codes,
+    LanguageProfile,
+    OnscreenOcr,
+    ProfileError,
+    PromptRules,
+)
 from subsmith.languages.profiles import REGISTRY, LanguageRegistry, load_pair
 from subsmith.languages.profiles._defaults import CUE_DEFAULTS
 from subsmith.languages.tags import Tag
@@ -35,6 +41,7 @@ def make_profile(
         cue=CUE_DEFAULTS,
         codes=Codes(aliases=aliases),
         attribution=None,
+        onscreen=OnscreenOcr(recognisers=()),
     )
 
 

@@ -1,7 +1,7 @@
 """Korean: the source profile for the first shipped pair."""
 
 from subsmith.languages.attribution import WordAttribution
-from subsmith.languages.profile import Codes, LanguageProfile, PromptRules
+from subsmith.languages.profile import Codes, LanguageProfile, OnscreenOcr, PromptRules
 from subsmith.languages.profiles._defaults import CUE_DEFAULTS, LATIN_CREDIT_WORDS
 from subsmith.languages.tags import Tag
 
@@ -29,6 +29,9 @@ PROFILE = LanguageProfile(
         words=LATIN_CREDIT_WORDS + KOREAN_CREDIT_WORDS,
         space_separated=KOREAN_SPACE_SEPARATED,
     ),
+    # Paddle ships no server sized Korean recogniser, so this is the one build, on every
+    # machine. The accelerator still buys the server detector and a faster session.
+    onscreen=OnscreenOcr(recognisers=("korean_mobile",)),
 )
 
 __all__ = ["KOREAN_CREDIT_WORDS", "KOREAN_SPACE_SEPARATED", "PROFILE", "SOURCE_RULES"]

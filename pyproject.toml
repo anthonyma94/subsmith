@@ -11,6 +11,8 @@ dependencies = [
     # faster-whisper 1.2.1 calls av.open(..., metadata_errors=...), which av 19 removed.
     # A bound, not a pin: drop it when faster-whisper's own floor moves past av 18.
     "av<19",
+    "numpy>=2.0",
+    "onnxruntime>=1.20",
     "openai",
     "pydantic",
     "platformdirs",
@@ -38,6 +40,12 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/subsmith"]
 
+# The generated lock is data the installed app reads, so a wheel must carry it. It is
+# authored at the repository root as `models.lock` and mapped inside the package here,
+# because a file outside the package is not installed (OS10.7).
+[tool.hatch.build.targets.wheel.force-include]
+"models.lock" = "subsmith/models.lock"
+
 [tool.ruff]
 line-length = 100
 target-version = "py314"
@@ -53,6 +61,16 @@ no_implicit_optional = true
 check_untyped_defs = true
 disallow_untyped_defs = true
 files = ["src"]
+
+# onnxruntime ships no type information; the engine talks to it through a Protocol.
+[[tool.mypy.overrides]]
+module = ["onnxruntime", "onnxruntime.*"]
+ignore_missing_imports = true
+
+# faster-whisper's download helper is not typed and the package carries no marker for it.
+[[tool.mypy.overrides]]
+module = ["faster_whisper.utils"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
