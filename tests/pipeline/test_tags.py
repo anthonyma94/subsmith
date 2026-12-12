@@ -42,6 +42,27 @@ def test_language_subtag_and_display_case_are_derived() -> None:
     assert tag.display == "zh-Hant"
 
 
+@pytest.mark.parametrize(
+    ("raw", "script", "region", "subtags"),
+    [
+        ("en", None, None, ()),
+        ("zh-hant", "hant", None, ("hant",)),
+        ("pt-br", None, "br", ("br",)),
+        ("zh-hant-tw", "hant", "tw", ("hant", "tw")),
+        ("es-419", None, "419", ("419",)),
+    ],
+)
+def test_script_and_region_are_derived_from_the_subtags(
+    raw: str, script: str | None, region: str | None, subtags: tuple[str, ...]
+) -> None:
+    """The resolver asks a tag whether it carries a variety, so the parts are read once here."""
+    tag = Tag(raw)
+
+    assert tag.subtags == subtags
+    assert tag.script == script
+    assert tag.region == region
+
+
 def test_a_pydantic_field_of_type_tag_is_validated_and_canonical() -> None:
     class Example(BaseModel):
         tag: Tag

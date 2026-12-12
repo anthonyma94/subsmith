@@ -6,7 +6,8 @@ does not break a hard-coded list, while a duplicate, a misnamed module or a brok
 still fails.
 """
 
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
+from typing import cast
 
 import pytest
 
@@ -52,7 +53,31 @@ def test_every_shipped_profile_is_registered_and_folds_case(tag: str) -> None:
 
 
 def test_the_shipped_set_is_every_module_in_the_package() -> None:
-    assert REGISTRY.supported() == tuple(sorted(SHIPPED))
+    """The module name is the tag with `-` written as `_`, so the two sets must agree."""
+    assert REGISTRY.supported() == tuple(sorted(stem.replace("_", "-") for stem in SHIPPED))
+
+
+@pytest.mark.parametrize("module", profile_package.MODULES)
+def test_every_shipped_module_is_named_for_its_tag(module: ModuleType) -> None:
+    """LG11.1: the file name is the canonical tag, already lowercase, hyphens as underscores."""
+    profile = cast(LanguageProfile, module.PROFILE)
+    stem = module.__name__.rsplit(".", 1)[-1]
+
+    assert stem == str(profile.tag).replace("-", "_")
+    assert Tag(str(profile.tag)) == profile.tag
+
+
+def test_a_module_for_a_regional_tag_loads_from_its_underscored_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    regional = SimpleNamespace(
+        __name__="subsmith.languages.profiles.zh_hant", PROFILE=make_profile("zh-hant")
+    )
+    monkeypatch.setattr(profile_package, "MODULES", (regional,))
+
+    registry = LanguageRegistry.load()
+
+    assert registry.supported() == ("zh-hant",)
 
 
 def test_every_alias_resolves_to_the_profile_that_claims_it() -> None:
