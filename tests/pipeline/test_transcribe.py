@@ -176,6 +176,14 @@ def test_a_segment_with_neither_text_nor_words_is_skipped() -> None:
     assert segments[0].text == "yes"
 
 
+def test_a_non_empty_segment_without_word_times_is_a_transcription_error() -> None:
+    # TR2.2: cue edges come from word times, so a segment the recognizer timed but did
+    # not word-time cannot be carried. Refusing it here names the cause instead of
+    # leaving a segment whose only times are the ones the fit stage must not use.
+    with pytest.raises(TranscriptionError, match="word time"):
+        transcribe_once([raw_segment(1.0, 2.0, " hello there")])
+
+
 def test_an_empty_recognition_returns_an_empty_list() -> None:
     segments, _ = transcribe_once([])
     assert segments == []
@@ -217,6 +225,14 @@ def test_the_request_carries_word_timestamps_no_context_and_the_hotword_line() -
 def test_no_hotwords_means_no_hotword_argument() -> None:
     _, model = transcribe_once([raw_segment(0.0, 1.0, " hi", (" hi", 0.0, 1.0))])
     assert model.calls[0][1]["hotwords"] is None
+
+
+def test_the_request_drops_non_speech_before_the_decoder_runs() -> None:
+    # TR2.4: on speech-free audio the recognizer fabricates a segment it is confident
+    # about (measured on large-v3: avg_logprob -0.31 to -0.50), so the filter has to run
+    # before decoding. The VAD model ships inside faster-whisper, so this needs no fetch.
+    _, model = transcribe_once([raw_segment(0.0, 1.0, " hi", (" hi", 0.0, 1.0))])
+    assert model.calls[0][1]["vad_filter"] is True
 
 
 def test_progress_is_reported_once_per_segment() -> None:

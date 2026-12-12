@@ -1,9 +1,9 @@
 """Transcribe: faster-whisper behind the `Transcriber` protocol.
 
-The adapter owns three decisions a real run depends on: which device it
-resolves to (TR2.5), how the recognizer's float seconds become the word times every cue
-edge derives from (TR2.2), and what it asks the model for (beam, word timestamps, the
-glossary as hotwords on the second pass, TR2.6).
+The adapter owns four decisions a real run depends on: which device it resolves to
+(TR2.5), how the recognizer's float seconds become the word times every cue edge derives
+from (TR2.2), what it asks the model for (beam, word timestamps, the glossary as hotwords
+on the second pass, TR2.6), and that speech-free audio produces no segment at all (TR2.4).
 
 Nothing else in the pipeline imports `faster_whisper`: the package is imported on first
 use, only when no model factory was injected, so `make check` needs neither weights nor
@@ -29,6 +29,17 @@ CUDA_COMPUTE_TYPE = "float16"
 # 30 s clip, and fewer makes the CPU path needlessly slow.
 DEFAULT_CPU_THREADS = 8
 BEAM_SIZE = 5
+
+# TR2.4: speech-free audio must yield no segment. Measured on `large-v3`, the job default:
+# digital silence, white noise at -50 and -40 dBFS and a 440 Hz tone each came back with
+# one fabricated but word-timed segment whose own confidence was high (avg_logprob -0.31
+# to -0.50), so the recognizer's `no_speech_threshold` cannot be the witness: its skip rule
+# fires only when the log-probability is poor as well. Silero VAD is a second model that
+# decides before decoding, and it ships inside the package
+# (`faster_whisper/assets/silero_vad_v6.onnx`), so nothing is fetched at run time and the
+# offline suite can rely on it. On speech it changed nothing: three fixtures kept the same
+# segments, text, word times and probabilities with the filter on.
+VAD_FILTER = True
 
 _MILLI = 1000
 
@@ -146,6 +157,9 @@ class FasterWhisperTranscriber:
             # Off for the raw pass: a repeated line feeds itself back into the next window.
             condition_on_previous_text=False,
             hotwords=", ".join(terms) if terms else None,
+            # TR2.4: voice-activity detection drops non-speech before the decoder runs, so
+            # a silent or music-only file cannot come back with a fabricated segment.
+            vad_filter=VAD_FILTER,
         )
         recognized: list[Segment] = []
         for raw in segments:
@@ -176,6 +190,14 @@ class FasterWhisperTranscriber:
             return None
         start_ms = _milliseconds(getattr(raw, "start", 0.0))
         end_ms = _milliseconds(getattr(raw, "end", 0.0))
+        if text and not words:
+            # TR2.2: a cue edge comes from a word time, so a segment the recognizer timed
+            # but did not word-time cannot be carried: the only times it has are the ones
+            # the fit stage must not use.
+            raise TranscriptionError(
+                f"the recognizer returned a segment at {start_ms} ms with text but no word"
+                f" times: {text!r}"
+            )
         if words:
             # TR2.2: the word is the accurate boundary, so a segment that misses one is
             # widened to cover it rather than having the word clamped or dropped.
@@ -205,6 +227,7 @@ __all__ = [
     "CUDA_COMPUTE_TYPE",
     "DEFAULT_CPU_THREADS",
     "DEVICES",
+    "VAD_FILTER",
     "FasterWhisperTranscriber",
     "TranscriptionError",
     "cuda_device_count",

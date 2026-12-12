@@ -15,15 +15,26 @@ import json
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 from subsmith.languages import load_pair
 from subsmith.paths import JobLock
-from subsmith.pipeline.glossary import GlossaryEntry, NominatedTerm, load_glossary
+from subsmith.pipeline.glossary import (
+    GLOSSARY_FILENAME,
+    Glossary,
+    GlossaryEntry,
+    NominatedTerm,
+    load_glossary,
+    write_glossary,
+)
+from subsmith.pipeline.output import CUES_FILENAME, QA_FILENAME, SEGMENTS_FILENAME
 from subsmith.pipeline.run import EmptyTranscriptError, RunError, RunResult, merge_passes, run_job
 from subsmith.pipeline.srt import SrtExistsError
-from subsmith.pipeline.types import JobConfig, Segment
+from subsmith.pipeline.transcribe import FasterWhisperTranscriber
+from subsmith.pipeline.types import PASS_ONE, PASS_TWO, JobConfig, Segment
 from tests.fakes import (
     GOLDEN_SEGMENTS,
     GOLDEN_SEGMENTS_PASS_TWO,
@@ -152,6 +163,36 @@ def test_probe_json_records_the_device_and_model_that_ran(source: Path, tmp_path
     assert probe["audio_start_time_ms"] == 400
 
 
+def test_probe_json_names_the_device_that_was_chosen_not_the_one_requested(
+    source: Path, tmp_path: Path
+) -> None:
+    # TR2.5: the file records what ran. A job asking for `auto` on a machine without CUDA
+    # must read `cpu`; `auto` in the file would be the request echoed back, not an answer.
+    raw = SimpleNamespace(
+        start=0.0,
+        end=1.0,
+        text=" hello",
+        words=[SimpleNamespace(word=" hello", start=0.0, end=1.0)],
+    )
+
+    class OneSegment:
+        def transcribe(self, audio: str, **options: object) -> tuple[Any, Any]:
+            return iter([raw]), SimpleNamespace(duration=1.0, language="ko")
+
+    transcriber = FasterWhisperTranscriber(
+        "tiny", device="auto", cuda_devices=0, model_factory=lambda *args, **kwargs: OneSegment()
+    )
+    result = run_job(
+        make_job(source, tmp_path, device="auto"),
+        transcriber=transcriber,
+        translator=FakeTranslator(),
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+    )
+    probe = read_json(result.job.job_dir / "probe.json")
+    assert (probe["device"], probe["model"]) == ("cpu", "tiny")
+
+
 # --- The second pass and the glossary -------------------------------------------------
 
 
@@ -205,6 +246,44 @@ def test_a_pass_two_disagreement_keeps_the_pass_two_spelling() -> None:
     assert disagreements == (2,)
 
 
+def test_pass_two_spells_one_glossary_name_the_same_way_in_every_segment(
+    source: Path, tmp_path: Path
+) -> None:
+    # TR2.6: the glossary pass is there so one name reads one way everywhere. Pass one
+    # hears it two ways; pass two, given the term as a hotword, writes it the same in both
+    # segments, and the merged transcript carries no trace of either mishearing.
+    job = make_job(source, tmp_path)
+    job.job_dir.mkdir(parents=True, exist_ok=True)
+    write_glossary(
+        job.job_dir / GLOSSARY_FILENAME, Glossary((GlossaryEntry("민준", "Minjun", "name"),))
+    )
+    misheard = (
+        replace(GOLDEN_SEGMENTS[0], text="민중아, 오늘은 진짜 일찍 왔네요."),
+        replace(GOLDEN_SEGMENTS[1], text="민쥰이 무슨 일 있어서 그래요?"),
+        GOLDEN_SEGMENTS[2],
+    )
+    corrected = (
+        replace(misheard[0], text="민준아, 오늘은 진짜 일찍 왔네요."),
+        replace(misheard[1], text="민준이가 무슨 일 있어서 그래요?"),
+        misheard[2],
+    )
+    transcriber = FakeTranscriber(misheard, segments_pass_two=corrected)
+
+    result = run_job(
+        job,
+        transcriber=transcriber,
+        translator=FakeTranslator(),
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+    )
+
+    spoken = [segment.text for segment in result.segments]
+    assert [text.count("민준") for text in spoken] == [1, 1, 0]
+    assert not any("민중" in text or "민쥰" in text for text in spoken)
+    assert [segment.pass_index for segment in result.segments] == [PASS_TWO, PASS_TWO, PASS_ONE]
+    assert transcriber.calls[1].hotwords == ("민준",)
+
+
 def test_a_pass_two_with_a_different_segment_count_is_not_merged_word_by_word() -> None:
     merged, disagreements = merge_passes(GOLDEN_SEGMENTS, GOLDEN_SEGMENTS[:1])
     assert merged == GOLDEN_SEGMENTS
@@ -249,10 +328,13 @@ def test_the_overwrite_flag_preserves_the_previous_file_as_bak(
 # --- TR2.4: no speech is a named failure ----------------------------------------------
 
 
-def test_a_fixture_with_no_speech_fails_by_name_and_writes_no_srt(
+def test_a_silent_fixture_yields_no_segments_and_fails_by_name_before_any_output(
     source: Path, tmp_path: Path
 ) -> None:
+    # TR2.4: recognition returned nothing, so there is no segment and no cue. The job names
+    # the cause and stops before it writes a file a person could mistake for a subtitle.
     job = make_job(source, tmp_path)
     with pytest.raises(EmptyTranscriptError, match=r"input\.mkv"):
         run(job, segments=())
-    assert not (job.job_dir / "input.en.srt").exists()
+    for name in (SEGMENTS_FILENAME, CUES_FILENAME, QA_FILENAME, "input.en.srt"):
+        assert not (job.job_dir / name).exists(), name

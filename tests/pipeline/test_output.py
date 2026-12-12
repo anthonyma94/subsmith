@@ -8,19 +8,23 @@ and the glossary audit (GL3.4).
 
 from __future__ import annotations
 
+import json
 import math
 import wave
 from array import array
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from subsmith.pipeline.output import (
+    SEGMENTS_FILENAME,
     first_speech_onset_ms,
     glossary_audit,
     measure_qa,
+    write_artifacts,
 )
-from subsmith.pipeline.types import Adjustment, Cue, Segment, Word
+from subsmith.pipeline.types import PASS_ONE, PASS_TWO, Adjustment, Cue, Segment, Word
 
 
 def segment(id: int, text: str, *words: tuple[str, int, int]) -> Segment:
@@ -175,3 +179,37 @@ def test_silence_has_no_onset(tmp_path: Path) -> None:
         stream.setframerate(16_000)
         stream.writeframes(bytes(2 * 16_000))
     assert first_speech_onset_ms(path) is None
+
+
+# --- TR2.1, TR2.3: the written segments.json ------------------------------------------
+
+
+def written_records(directory: Path) -> list[dict]:
+    payload = json.loads((directory / SEGMENTS_FILENAME).read_text(encoding="utf-8"))
+    return payload["segments"]
+
+
+def test_segments_json_validates_against_the_segment_schema(tmp_path: Path) -> None:
+    # TR2.1: the file is the record of what was recognized, so every entry has to satisfy
+    # the segment schema: an ordered span, and words inside it. `Segment.from_dict` is the
+    # schema; a record it refuses would be one a later stage cannot read back.
+    write_artifacts(tmp_path, segments=SEGMENTS, cues=())
+    records = written_records(tmp_path)
+    assert [record["id"] for record in records] == [1, 2]
+    assert [Segment.from_dict(record) for record in records] == list(SEGMENTS)
+    for record in records:
+        assert record["start_ms"] <= record["end_ms"]
+        assert record["words"], "a non-empty segment carries its word times (TR2.2)"
+        assert all(
+            record["start_ms"] <= word["start_ms"] and word["end_ms"] <= record["end_ms"]
+            for word in record["words"]
+        )
+
+
+def test_segments_json_keeps_the_pass_that_produced_each_segment(tmp_path: Path) -> None:
+    # TR2.3: the recorder field is per segment, so a person reading the file can tell a raw
+    # pass-one line from a line the glossary pass rewrote.
+    segments = (SEGMENTS[0], replace(SEGMENTS[1], pass_index=PASS_TWO))
+    write_artifacts(tmp_path, segments=segments, cues=())
+    records = written_records(tmp_path)
+    assert [record["pass_index"] for record in records] == [PASS_ONE, PASS_TWO]

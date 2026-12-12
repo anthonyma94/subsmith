@@ -1,21 +1,25 @@
 """The end-to-end proof: a real video becomes an SRT on CPU, with no network.
 
-`slow`, because it is the one test that loads a real recognizer. Everything else in the
+`slow`, because these are the tests that load a real recognizer. Everything else in the
 chain is the production code: ffprobe and ffmpeg read the fixture, `ingest` extracts
-16 kHz audio, `FasterWhisperTranscriber` runs the tiny model twice on CPU, the glossary
-is extracted from pass one, `translate_segments` chunks and validates against a canned
-translator, the fit stage shapes the cues and the writer applies the offset.
+16 kHz audio, `FasterWhisperTranscriber` runs the model on CPU, the glossary is extracted
+from pass one, `translate_segments` chunks and validates against a canned translator, the
+fit stage shapes the cues and the writer applies the offset.
 
-The fixture is generated here, never committed: espeak-ng speaks a short English script
-and ffmpeg muxes it into a 30 second mp4. Translation is the only faked stage. The model
-is loaded from the local Hugging Face cache with `local_files_only`, so a run that would
-have reached the network fails instead of passing quietly.
+Two fixtures, both generated here and never committed. A 30 second mp4 from espeak-ng
+proves a job end to end with the tiny model, and a 10 second silent mp4 proves TR2.4
+against `large-v3`, the job default: speech-free audio must reach the empty-output error
+and write no subtitle. Translation is the only faked stage. The model is loaded from the
+local Hugging Face cache with `local_files_only`, so a run that would have reached the
+network fails instead of passing quietly.
 
 Provisioning, once per machine (the `NOT cached` failure names this too):
 
     nix profile add nixpkgs#espeak-ng            # or: apt-get install espeak-ng
     .venv/bin/python -c "from huggingface_hub import snapshot_download as d; \\
         d('Systran/faster-whisper-tiny')"
+    .venv/bin/python -c "from huggingface_hub import snapshot_download as d; \\
+        d('Systran/faster-whisper-large-v3')"
 """
 
 from __future__ import annotations
@@ -31,11 +35,13 @@ from typing import Any
 
 import pytest
 
+from subsmith.languages import load_pair
 from subsmith.languages.profile import LanguagePair, PromptRules, require_role_fragments
 from subsmith.languages.profiles import REGISTRY
 from subsmith.pipeline.glossary import GLOSSARY_FILENAME, NominatedTerm
+from subsmith.pipeline.output import CUES_FILENAME, QA_FILENAME, SEGMENTS_FILENAME
 from subsmith.pipeline.protocols import TranslationRequest
-from subsmith.pipeline.run import run_job
+from subsmith.pipeline.run import EmptyTranscriptError, run_job
 from subsmith.pipeline.transcribe import FasterWhisperTranscriber
 from subsmith.pipeline.types import JobConfig, Segment
 
@@ -44,6 +50,23 @@ pytestmark = pytest.mark.slow
 FIXTURE_SECONDS = 30
 MODEL_NAME = "tiny"
 MODEL_REPO = "Systran/faster-whisper-tiny"
+
+# The job default, and the model the finding was measured on: it hears words in silence.
+JOB_MODEL = "large-v3"
+JOB_MODEL_REPO = "Systran/faster-whisper-large-v3"
+SILENT_SECONDS = 10
+
+# Only the files CTranslate2 reads. faster-whisper's own download fetches exactly these,
+# so asking for anything else (README, .gitattributes) reports a cache that is complete
+# enough to run as incomplete.
+WEIGHTS = (
+    "config.json",
+    "model.bin",
+    "preprocessor_config.json",
+    "tokenizer.json",
+    "vocabulary.json",
+    "vocabulary.txt",
+)
 
 # About thirty seconds at 150 words per minute, with a name repeated so the glossary
 # extractor has something real to find.
@@ -164,30 +187,27 @@ def espeak_binary() -> str:
     return found
 
 
-def cached_model_path() -> Path:
-    """The cached tiny weights, resolved offline. A miss is a provisioning failure."""
+def cached_weights(repo: str) -> Path:
+    """The cached weights for `repo`, resolved offline; raises when the cache is incomplete."""
     try:
         from huggingface_hub import snapshot_download
     except ImportError:  # pragma: no cover - faster-whisper installs it
         pytest.fail("huggingface_hub is not installed; faster-whisper's install provides it")
-    # Only the files CTranslate2 reads. faster-whisper's own download fetches exactly
-    # these, so asking for anything else (README, .gitattributes) reports a cache that is
-    # complete enough to run as incomplete.
-    weights = [
-        "config.json",
-        "model.bin",
-        "preprocessor_config.json",
-        "tokenizer.json",
-        "vocabulary.json",
-        "vocabulary.txt",
-    ]
+    return Path(snapshot_download(repo, local_files_only=True, allow_patterns=list(WEIGHTS)))
+
+
+def provision_command(repo: str) -> str:
+    return f"python -c \"from huggingface_hub import snapshot_download as d; d('{repo}')\""
+
+
+def cached_model_path() -> Path:
+    """The cached tiny weights, resolved offline. A miss is a provisioning failure."""
     try:
-        return Path(snapshot_download(MODEL_REPO, local_files_only=True, allow_patterns=weights))
+        return cached_weights(MODEL_REPO)
     except Exception as error:
         pytest.fail(
-            f"the {MODEL_NAME} weights are not cached ({error}). Provision them with:\n"
-            f'  python -c "from huggingface_hub import snapshot_download as d; '
-            f"d('{MODEL_REPO}')\""
+            f"the {MODEL_NAME} weights are not cached ({error}). Provision them with:\n  "
+            f"{provision_command(MODEL_REPO)}"
         )
 
 
@@ -224,6 +244,44 @@ def fixture_video(tmp_path_factory: pytest.TempPathFactory) -> Path:
             f"apad=whole_dur={FIXTURE_SECONDS}",
             "-t",
             str(FIXTURE_SECONDS),
+            str(video),
+        ]
+    )
+    assert video.stat().st_size > 0
+    return video
+
+
+@pytest.fixture(scope="session")
+def silent_video(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Ten seconds of digital silence in an mp4, with a real AAC audio track."""
+    directory = tmp_path_factory.mktemp("silent-fixture")
+    video = directory / "silence.mp4"
+    run_tool(
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            f"testsrc=size=320x240:rate=10:duration={SILENT_SECONDS}",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=16000:cl=mono",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-t",
+            str(SILENT_SECONDS),
             str(video),
         ]
     )
@@ -373,6 +431,52 @@ def test_a_thirty_second_video_becomes_a_clean_srt_on_cpu(
     translated = json.loads((job.job_dir / "translated.json").read_text(encoding="utf-8"))
     assert all(chunk["status"] == "ok" for chunk in translated["chunks"])
     assert len(translated["translations"]) == len(result.segments)
+
+
+# --- TR2.4 against the job default, on silence ----------------------------------------
+
+
+def test_a_silent_video_yields_no_segments_and_the_empty_output_error(
+    silent_video: Path, tmp_path: Path
+) -> None:
+    # TR2.4: the job default, large-v3, hears words in silence. Measured with no filter,
+    # this fixture came back with one fabricated but word-timed segment (no_speech_prob
+    # 0.8152, avg_logprob -0.3088, five words) and run_job wrote an SRT from it, so the
+    # empty path has to be proven against the real recognizer, not an injected empty list.
+    try:
+        weights = cached_weights(JOB_MODEL_REPO)
+    except Exception:
+        pytest.skip(
+            f"the {JOB_MODEL} weights are not cached; the TR2.4 proof runs the job default."
+            f" Provision them with: {provision_command(JOB_MODEL_REPO)}"
+        )
+    job = JobConfig(
+        input_path=silent_video,
+        job_dir=tmp_path / "job",
+        source_lang="ko",
+        target_lang="en",
+        model=JOB_MODEL,
+        device="cpu",
+    )
+    transcriber = FasterWhisperTranscriber(
+        JOB_MODEL, device="cpu", cpu_threads=8, model_dir=weights
+    )
+
+    # The recognizer alone produces nothing, so there is no segment to carry.
+    assert transcriber.transcribe(silent_video, language="ko") == []
+
+    # And the job reaches the named refusal before it writes a file a person could mistake
+    # for a subtitle.
+    with pytest.raises(EmptyTranscriptError, match=re.escape(silent_video.name)):
+        run_job(
+            job,
+            transcriber=transcriber,
+            translator=CannedTranslator(),
+            pair=load_pair("ko", "en"),
+        )
+    for name in (SEGMENTS_FILENAME, CUES_FILENAME, QA_FILENAME):
+        assert not (job.job_dir / name).exists(), name
+    assert list(job.job_dir.glob("*.srt")) == []
 
 
 def parse_srt(text: str) -> list[tuple[int, int, int, list[str]]]:
