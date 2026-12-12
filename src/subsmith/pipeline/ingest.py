@@ -543,14 +543,20 @@ def _embedded_source(
     is the outcome the user wanted (subtitles) rather than a job that dies over a bad
     track. Only a missing ffmpeg or an unreadable file raises, and the audio extraction
     before this has already proved both are fine.
+
+    The destination is cleared before anything else: the job directory can be reused, and
+    `source.srt` exists only when *this* run converted a track. Leaving an earlier run's
+    file behind would make the file exist on a declined run, so "the file exists" would
+    stop proving the skip path was taken.
     """
+    destination = output_dir / SOURCE_SRT_FILENAME
+    destination.unlink(missing_ok=True)
     if source_lang is None:
         return None, ""
     track = select_source_track(probe, source_lang, tags_for_alias=tags_for_alias)
     if track is None:
         return None, f"no usable subtitle track is tagged for {source_lang} in {input_path}"
 
-    destination = output_dir / SOURCE_SRT_FILENAME
     partial = destination.with_name(destination.name + ".part")
     partial.unlink(missing_ok=True)
     try:

@@ -353,6 +353,34 @@ def test_a_track_that_converted_to_no_cue_falls_back_to_recognition(tmp_path: Pa
     assert "no cue" in result.source_declined
 
 
+def test_a_later_run_that_declines_removes_the_earlier_source_srt(tmp_path: Path) -> None:
+    """IN1.3 is a verdict about this run, so a reused job directory cannot keep the file."""
+    alias = REGISTRY.profiles[Tag("ko")].codes.aliases[0]
+    source, job_dir = prober(tmp_path)
+    converted = FakeRunner(
+        ok(subtitled_payload(language=alias)),
+        ok(wav_payload()),
+        ok(wav_payload()),
+        ok({}),
+        on_ffmpeg=write_media_or_subtitles,
+    )
+    declined = FakeRunner(
+        ok(subtitled_payload(language="eng")),
+        ok(wav_payload()),
+        ok(wav_payload()),
+        on_ffmpeg=write_media_or_subtitles,
+    )
+    ingest(source, job_dir, source_lang="ko", runner=converted)
+    assert (job_dir / "source.srt").exists()
+
+    result = ingest(source, job_dir, source_lang="ja", runner=declined)
+
+    assert not result.skips_recognition
+    assert result.source is None
+    assert "ja" in result.source_declined
+    assert not (job_dir / "source.srt").exists()
+
+
 # --- IN1.5: the recorded offset reaches every written cue ------------------------------
 
 
