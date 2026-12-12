@@ -176,6 +176,14 @@ def test_a_segment_with_neither_text_nor_words_is_skipped() -> None:
     assert segments[0].text == "yes"
 
 
+def test_a_non_empty_segment_without_word_times_is_a_transcription_error() -> None:
+    # TR2.2: cue edges come from word times, so a segment the recognizer timed but did
+    # not word-time cannot be carried. Refusing it here names the cause instead of
+    # leaving a segment whose only times are the ones the fit stage must not use.
+    with pytest.raises(TranscriptionError, match="word time"):
+        transcribe_once([raw_segment(1.0, 2.0, " hello there")])
+
+
 def test_an_empty_recognition_returns_an_empty_list() -> None:
     segments, _ = transcribe_once([])
     assert segments == []

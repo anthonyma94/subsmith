@@ -176,6 +176,14 @@ class FasterWhisperTranscriber:
             return None
         start_ms = _milliseconds(getattr(raw, "start", 0.0))
         end_ms = _milliseconds(getattr(raw, "end", 0.0))
+        if text and not words:
+            # TR2.2: a cue edge comes from a word time, so a segment the recognizer timed
+            # but did not word-time cannot be carried: the only times it has are the ones
+            # the fit stage must not use.
+            raise TranscriptionError(
+                f"the recognizer returned a segment at {start_ms} ms with text but no word"
+                f" times: {text!r}"
+            )
         if words:
             # TR2.2: the word is the accurate boundary, so a segment that misses one is
             # widened to cover it rather than having the word clamped or dropped.
