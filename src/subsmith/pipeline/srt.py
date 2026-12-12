@@ -8,15 +8,24 @@ crash leaves either the old file or the new one, never half of each.
 An existing file is never replaced unless the caller says so; with the flag, the old file
 is preserved as `.bak` first (OUT6.3). The display offset is applied to the written copy
 only (FT5.7); the cues passed in are never mutated.
+
+Reading is limited on purpose. `count_cues` answers one question a caller actually asks
+(is this file a subtitle track, or an empty conversion?), and nothing here parses an SRT
+back into cues: a rewritten subtitle is not a source again.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from pathlib import Path
 
 from subsmith.pipeline.atomic import write_text_atomic
 from subsmith.pipeline.types import Cue, FieldError
+
+# One cue's timing line, in the form every SRT writer produces. Both stamps are
+# `HH:MM:SS,mmm` with hours unbounded (OUT6.6), and the arrow is space padded.
+_TIMING_LINE = re.compile(r"^\d+:\d{2}:\d{2},\d{3} --> \d+:\d{2}:\d{2},\d{3}$")
 
 
 class SrtError(ValueError):
@@ -104,9 +113,20 @@ def write_srt(
     )
 
 
+def count_cues(text: str) -> int:
+    """How many cues a subtitle text holds, counted by its own timing lines.
+
+    Ingest uses this to tell a real embedded track from a conversion that produced an
+    empty file (IN1.3). Counting timing lines rather than blocks means a caption line
+    that happens to look like a block number is never mistaken for a cue.
+    """
+    return sum(1 for line in text.splitlines() if _TIMING_LINE.match(line.rstrip("\r")))
+
+
 __all__ = [
     "SrtError",
     "SrtExistsError",
+    "count_cues",
     "format_timestamp",
     "render_srt",
     "write_srt",

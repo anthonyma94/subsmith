@@ -1,9 +1,11 @@
 """Ingest: probe offsets, refuse files without audio, extract 16 kHz mono PCM.
 
 Named after the acceptance assertion each test protects: IN1.1 container, duration and
-both start offsets, IN1.2 subtitle tracks with codec and language, IN1.4 the shape and
-length of `audio.wav`, IN1.5 the recorded offset, IN1.6 a readable error naming the
-file and the ffprobe failure, IN1.7 a file with no audio refused before extraction.
+both start offsets, IN1.2 subtitle tracks with codec and language, IN1.3 a matching
+embedded track becoming `source.srt` in place of recognition, IN1.4 the shape and
+length of `audio.wav`, IN1.5 the recorded offset reaching the written cues, IN1.6 a
+readable error naming the file and the ffprobe failure, IN1.7 a file with no audio
+refused before extraction.
 
 Unit tests drive a fake runner built from ffprobe-shaped JSON. The integration tests
 generate media at run time with `ffmpeg -f lavfi`; no binary media is committed.
@@ -19,6 +21,8 @@ from typing import Any
 
 import pytest
 
+from subsmith.languages.profiles import REGISTRY
+from subsmith.languages.tags import Tag
 from subsmith.pipeline.ingest import (
     SAMPLE_CODEC,
     CommandResult,
@@ -29,6 +33,8 @@ from subsmith.pipeline.ingest import (
     ingest,
     probe_media,
 )
+from subsmith.pipeline.srt import write_srt
+from subsmith.pipeline.types import Cue
 
 FFMPEG_PREFIX = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
 
@@ -243,6 +249,131 @@ def test_probe_marks_image_subtitle_tracks_unusable(tmp_path: Path) -> None:
         (4, "dvd_subtitle"),
     ]
     assert [s.index for s in probe.usable_subtitle_streams] == [2]
+
+
+# --- IN1.3: an embedded source track ---------------------------------------------------
+
+KOREAN_SUBTITLES = (
+    "1\n00:00:00,500 --> 00:00:01,200\n안녕하세요\n\n2\n00:00:01,400 --> 00:00:02,100\n반갑습니다\n"
+)
+
+
+def write_media_or_subtitles(argv: Sequence[str]) -> None:
+    """The fake ffmpeg: real bytes for audio, a real SRT for a subtitle conversion."""
+    output = Path(argv[-1])
+    if "-c:s" in argv:
+        output.write_text(KOREAN_SUBTITLES, encoding="utf-8")
+    else:
+        output.write_bytes(b"RIFF")
+
+
+def write_nothing_usable(argv: Sequence[str]) -> None:
+    """A subtitle conversion that produced an empty file, which ffmpeg does too."""
+    output = Path(argv[-1])
+    if "-c:s" in argv:
+        output.write_text("", encoding="utf-8")
+    else:
+        output.write_bytes(b"RIFF")
+
+
+def subtitled_payload(*, codec_name: str = "subrip", language: str = "kor") -> dict[str, Any]:
+    return payload(
+        streams=[
+            stream(0, "video", "h264"),
+            stream(1, "audio", "aac", duration="2.000000"),
+            stream(2, "subtitle", codec_name, language=language),
+        ]
+    )
+
+
+def test_a_matching_text_track_is_extracted_as_source_srt(tmp_path: Path) -> None:
+    alias = REGISTRY.profiles[Tag("ko")].codes.aliases[0]
+    source, job_dir = prober(tmp_path)
+    runner = FakeRunner(
+        ok(subtitled_payload(language=alias)),
+        ok(wav_payload()),
+        ok(wav_payload()),
+        ok({}),
+        on_ffmpeg=write_media_or_subtitles,
+    )
+
+    result = ingest(source, job_dir, source_lang="ko", runner=runner)
+
+    assert result.skips_recognition
+    assert result.source is not None
+    assert result.source.stream.index == 2
+    assert result.source.path == job_dir / "source.srt"
+    assert result.source.cues == 2
+    assert result.source.path.read_text(encoding="utf-8") == KOREAN_SUBTITLES
+    conversion = next(call for call in runner.calls if "-c:s" in call)
+    assert conversion[0] == "ffmpeg"
+    assert value_after(conversion, "-map") == "0:2"
+    assert value_after(conversion, "-c:s") == "srt"
+
+
+@pytest.mark.parametrize(
+    ("codec_name", "language"),
+    [("subrip", "eng"), ("hdmv_pgs_subtitle", "kor")],
+    ids=["another-language", "image-track"],
+)
+def test_a_track_that_cannot_source_the_job_is_declined(
+    tmp_path: Path, codec_name: str, language: str
+) -> None:
+    source, job_dir = prober(tmp_path)
+    runner = FakeRunner(
+        ok(subtitled_payload(codec_name=codec_name, language=language)),
+        ok(wav_payload()),
+        ok(wav_payload()),
+        on_ffmpeg=write_media_or_subtitles,
+    )
+
+    result = ingest(source, job_dir, source_lang="ko", runner=runner)
+
+    assert not result.skips_recognition
+    assert result.source is None
+    assert not (job_dir / "source.srt").exists()
+    assert "ko" in result.source_declined
+
+
+def test_a_track_that_converted_to_no_cue_falls_back_to_recognition(tmp_path: Path) -> None:
+    source, job_dir = prober(tmp_path)
+    runner = FakeRunner(
+        ok(subtitled_payload()),
+        ok(wav_payload()),
+        ok(wav_payload()),
+        ok({}),
+        on_ffmpeg=write_nothing_usable,
+    )
+
+    result = ingest(source, job_dir, source_lang="ko", runner=runner)
+
+    assert not result.skips_recognition
+    assert result.source is None
+    assert not (job_dir / "source.srt").exists()
+    assert "no cue" in result.source_declined
+
+
+# --- IN1.5: the recorded offset reaches every written cue ------------------------------
+
+
+def test_the_offset_recorded_in_probe_json_shifts_every_written_cue(tmp_path: Path) -> None:
+    source, job_dir = prober(tmp_path)
+    runner = FakeRunner(ok(audio_video_payload()), ok(wav_payload()), ok(wav_payload()))
+    ingest(source, job_dir, runner=runner)
+    recorded = json.loads((job_dir / "probe.json").read_text(encoding="utf-8"))[
+        "audio_start_time_ms"
+    ]
+    cues = (
+        Cue(id=1, start_ms=100, end_ms=900, lines=("첫 번째",)),
+        Cue(id=2, start_ms=1_000, end_ms=1_800, lines=("두 번째",)),
+    )
+
+    written = write_srt(cues, job_dir / "out.srt", offset_ms=recorded)
+    text = written.read_text(encoding="utf-8")
+
+    assert recorded == 400
+    assert "00:00:00,500 --> 00:00:01,300" in text
+    assert "00:00:01,400 --> 00:00:02,200" in text
 
 
 # --- IN1.6 and IN1.7: refusals ----------------------------------------------------------
@@ -527,6 +658,21 @@ def test_a_real_mkv_lists_its_text_subtitle_track(subtitled_media: Path, tmp_pat
     assert [(s.index, s.codec_name, s.language) for s in result.probe.subtitle_streams] == [
         (1, "subrip", "kor")
     ]
+
+
+@pytest.mark.slow
+def test_a_real_korean_track_is_converted_to_source_srt(
+    subtitled_media: Path, tmp_path: Path
+) -> None:
+    job_dir = tmp_path / "job"
+
+    result = ingest(subtitled_media, job_dir, source_lang="ko")
+
+    assert result.skips_recognition
+    assert result.source is not None
+    assert result.source.cues == 1
+    written = (job_dir / "source.srt").read_text(encoding="utf-8")
+    assert written.startswith("1\n00:00:00,100 --> 00:00:01,000\n")
 
 
 @pytest.mark.slow

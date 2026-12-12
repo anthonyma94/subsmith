@@ -5,6 +5,13 @@ This stage turns one local file into the pair every later stage reads: `probe.js
 carries no audio, fails here with a message naming the file and the tool's own error,
 before any recognition is attempted (IN1.6, IN1.7).
 
+A container often already carries the dialogue as text. When the job asks for a source
+language and a usable text track is tagged for it, ingest converts that track to
+`source.srt` and says so, which is the skip-recognition path (IN1.3): the audio is still
+extracted, because the picture and the QA report need it, but nothing has to listen to
+it. The track's language string is a container spelling (`kor`, `chi`), so it is
+resolved through the language registry's alias map rather than compared as text.
+
 ffprobe and ffmpeg run through `Runner`, so every decision this module makes is
 testable without either binary on disk; `SubprocessRunner` is the only place that
 starts a process. Extraction is one pass with no trimming, no loudnorm and no VAD:
@@ -17,12 +24,14 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Protocol
 
+from subsmith.languages.profiles import REGISTRY
+from subsmith.pipeline.srt import count_cues
 from subsmith.pipeline.types import TEXT_SUBTITLE_CODECS, FieldError, Probe, Stream
 
 FFPROBE = "ffprobe"
@@ -36,6 +45,11 @@ DURATION_TOLERANCE_MS = 50
 
 PROBE_FILENAME = "probe.json"
 AUDIO_FILENAME = "audio.wav"
+SOURCE_SRT_FILENAME = "source.srt"
+
+# A container's language string to the tags it could mean: the language registry's own
+# alias map, injected so a test can prove the lookup happens without shipping a language.
+AliasLookup = Callable[[str], Sequence[str]]
 
 _MILLI = Decimal(1000)
 _ONE = Decimal(1)
@@ -96,12 +110,30 @@ class AudioFile:
 
 
 @dataclass(frozen=True, slots=True)
+class EmbeddedSource:
+    """A text track that replaces recognition for this job (IN1.3)."""
+
+    stream: Stream
+    path: Path
+    cues: int
+
+
+@dataclass(frozen=True, slots=True)
 class IngestResult:
     """A job directory that later stages can trust, plus the values they need."""
 
     probe: Probe
     audio: AudioFile
     probe_path: Path
+    # The embedded track, when one matched and converted; `source_declined` then says
+    # nothing. Otherwise `source` is None and the reason is recorded, never swallowed.
+    source: EmbeddedSource | None = None
+    source_declined: str = ""
+
+    @property
+    def skips_recognition(self) -> bool:
+        """IN1.3: the dialogue is already text, so nothing has to listen to the audio."""
+        return self.source is not None
 
 
 def probe_argv(source: Path) -> list[str]:
@@ -142,6 +174,54 @@ def extract_argv(source: Path, audio_index: int, output: Path) -> list[str]:
         SAMPLE_CODEC,
         "-f",
         "wav",
+        str(output),
+    ]
+
+
+def select_source_track(
+    probe: Probe,
+    source_lang: str,
+    *,
+    tags_for_alias: AliasLookup | None = None,
+) -> Stream | None:
+    """IN1.3: the usable text track that speaks `source_lang`, or None.
+
+    A container tags a track with its own spelling (`kor`, `chi`, `ko`), so the string is
+    resolved through the language registry's alias map, never compared as text: an ISO
+    639-2 code and a BCP 47 tag are the same language and only the map knows it. An
+    untagged or unrecognized spelling is not a match, because guessing is a silent skip.
+    The first match wins: the stream table is already in the container's own order.
+    """
+    resolve = tags_for_alias if tags_for_alias is not None else REGISTRY.tags_for_alias
+    wanted = source_lang.strip().lower()
+    for stream in probe.usable_subtitle_streams:
+        if stream.language is None:
+            continue
+        spelling = stream.language.strip().lower()
+        # The tag itself is not in the alias map (aliases are the spellings that differ
+        # from it), so a track carrying the plain tag matches on equality.
+        if spelling == wanted or wanted in (tag.lower() for tag in resolve(spelling)):
+            return stream
+    return None
+
+
+def source_track_argv(source: Path, index: int, output: Path) -> list[str]:
+    """IN1.3: convert one embedded text track to SRT, and touch nothing else."""
+    return [
+        FFMPEG,
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-i",
+        str(source),
+        "-map",
+        f"0:{index}",
+        "-c:s",
+        "srt",
+        "-f",
+        "srt",
         str(output),
     ]
 
@@ -447,6 +527,57 @@ def extract_audio(
     return replace(audio_file, path=output_path)
 
 
+def _embedded_source(
+    input_path: Path,
+    probe: Probe,
+    output_dir: Path,
+    *,
+    source_lang: str | None,
+    tags_for_alias: AliasLookup | None,
+    runner: Runner,
+) -> tuple[EmbeddedSource | None, str]:
+    """IN1.3: try the embedded text track, and say why when it is not used.
+
+    Declining is not a failure. A track that ffmpeg cannot convert, or that converts to
+    no cue at all, leaves the job on the recognition path with the reason recorded, which
+    is the outcome the user wanted (subtitles) rather than a job that dies over a bad
+    track. Only a missing ffmpeg or an unreadable file raises, and the audio extraction
+    before this has already proved both are fine.
+    """
+    if source_lang is None:
+        return None, ""
+    track = select_source_track(probe, source_lang, tags_for_alias=tags_for_alias)
+    if track is None:
+        return None, f"no usable subtitle track is tagged for {source_lang} in {input_path}"
+
+    destination = output_dir / SOURCE_SRT_FILENAME
+    partial = destination.with_name(destination.name + ".part")
+    partial.unlink(missing_ok=True)
+    try:
+        result = _call(
+            runner,
+            source_track_argv(input_path, track.index, partial),
+            FFMPEG,
+            input_path,
+            ExtractionError,
+        )
+        if result.returncode != 0:
+            return None, (
+                f"ffmpeg could not convert subtitle stream {track.index} of {input_path}:"
+                f" {_error_detail(result.stderr, result.returncode)}"
+            )
+        cues = count_cues(partial.read_text(encoding="utf-8", errors="replace"))
+        if cues == 0:
+            return None, (
+                f"subtitle stream {track.index} of {input_path} converted to no cue,"
+                " so it cannot carry the dialogue"
+            )
+        os.replace(partial, destination)
+    finally:
+        partial.unlink(missing_ok=True)
+    return EmbeddedSource(stream=track, path=destination, cues=cues), ""
+
+
 def _write_json_atomic(path: Path, payload: Mapping[str, Any]) -> None:
     partial = path.with_name(path.name + ".part")
     try:
@@ -465,6 +596,8 @@ def ingest(
     device: str = "unknown",
     model: str = "",
     runner: Runner | None = None,
+    source_lang: str | None = None,
+    tags_for_alias: AliasLookup | None = None,
 ) -> IngestResult:
     """Build a job directory: `probe.json` and `audio.wav`, in that trust order.
 
@@ -473,6 +606,11 @@ def ingest(
     commits the pair: if it exists, the `audio.wav` beside it passed verification.
     `device` and `model` are the recognition settings the caller recorded in
     `job.json`; ingest does not choose them.
+
+    `source_lang` is what the job asked to subtitle. Giving it lets an embedded track
+    replace recognition (IN1.3): the matching track is converted to `source.srt` and
+    named in the result. Without it nothing is converted, so a caller that only wants the
+    audio pays for nothing extra.
     """
     input_path = Path(source)
     output_dir = Path(job_dir)
@@ -495,6 +633,20 @@ def ingest(
         expected_duration_ms=_stream_duration_ms(payload, probe.audio_stream.index, input_path),
         runner=tool,
     )
+    embedded, declined = _embedded_source(
+        input_path,
+        probe,
+        output_dir,
+        source_lang=source_lang,
+        tags_for_alias=tags_for_alias,
+        runner=tool,
+    )
     probe_path = output_dir / PROBE_FILENAME
     _write_json_atomic(probe_path, probe.to_dict())
-    return IngestResult(probe=probe, audio=audio, probe_path=probe_path)
+    return IngestResult(
+        probe=probe,
+        audio=audio,
+        probe_path=probe_path,
+        source=embedded,
+        source_declined=declined,
+    )
