@@ -88,18 +88,43 @@ class Tag(str):
         return self.split("-", 1)[0]
 
     @property
+    def subtags(self) -> tuple[str, ...]:
+        """Everything after the language, as written: script, region, variants."""
+        return tuple(self.split("-")[1:])
+
+    @property
+    def script(self) -> str | None:
+        """The four-letter script subtag, when the tag carries one."""
+        return next((part for part in self.subtags if _is_script(part)), None)
+
+    @property
+    def region(self) -> str | None:
+        """The two-letter or three-digit region subtag, when the tag carries one."""
+        return next((part for part in self.subtags if _is_region(part)), None)
+
+    @property
     def display(self) -> str:
         """The registry's case convention, for the screen and the prompt, never a file."""
         parts = self.split("-")
         rendered = [parts[0]]
         for part in parts[1:]:
-            if len(part) == 4 and part.isalpha():
+            if _is_script(part):
                 rendered.append(part.title())
-            elif len(part) == 2 or (len(part) == 3 and part.isdigit()):
+            elif _is_region(part):
                 rendered.append(part.upper())
             else:
                 rendered.append(part)
         return "-".join(rendered)
+
+
+def _is_script(part: str) -> bool:
+    """RFC 5646: a script subtag is four letters."""
+    return len(part) == 4 and part.isalpha()
+
+
+def _is_region(part: str) -> bool:
+    """RFC 5646: a region is two letters or three digits."""
+    return (len(part) == 2 and part.isalpha()) or (len(part) == 3 and part.isdigit())
 
 
 __all__ = ["DEPRECATED", "TAG", "Tag", "TagError"]

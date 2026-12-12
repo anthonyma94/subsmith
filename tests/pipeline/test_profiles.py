@@ -121,12 +121,34 @@ def test_a_whisper_token_must_be_two_or_three_letters(token: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("tag", "token", "expected"),
+    [("ko", None, "ko"), ("zh-hant", None, "zh"), ("yue", "yue", "yue"), ("ko", "KOR", "kor")],
+)
+def test_whisper_defaults_to_the_language_subtag(
+    tag: str, token: str | None, expected: str
+) -> None:
+    """LG11.4: a profile stores the token only when it differs from the subtag."""
+    profile = make_profile(tag, codes=Codes(whisper=token))
+
+    assert profile.whisper == expected
+
+
+def test_a_profile_cannot_store_an_iso_code() -> None:
+    """LG11.3: the ISO code is the tag's language subtag, derived, never a stored field."""
+    with pytest.raises(ValidationError, match="iso"):
+        Codes(iso="kor")  # type: ignore[call-arg]  # the refusal is the point
+
+
+@pytest.mark.parametrize(
     ("aliases", "expected"),
     [
         ((), ()),
         (("kor",), ("kor",)),
         (("KOR",), ("kor",)),
         (("zho", "kor"), ("kor", "zho")),
+        (("zho-tw",), ("zho-tw",)),
+        (("ZHO-TW",), ("zho-tw",)),
+        (("zho-tw", "kor"), ("kor", "zho-tw")),
     ],
 )
 def test_aliases_are_lowercased_and_sorted(
@@ -135,12 +157,13 @@ def test_aliases_are_lowercased_and_sorted(
     assert Codes(aliases=aliases).aliases == expected
 
 
-def test_an_alias_listed_twice_is_refused() -> None:
+@pytest.mark.parametrize(("aliases",), [(("kor", "KOR"),), (("zho-tw", "ZHO-TW"),)])
+def test_an_alias_listed_twice_is_refused(aliases: tuple[str, ...]) -> None:
     with pytest.raises(ValidationError, match="twice"):
-        Codes(aliases=("kor", "KOR"))
+        Codes(aliases=aliases)
 
 
-@pytest.mark.parametrize("alias", ["korean", "k", "ko_KR"])
+@pytest.mark.parametrize("alias", ["korean", "k", "ko_KR", "zho-hant", "eng-", "kore"])
 def test_an_alias_that_is_not_an_iso_code_is_refused(alias: str) -> None:
     with pytest.raises(ValidationError, match="ISO 639"):
         Codes(aliases=(alias,))
