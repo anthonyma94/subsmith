@@ -42,16 +42,16 @@ The shared coding standards are the default; this section records only what is t
 
 ## Glossary
 
-`GLOSSARY.md` at the repository root defines the vocabulary of this project: every domain
-term used in code, tests, CLI help, commit bodies and pull-request prose. It is the only
-place a term is defined.
+`GLOSSARY.md` at the repository root is where the vocabulary of this project is written
+down: the domain terms used in code, tests, CLI help, commit bodies and pull-request prose.
+It is the only place a term is defined.
 
 - One entry per term, alphabetical: what the term means, and where the behaviour that
   defines it lives in this tree.
 - An entry describes what the code does now. When an entry and the code disagree, the code
   is correct and the entry is the defect.
-- A change that introduces, renames, narrows or retires a domain term updates the entry in
-  the same pull request. A term in the tree with no entry is a defect in that pull request.
+- A change that touches a domain term updates its entry in the same pull request:
+  introducing, renaming, narrowing or retiring a term all count as touching it.
 - A user-visible word (a CLI verb, a setting, an output mode) gets the same entry as an
   internal type name; the README and the CLI help paraphrase an entry, never redefine it.
 
@@ -59,7 +59,7 @@ place a term is defined.
 
 | area | paths | notes |
 |---|---|---|
-| contract | `AGENTS.md`, `GLOSSARY.md`, `Makefile`, `scripts/check.sh` | the acceptance assertions live outside this repo; changing one needs maintainer agreement |
+| contract | `AGENTS.md`, `GLOSSARY.md`, `Makefile`, `scripts/check.sh` | an entry in `GLOSSARY.md` is updated by the change that makes it true; an acceptance assertion lives outside this repo and changing one needs maintainer agreement |
 | pipeline | `src/subsmith/pipeline/`, `tests/pipeline/` | pure functions, no Qt imports |
 | onscreen | `src/subsmith/onscreen/`, `tests/onscreen/` | OCR adapters behind a protocol; models are fetched, never committed |
 | languages | `src/subsmith/languages/` | one module per language under `profiles/`, named by its tag; data and per-language rules live there |
