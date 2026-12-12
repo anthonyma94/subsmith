@@ -1,11 +1,11 @@
 # Glossary
 
-One entry per domain term, alphabetical. Each entry says what the term means and where the
+One entry per term, alphabetical. Each entry says what the term means and where the
 behaviour that defines it lives in this tree. The code is the authority: when an entry and
 the code disagree, the code is right and the entry is the defect.
 
-A change that introduces, renames, narrows or retires a term updates its entry in the same
-pull request, as `AGENTS.md` requires.
+A change that touches a term updates its entry in the same pull request, as `AGENTS.md`
+requires.
 
 ## adjustment
 
@@ -38,9 +38,10 @@ Where: `src/subsmith/pipeline/ass.py`
 
 A card that credits someone, as opposed to a card that says something. What counts as a
 credit is language data carried by the language profile, so the onscreen modules hold no
-vocabulary of their own. A label is one to three of the profile's credit words, and it marks
-a credit only when the credited party follows it; a profile that declares no rule means
-every card is content.
+vocabulary of their own. A label is one to three of the profile's credit words. It marks a
+credit when the credited party follows it (after punctuation, after a connector word, or
+after a bare space when the label ends with a space-separated tail), and also when the label
+ends the card. A profile that declares no rule means every card is content.
 
 Where: `src/subsmith/languages/attribution.py`, `src/subsmith/onscreen/classify.py`
 
@@ -170,11 +171,12 @@ Where: `src/subsmith/onscreen/classify.py`
 
 ## execution provider
 
-The backend that actually ran the on-screen models: `cpu` or `cuda` for the local engine,
-the endpoint name for a vision engine. It is recorded in `qa.json`, because a machine that
-fell back to the processor is a number a person can read rather than a guess.
+The backend that actually ran the on-screen models: `cpu` or `cuda` for the local ONNX
+engine, reported as `provider` on the stage's QA block. The job chain does not run the
+on-screen stage, so no job writes a provider into `qa.json` today.
 
-Where: `src/subsmith/onscreen/engine.py`, `src/subsmith/pipeline/output.py`
+Where: `src/subsmith/onscreen/engine.py` (`OcrEngine`), `src/subsmith/onscreen/run.py`
+(`OnscreenQa`)
 
 ## fit
 
@@ -208,9 +210,10 @@ The working file `glossary.tsv` in the job directory: rows of source term, targe
 and a free note. It is generated after the first recognition pass, used as hotwords for the
 second, injected into every translation prompt and audited against the finished cues; it is
 loaded and extended rather than replaced, so a re-run inherits the rows already in the file.
-A job holds at most forty rows of at most forty characters each. The file is UTF-8 with a
-byte order mark, because Excel on Windows reads BOM-less UTF-8 as ANSI and would show a
-non-Latin target as mojibake.
+A merge adds at most forty new rows, and a nominated term longer than forty characters is
+skipped; rows already in the file are kept as loaded. The file is UTF-8 with a byte order
+mark, because Excel on Windows reads BOM-less UTF-8 as ANSI and would show a non-Latin
+target as mojibake.
 
 Where: `src/subsmith/pipeline/glossary.py`
 
@@ -226,8 +229,8 @@ Where: `src/subsmith/pipeline/output.py` (`glossary_audit`),
 ## hotwords
 
 Glossary terms handed to the recogniser on the second pass, so a name it misheard the first
-time is biased toward the spelling the job settled on. A term with no rendering is not a
-hotword; it stays in the file as context only.
+time is biased toward the spelling the job settled on. Every source term is a hotword, with
+or without a rendering; only a row with a rendering is injected into the translation prompt.
 
 Where: `src/subsmith/pipeline/glossary.py`, `src/subsmith/pipeline/transcribe.py`
 
@@ -240,11 +243,11 @@ Where: `src/subsmith/pipeline/run.py`, `src/subsmith/pipeline/types.py` (`JobCon
 
 ## job directory
 
-The directory one job writes into: `probe.json`, `audio.wav`, `segments.json`,
-`glossary.tsv`, `translated.json`, `cues.json`, `onscreen.json`, `qa.json` and the
-deliverable. Its name is a generated 32 character hex id, never a user string, so no user
-text can collide with another job or hit a reserved name. It carries a `.lock` file held for
-the run, so a second run on the same directory refuses instead of interleaving writes.
+The directory one job writes into: `job.json`, `probe.json`, `audio.wav`, `segments.json`,
+`glossary.tsv`, `translated.json`, `cues.json`, `qa.json` and the deliverable. Its name is a
+generated 32 character hex id, never a user string, so no user text can collide with
+another job or hit a reserved name. It carries a `.lock` file held for the run, so a second
+run on the same directory refuses instead of interleaving writes.
 
 Where: `src/subsmith/paths.py` (`JobLock`, `JOB_ID`), `src/subsmith/pipeline/run.py`
 
@@ -307,8 +310,9 @@ Where: `src/subsmith/pipeline/glossary.py`
 ## onscreen.json
 
 The file the on-screen stage writes: the cards read from the picture, in time order. An
-empty list is written when the engine is off, and `qa.json` carries a note saying the
-picture's text is missing from the job.
+empty list is written when the engine is off, and the stage returns a note saying the
+picture's text is missing from the job. A job run never calls the stage, so `run_job` writes
+neither the file nor the note.
 
 Where: `src/subsmith/onscreen/run.py`, `src/subsmith/onscreen/types.py`
 
@@ -325,8 +329,9 @@ Where: `src/subsmith/pipeline/output.py`
 Two recognition passes over the same audio. Pass one is raw recognition and produces the
 text the glossary is nominated from; pass two runs with the glossary as hotwords. Where the
 passes agree the text is kept, and where they disagree pass two's spelling wins with the
-disagreement recorded in `qa.json`. A difference in segment count leaves no honest pairing,
-so pass one is kept whole and the mismatch is reported.
+segment id recorded in `pass_disagreements`. A difference in segment count leaves no honest
+pairing, so pass one is kept whole and nothing is recorded for the mismatch:
+`pass_disagreements` stays empty.
 
 Where: `src/subsmith/pipeline/run.py` (`merge_passes`), `src/subsmith/pipeline/types.py`
 
@@ -344,9 +349,10 @@ Where: `src/subsmith/pipeline/ingest.py`, `src/subsmith/pipeline/types.py` (`Pro
 
 The report a run leaves behind: cue count, covered duration, reading speed, longest line,
 overlap count, the furthest cue-to-word delta, trim and condense counts, glossary warnings,
-the audio onset against the first cue, untranslated ids, pass disagreements, the container
-offset, and the device and model that ran. Every number in it is recomputed from the
-finished cues and the recognized words, never taken from a stage's account of itself.
+the audio onset against the first cue, the count of untranslated ids (the ids stay in
+`translated.json`), pass disagreements, the container offset, and the device and model that
+ran. Every number in it is recomputed from the finished cues and the recognized words,
+never taken from a stage's account of itself.
 
 Where: `src/subsmith/pipeline/output.py` (`measure_qa`)
 
