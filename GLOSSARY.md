@@ -1,0 +1,483 @@
+# Glossary
+
+One entry per domain term, alphabetical. Each entry says what the term means and where the
+behaviour that defines it lives in this tree. The code is the authority: when an entry and
+the code disagree, the code is right and the entry is the defect.
+
+A change that introduces, renames, narrows or retires a term updates its entry in the same
+pull request, as `AGENTS.md` requires.
+
+## adjustment
+
+One recorded change the fit stage makes to a cue, with a kind of `merge`, `split`, `extend`,
+`condense` or `trim`. It carries the cue id so the change stays attributable, because a
+silent truncation is the failure this project exists to prevent.
+
+Where: `src/subsmith/pipeline/types.py` (`Adjustment`), `src/subsmith/pipeline/cues.py`
+
+## app paths
+
+The three roots the app writes under: `data`, `config` and `state`, each a single `subsmith`
+directory under its platform parent with no vendor level. The leaves inside every root are
+fixed in `src/subsmith/paths.py`, so no two can differ only by case or collide with a
+reserved Windows device name.
+
+Where: `src/subsmith/paths.py` (`AppPaths`, `app_paths`)
+
+## ASS
+
+A subtitle file format written by `src/subsmith/pipeline/ass.py`, one event per cue, with
+graphics lines first and dialogue lines after them. A cue that is all graphics uses the
+`ScreenText` style; a mixed cue uses `Dialogue` and wraps only its graphics lines in an
+inline override. Times are `H:MM:SS.cc` in centiseconds with unbounded hours, writes are
+atomic, and an existing file is kept unless the caller asks for the overwrite.
+
+Where: `src/subsmith/pipeline/ass.py`
+
+## attribution
+
+A card that credits someone, as opposed to a card that says something. What counts as a
+credit is language data carried by the language profile, so the onscreen modules hold no
+vocabulary of their own. A label is one to three of the profile's credit words, and it marks
+a credit only when the credited party follows it; a profile that declares no rule means
+every card is content.
+
+Where: `src/subsmith/languages/attribution.py`, `src/subsmith/onscreen/classify.py`
+
+## audio.wav
+
+The extracted audio every recognition pass reads: 16 kHz, mono, `pcm_s16le`. Extraction is
+one pass with no trimming, no loudnorm and no voice activity detection, because removing
+silence would destroy the mapping back to the original timeline. `ingest` writes it beside
+`probe.json`, and it exists only when ingest verified it.
+
+Where: `src/subsmith/pipeline/ingest.py`
+
+## card
+
+One piece of on-screen text held over time, either a graphic or an attribution. Identical
+text on consecutive frames becomes one held card, while a card that disappears for a second
+and comes back is two cards. A card starts at its first frame, is held at least 2200 ms and
+never past 8000 ms, and stops 100 ms before a later card that would collide with it; cards
+that start on the same frame are on screen together, so no collision stop applies between
+them.
+
+Where: `src/subsmith/onscreen/types.py` (`Card`), `src/subsmith/onscreen/grouping.py`
+
+## chunk
+
+One translation request: twenty segment ids with their text. The answer is keyed by the
+string form of the id, and a payload that misses, adds or renumbers an id is rejected
+wholesale. Nothing in the request or the answer carries a time.
+
+Where: `src/subsmith/pipeline/translate.py` (`CHUNK_SIZE`)
+
+## classifier
+
+The rule that decides a fragment read from a frame is not on-screen content. A fragment
+equal to the speech recognized in the same second is a dialogue caption and is discarded,
+because speech recognition already carries that text. Case, spaces and punctuation are
+dropped on both sides before comparing, and one character is not enough to count as evidence
+of a caption; a fragment whose words merely appear inside a longer segment stays.
+
+Where: `src/subsmith/onscreen/classify.py`
+
+## codes
+
+The language spellings a profile stores because they differ from its tag: `whisper` is the
+recogniser's token, two or three lowercase letters, and `aliases` are the strings containers
+write. A profile stores no ISO code, because the primary subtag of the tag is what
+containers and ISO use. The alias map is built from the profiles' claims, and two profiles
+that resolve to one language are refused.
+
+Where: `src/subsmith/languages/profile.py`, `src/subsmith/languages/profiles/__init__.py`
+
+## condense
+
+The fit stage passing exactly one cue's text to a hook that asks a model for a shorter
+version of the same line. The hook owns the context, the glossary and the network; the fit
+stage only judges the answer against the cue policy and records it as a `condense`
+adjustment on that cue.
+
+Where: `src/subsmith/pipeline/cues.py` (`CondenseHook`)
+
+## container offset
+
+The start time the source container reports for its audio, recorded once at probe. It is
+applied to the written subtitle only and never to the cue table, so the cue table stays on
+the audio timeline.
+
+Where: `src/subsmith/pipeline/ingest.py`, `src/subsmith/pipeline/run.py`,
+`src/subsmith/pipeline/types.py` (`Probe`)
+
+## cue
+
+One final readable subtitle entry: a span whose end is after its start, one or more display
+lines, and the adjustments that produced it. Graphics lines come first and dialogue lines
+last, and `graphics_count` says how many lines are graphics. A block holds at most three
+lines, at most two of them graphics, and no two cues overlap.
+
+Where: `src/subsmith/pipeline/types.py` (`Cue`)
+
+## cue policy
+
+The numbers describing how a target language reads: maximum characters per line, maximum
+characters per second, minimum duration and maximum duration. It is loaded from the target
+language profile, and the fit stage adds only the split gap (120 ms) and the extend gap (40
+ms) as timing defaults. Line counts stay out of it, because how many lines fit on screen is
+a screen rule the whole app shares.
+
+Where: `src/subsmith/pipeline/cues.py` (`CuePolicy`), `src/subsmith/languages/profile.py`
+(`CueSettings`)
+
+## cues.json
+
+The cue table: the finished cues plus the log of every adjustment. It is job state for
+resume and for the cue table, never a deliverable.
+
+Where: `src/subsmith/pipeline/output.py`
+
+## deliverable
+
+The file a person keeps: `<input stem>.<target language>.srt`, written into the job
+directory. Job state files are never deliverables. An existing deliverable is kept unless
+the caller passes `overwrite`, and with it the old file is preserved as `.bak` first.
+
+Where: `src/subsmith/pipeline/run.py`, `src/subsmith/pipeline/srt.py`
+
+## detector
+
+The model that finds text regions in a frame, as opposed to the recogniser that reads them.
+It is pinned in `models.toml` under `[detectors]` by variant and installed as part of the
+on-screen model set.
+
+Where: `models.toml`, `src/subsmith/model_lock.py`, `src/subsmith/models.py`
+
+## device
+
+Where recognition runs: `auto`, `cpu` or `cuda`. `auto` resolves to `cuda` when the machine
+has a CUDA device CTranslate2 can see, otherwise to `cpu`; an explicit device is kept as
+asked, and a driver fault counts as zero devices.
+
+Where: `src/subsmith/pipeline/transcribe.py` (`resolve_device`)
+
+## dialogue caption
+
+Text in the picture that repeats what the recogniser already heard. The classifier discards
+it, so the same sentence is not carried twice, once as speech and once as an on-screen card.
+
+Where: `src/subsmith/onscreen/classify.py`
+
+## execution provider
+
+The backend that actually ran the on-screen models: `cpu` or `cuda` for the local engine,
+the endpoint name for a vision engine. It is recorded in `qa.json`, because a machine that
+fell back to the processor is a number a person can read rather than a guess.
+
+Where: `src/subsmith/onscreen/engine.py`, `src/subsmith/pipeline/output.py`
+
+## fit
+
+The stage that turns translated text plus word times into cues a person can read. It takes
+segments, a map of translated text and one cue policy, and returns cues plus the log of
+every decision. Per cue it keeps a cue that fits, otherwise splits inside a real pause,
+extends into following silence, condenses through the hook, and only then trims the text. It
+knows no language, reads no file, starts no process and looks at no clock.
+
+Where: `src/subsmith/pipeline/cues.py` (`fit_cues`)
+
+## fragment
+
+One run of text read from a frame, with its confidence and the box it occupied. A frame with
+no text returns an empty sequence and never raises. Fragments feed the classifier; a card is
+what survives it.
+
+Where: `src/subsmith/onscreen/types.py` (`Fragment`, `Box`)
+
+## frame
+
+One picture sampled from the video, one per whole second from zero, stopping before the
+duration is reached. Sampling is pure arithmetic, and the extractor sits behind a seam so
+the tests need no ffmpeg binary and no video file.
+
+Where: `src/subsmith/onscreen/sampling.py`
+
+## glossary
+
+The working file `glossary.tsv` in the job directory: rows of source term, target rendering
+and a free note. It is generated after the first recognition pass, used as hotwords for the
+second, injected into every translation prompt and audited against the finished cues; it is
+loaded and extended rather than replaced, so a re-run inherits the rows already in the file.
+A job holds at most forty rows of at most forty characters each. The file is UTF-8 with a
+byte order mark, because Excel on Windows reads BOM-less UTF-8 as ANSI and would show a
+non-Latin target as mojibake.
+
+Where: `src/subsmith/pipeline/glossary.py`
+
+## glossary audit
+
+The check that a term the glossary fixed a rendering for still appears that way in the
+finished cues. Its warnings land in `qa.json`, so a drifted name is a reported number and
+not a silent change.
+
+Where: `src/subsmith/pipeline/output.py` (`glossary_audit`),
+`src/subsmith/pipeline/glossary.py`
+
+## hotwords
+
+Glossary terms handed to the recogniser on the second pass, so a name it misheard the first
+time is biased toward the spelling the job settled on. A term with no rendering is not a
+hotword; it stays in the file as context only.
+
+Where: `src/subsmith/pipeline/glossary.py`, `src/subsmith/pipeline/transcribe.py`
+
+## job
+
+One video with one source language and one target language, run into one job directory.
+`job.json` describes it, and it holds the lock on its directory for the duration of the run.
+
+Where: `src/subsmith/pipeline/run.py`, `src/subsmith/pipeline/types.py` (`JobConfig`)
+
+## job directory
+
+The directory one job writes into: `probe.json`, `audio.wav`, `segments.json`,
+`glossary.tsv`, `translated.json`, `cues.json`, `onscreen.json`, `qa.json` and the
+deliverable. Its name is a generated 32 character hex id, never a user string, so no user
+text can collide with another job or hit a reserved name. It carries a `.lock` file held for
+the run, so a second run on the same directory refuses instead of interleaving writes.
+
+Where: `src/subsmith/paths.py` (`JobLock`, `JOB_ID`), `src/subsmith/pipeline/run.py`
+
+## job.json
+
+The job description a run reads. The input path, job directory, source language and target
+language are required; `context`, `model`, `device` and `overwrite` are optional. A missing
+required field is refused by name rather than by traceback, and `overwrite` is also a
+command line switch, so it is not written into the snapshot the run keeps.
+
+Where: `src/subsmith/pipeline/types.py` (`JobConfig`), `src/subsmith/cli.py`
+
+## language pair
+
+The source profile and the target profile one job runs between. The registry loads the pair
+by tag and refuses a tag with no shipped profile.
+
+Where: `src/subsmith/languages/profile.py` (`LanguagePair`),
+`src/subsmith/languages/profiles/__init__.py`
+
+## language profile
+
+The module that holds what differs per language: prompt fragments, cue numbers, the codes a
+container writes, and the credit rule for on-screen cards. There is one Python module per
+language under `src/subsmith/languages/profiles/`, named by its canonical BCP 47 tag with
+the hyphen written as an underscore, and the registry refuses a module whose name disagrees
+with the tag it declares. A stage whose rules differ per language reads a slot from the
+profile and holds no vocabulary of its own.
+
+Where: `src/subsmith/languages/profile.py`, `src/subsmith/languages/profiles/`
+
+## models.lock
+
+The generated pin file, and the only model file the app reads at run time. It holds one
+entry per file: `model`, `variant`, `role`, `filename`, `revision`, `sha256`, `size` and
+`URL`. Resolving a pin costs no model download, because the Hub publishes a large file's
+sha256 in its tree listing; only the small YAML config is fetched and hashed. `lock_text`
+renders it deterministically so a check is a byte comparison, and the wheel ships a copy
+inside the package.
+
+Where: `src/subsmith/model_lock.py`, `src/subsmith/models.py`
+
+## models.toml
+
+The hand-edited source of the model pins. `[models]` names an artifact by
+`owner/repo@revision`, and `[detectors]` points at the detector by variant; an explicit file
+path list per model is the escape hatch. It is never read at run time.
+
+Where: `models.toml`, `src/subsmith/model_lock.py`
+
+## nominator
+
+The endpoint call after the first recognition pass that names the terms whose rendering has
+to stay consistent: names, places, works, dishes and recurring words. The caller keeps only
+terms that occur literally in the first pass's text, so a model cannot invent a term. A
+nomination that fails leaves a warning in `qa.json` and the job continues without new terms.
+
+Where: `src/subsmith/pipeline/glossary.py`
+
+## onscreen.json
+
+The file the on-screen stage writes: the cards read from the picture, in time order. An
+empty list is written when the engine is off, and `qa.json` carries a note saying the
+picture's text is missing from the job.
+
+Where: `src/subsmith/onscreen/run.py`, `src/subsmith/onscreen/types.py`
+
+## onset
+
+The time the first sound energy appears in the extracted audio, measured on 20 ms windows
+against an RMS threshold. It is an energy measurement and not a speech detector: it answers
+when sound started, and the distance to the first cue is the number worth reading.
+
+Where: `src/subsmith/pipeline/output.py`
+
+## pass one and pass two
+
+Two recognition passes over the same audio. Pass one is raw recognition and produces the
+text the glossary is nominated from; pass two runs with the glossary as hotwords. Where the
+passes agree the text is kept, and where they disagree pass two's spelling wins with the
+disagreement recorded in `qa.json`. A difference in segment count leaves no honest pairing,
+so pass one is kept whole and the mismatch is reported.
+
+Where: `src/subsmith/pipeline/run.py` (`merge_passes`), `src/subsmith/pipeline/types.py`
+
+## probe
+
+The ffprobe reading of the source container: its streams, its duration and its start offset.
+It is stored as `probe.json` beside the extracted audio and exists only when the audio
+passed verification. A file that cannot be read, or that carries no audio, fails here with
+the file named before any recognition is attempted.
+
+Where: `src/subsmith/pipeline/ingest.py`, `src/subsmith/pipeline/types.py` (`Probe`,
+`Stream`)
+
+## qa.json
+
+The report a run leaves behind: cue count, covered duration, reading speed, longest line,
+overlap count, the furthest cue-to-word delta, trim and condense counts, glossary warnings,
+the audio onset against the first cue, untranslated ids, pass disagreements, the container
+offset, and the device and model that ran. Every number in it is recomputed from the
+finished cues and the recognized words, never taken from a stage's account of itself.
+
+Where: `src/subsmith/pipeline/output.py` (`measure_qa`)
+
+## recogniser
+
+The model that reads text out of a text region, as opposed to the detector that finds the
+regions. It is pinned per language profile, so a language either names the recogniser it
+uses or the job is refused. The crop cap follows the variant, because a server model is
+dynamic and a mobile one is not.
+
+Where: `models.toml`, `src/subsmith/models.py`, `src/subsmith/onscreen/onnx_engine.py`
+
+## rendering
+
+The target language text a glossary term is fixed to for the whole job. It is injected into
+every translation prompt so the same name is translated the same way in every chunk; a term
+without a rendering is context only and is not injected as a rule.
+
+Where: `src/subsmith/pipeline/glossary.py`, `src/subsmith/pipeline/prompt.py`
+
+## retry
+
+One second request within the same chunk, carrying the validator's own words about what was
+wrong. If that fails, each id in the rejected chunk is asked for alone. An id that still
+fails keeps its source text, is counted as untranslated in `qa.json`, and the job moves on
+to the fit stage.
+
+Where: `src/subsmith/pipeline/translate.py`
+
+## screen budget
+
+How much text one cue may occupy: at most three lines in a block, at most two graphics lines
+and at most two dialogue lines. Dialogue never grows because graphics shrank, and graphics
+never exceed two lines. It is a screen rule the whole app shares and not part of a
+language's cue policy.
+
+Where: `src/subsmith/pipeline/types.py` (`MAX_BLOCK_LINES`, `MAX_GRAPHICS_LINES`,
+`MAX_DIALOGUE_LINES`)
+
+## seam
+
+A protocol that keeps a heavy dependency out of the default test suite: the transcriber, the
+translator, the term nominator, the ffmpeg runner, the OCR engine and the frame source. Each
+seam has a fake in `tests/fakes.py` or `tests/onscreen/fakes.py`, so the suite runs with no
+network, no API key, no GPU and no ffmpeg. `mypy` type-checks the tests against the
+protocols, so a double that drifts from its protocol fails the gate.
+
+Where: `src/subsmith/pipeline/protocols.py`, `src/subsmith/pipeline/ingest.py`,
+`src/subsmith/onscreen/engine.py`, `tests/fakes.py`
+
+## segment
+
+One recognition segment: the text that was said, when, which pass produced it, optionally
+who said it, and the words inside it with their own times. Every word lies inside its
+segment, and a word outside is widened to cover it rather than clamped, because the word
+time is the accurate one.
+
+Where: `src/subsmith/pipeline/types.py` (`Segment`)
+
+## segments.json
+
+The recognized segments the run kept after merging the two passes. It is job state for
+resume and for the QA numbers, never a deliverable.
+
+Where: `src/subsmith/pipeline/output.py`
+
+## SRT
+
+The file a person actually keeps: sequential numbering from one, times in `HH:MM:SS,mmm`
+with unbounded hours, one blank line between blocks and a trailing newline. Writing is
+atomic, so a crash leaves either the old file or the new one and never half of each. The
+container offset is applied to the written copy only, and the cues in memory are never
+mutated.
+
+Where: `src/subsmith/pipeline/srt.py`
+
+## tag
+
+The canonical BCP 47 tag, which is a language's identity: it names the profile module, keys
+the user's overrides and labels the deliverable. It is validated once when constructed, so
+the rest of the app may rely on it being lowercase and well formed. A deprecated tag is
+refused with its replacement named in the error, and extensions or private use subtags are
+refused because they cannot name a shipped profile.
+
+Where: `src/subsmith/languages/tags.py` (`Tag`)
+
+## term
+
+One glossary row: a source language term, an optional rendering and an optional note. A term
+whose rendering has to stay consistent is injected into every translation prompt and audited
+against the finished cues; a term with no rendering is context only.
+
+Where: `src/subsmith/pipeline/glossary.py`
+
+## translate
+
+The stage that turns segments into translated text without ever trusting a whole answer.
+Answers are keyed by segment id and nothing in the request or the answer carries a time, and
+a partly believable payload is rejected wholesale. `translated.json` is rewritten atomically
+after every chunk, so a network drop or a kill costs the chunk in flight and not the job.
+
+Where: `src/subsmith/pipeline/translate.py`
+
+## translated.json
+
+The translated text per segment id, rewritten atomically after every chunk. It is the resume
+point for a failed run and job state, never a deliverable.
+
+Where: `src/subsmith/pipeline/translate.py`
+
+## trim
+
+Shortening a cue's text, the last resort in the fit ladder after `split`, `extend` and
+`condense` have been tried. It is always recorded as a trim adjustment with the cue id and
+counted in `qa.json`, because a silent truncation is the failure this project exists to
+prevent.
+
+Where: `src/subsmith/pipeline/cues.py`, `src/subsmith/pipeline/output.py`
+
+## variant
+
+The size class of an on-screen model, `mobile` or `server`. The variant comes from the repo
+name and the file set comes from the role: a recogniser installs an ONNX file with its YAML
+config, a detector installs the ONNX file only. The recogniser's crop cap follows the
+variant, because a server model is dynamic to a larger input.
+
+Where: `models.toml`, `src/subsmith/model_lock.py`, `src/subsmith/models.py`
+
+## word
+
+One recognized word with its own start and end time in milliseconds. Word times, not segment
+times, are the boundary every cue edge derives from.
+
+Where: `src/subsmith/pipeline/types.py` (`Word`)
