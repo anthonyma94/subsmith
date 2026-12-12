@@ -351,8 +351,10 @@ The report a run leaves behind: cue count, covered duration, reading speed, long
 overlap count, the furthest cue-to-word delta, trim and condense counts, glossary warnings,
 the audio onset against the first cue, the count of untranslated ids (the ids stay in
 `translated.json`), pass disagreements, the container offset, and the device and model that
-ran. Every number in it is recomputed from the finished cues and the recognized words,
-never taken from a stage's account of itself.
+ran. The cue measurements are recomputed from the finished cues and the recognized words;
+the untranslated count is what the translate stage recorded, the disagreements are what the
+pass merge recorded, the onset is measured from the audio, and the offset, device and model
+come from the probe and the transcriber.
 
 Where: `src/subsmith/pipeline/output.py` (`measure_qa`)
 
