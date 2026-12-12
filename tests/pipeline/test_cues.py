@@ -19,6 +19,7 @@ import pytest
 from subsmith.pipeline.cues import (
     CueDraft,
     CuePolicy,
+    FitError,
     build_drafts,
     condense,
     extend,
@@ -221,11 +222,26 @@ def test_build_falls_back_to_the_source_text_when_a_translation_is_missing() -> 
 
 
 def test_fit_takes_the_cue_edges_from_the_words_not_the_segment() -> None:
-    # FT5.4: the segment ends 700 ms after its last word; the cue must not carry that.
+    # TR2.2, FT5.4: the segment ends 700 ms after its last word; the cue must not carry
+    # that. A segment that also starts before its first word is the same claim at the
+    # other edge, so both are asserted here: the words are the measurement.
     source = segment(1, "You came early.", EARLY_WORDS, end_ms=2800)
-    result = fit_cues([source], {1: "You came early."}, POLICY)
-    cue = result.cues[0]
-    assert (cue.start_ms, cue.end_ms) == (EARLY_WORDS[0].start_ms, EARLY_WORDS[-1].end_ms)
+    wide = Segment(id=2, start_ms=0, end_ms=9000, text="You came early.", words=EARLY_WORDS)
+    assert (wide.start_ms, wide.end_ms) == (0, 9000)
+    for candidate in (source, wide):
+        cue = fit_cues([candidate], {candidate.id: "You came early."}, POLICY).cues[0]
+        assert (cue.start_ms, cue.end_ms) == (
+            EARLY_WORDS[0].start_ms,
+            EARLY_WORDS[-1].end_ms,
+        )
+
+
+def test_build_refuses_a_segment_that_carries_no_word_times() -> None:
+    # TR2.2: a cue edge that does not come from a word is the drift FT5.4 measures, so a
+    # segment with a span but no words stops the fit instead of being given one.
+    bare = Segment(id=1, start_ms=1200, end_ms=2100, text="You came early.")
+    with pytest.raises(FitError, match="no word times"):
+        fit_cues([bare], {1: "You came early."}, POLICY)
 
 
 def test_build_sorts_by_word_start_and_clamps_an_overlap_by_moving_only_the_end() -> None:
