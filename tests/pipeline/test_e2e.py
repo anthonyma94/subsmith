@@ -31,13 +31,15 @@ from typing import Any
 
 import pytest
 
+from subsmith.languages import load_pair
 from subsmith.languages.profile import LanguagePair, PromptRules, require_role_fragments
 from subsmith.languages.profiles import REGISTRY
 from subsmith.pipeline.glossary import GLOSSARY_FILENAME, NominatedTerm
 from subsmith.pipeline.protocols import TranslationRequest
-from subsmith.pipeline.run import run_job
+from subsmith.pipeline.run import RunResult, run_job
 from subsmith.pipeline.transcribe import FasterWhisperTranscriber
 from subsmith.pipeline.types import JobConfig, Segment
+from tests.fakes import GOLDEN_TRANSLATIONS, FakeTranscriber, FakeTranslator
 
 pytestmark = pytest.mark.slow
 
@@ -373,6 +375,122 @@ def test_a_thirty_second_video_becomes_a_clean_srt_on_cpu(
     translated = json.loads((job.job_dir / "translated.json").read_text(encoding="utf-8"))
     assert all(chunk["status"] == "ok" for chunk in translated["chunks"])
     assert len(translated["translations"]) == len(result.segments)
+
+
+# --- IN1.3: the no-offset ruling against real ffmpeg ----------------------------------
+
+EMBEDDED_CUES = (
+    "1\n00:00:00,500 --> 00:00:01,500\n첫 번째 줄\n\n"
+    "2\n00:00:02,000 --> 00:00:03,000\n두 번째 줄\n\n"
+    "3\n00:00:03,500 --> 00:00:04,500\n세 번째 줄\n"
+)
+
+
+def mux_embedded_fixture(
+    directory: Path, *, video_offset: float, audio_offset: float, subtitle_offset: float
+) -> Path:
+    """A Matroska container carrying a Korean text track, one stream offset per argument.
+
+    Offsetting an input with `-itsoffset` is what makes a stream start late without
+    rewriting its content, which is the shape the no-offset ruling is about.
+    """
+    track = directory / "track.srt"
+    track.write_text(EMBEDDED_CUES, encoding="utf-8")
+    output = directory / "embedded.mkv"
+    argv = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
+    for offset, spec in (
+        (video_offset, ["-f", "lavfi", "-i", "testsrc=size=160x120:rate=10:duration=5"]),
+        (audio_offset, ["-f", "lavfi", "-i", "sine=frequency=440:duration=5"]),
+        (subtitle_offset, ["-i", str(track)]),
+    ):
+        if offset:
+            argv += ["-itsoffset", f"{offset}"]
+        argv += spec
+    argv += [
+        "-map",
+        "0:v",
+        "-map",
+        "1:a",
+        "-map",
+        "2:s",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-c:s",
+        "srt",
+        "-metadata:s:s:0",
+        "language=kor",
+        str(output),
+    ]
+    run_tool(argv)
+    return output
+
+
+def run_embedded_job(fixture: Path, job_dir: Path) -> tuple[RunResult, FakeTranscriber]:
+    """Run one job on a container with a text track; the fake transcriber must not be called."""
+    job = JobConfig(
+        input_path=fixture,
+        job_dir=job_dir,
+        source_lang="ko",
+        target_lang="en",
+        model=MODEL_NAME,
+        device="cpu",
+    )
+    transcriber = FakeTranscriber()
+    result = run_job(
+        job,
+        transcriber=transcriber,
+        translator=FakeTranslator(GOLDEN_TRANSLATIONS),
+        pair=load_pair("ko", "en"),
+    )
+    return result, transcriber
+
+
+def test_a_real_converted_track_keeps_its_own_times_past_an_audio_lead_in(tmp_path: Path) -> None:
+    fixture = mux_embedded_fixture(
+        tmp_path, video_offset=0.0, audio_offset=0.4, subtitle_offset=0.0
+    )
+
+    result, transcriber = run_embedded_job(fixture, tmp_path / "job")
+
+    assert transcriber.calls == []
+    assert result.skips_recognition
+    probe = json.loads((result.job.job_dir / "probe.json").read_text(encoding="utf-8"))
+    assert probe["audio_start_time_ms"] == 400
+    text = result.srt_path.read_text(encoding="utf-8")
+    # ffmpeg writes the converted track relative to the container's own start, so the
+    # authored times survive; adding the audio's 400 ms lead-in would move them to 900.
+    assert "00:00:00,500 --> 00:00:01,500" in text
+    assert "00:00:02,000 --> 00:00:03,000" in text
+    assert "00:00:00,900" not in text
+    qa = json.loads(result.qa_path.read_text(encoding="utf-8"))
+    assert qa["offset_ms"] == 0
+
+
+def test_a_track_in_a_late_starting_container_keeps_the_tracks_authored_times(
+    tmp_path: Path,
+) -> None:
+    # Every stream starts 400 ms late here, so the format's own start is 400 ms and the
+    # authored cue at 0.500 sits at 0.900 absolute. The conversion subtracts the format
+    # start, so the delivered file keeps 0.500 rather than gaining another offset.
+    fixture = mux_embedded_fixture(
+        tmp_path, video_offset=0.4, audio_offset=0.4, subtitle_offset=0.4
+    )
+
+    result, _ = run_embedded_job(fixture, tmp_path / "job")
+
+    probe = json.loads((result.job.job_dir / "probe.json").read_text(encoding="utf-8"))
+    assert probe["audio_start_time_ms"] == 400
+    text = result.srt_path.read_text(encoding="utf-8")
+    assert "00:00:00,500 --> 00:00:01,500" in text
+    assert "00:00:00,900" not in text
+    qa = json.loads(result.qa_path.read_text(encoding="utf-8"))
+    assert qa["offset_ms"] == 0
 
 
 def parse_srt(text: str) -> list[tuple[int, int, int, list[str]]]:

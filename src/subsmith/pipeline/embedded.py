@@ -8,11 +8,12 @@ answers by id, and shapes the answers into the cues the writer delivers.
 Nothing here invents time. The author of an embedded track already cut its cues, so every
 edge in the delivered file is the track's own and no duration is recalculated. The
 operations are the ones a span alone can settle: at most two dialogue lines at the
-profile's width, no em-dash, no overlap, no cue without a positive duration. A cue too
-long for two lines is trimmed rather than split, because a split needs a word boundary
-this path does not carry; extending would move the track's end. The fit stage's
-reading-speed and duration rules therefore do not run here, which is also why its
-assertions are proven against generated cues and not against this path.
+profile's width, no dash (em, en, horizontal bar or double hyphen), no overlap, no cue
+without a positive duration. A cue too long for two lines is trimmed rather than split,
+because a split needs a word boundary this path does not carry; extending would move the
+track's end. The fit stage's reading-speed and duration rules therefore do not run here,
+which is also why its assertions are proven against generated cues and not against this
+path.
 
 The display offset is not applied. ffmpeg writes the converted track relative to the
 container's own start time, which is the timeline an external subtitle is placed on, so
@@ -28,7 +29,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from subsmith.pipeline.cues import CuePolicy, normalize_text, wrap_text
+from subsmith.pipeline.cues import CuePolicy, normalize_text, replace_dashes, wrap_text
 from subsmith.pipeline.types import MAX_DIALOGUE_LINES, Adjustment, Cue, Segment
 
 # The share of the audio's own duration a converted track has to cover before it stands in
@@ -37,8 +38,6 @@ from subsmith.pipeline.types import MAX_DIALOGUE_LINES, Adjustment, Cue, Segment
 # over thirty seconds is a conversation. Coverage of the audio's own duration can, and a
 # source track covers at least half of it.
 SOURCE_COVERAGE_FLOOR = 0.5
-
-EM_DASH = "\u2014"
 
 # One SRT timing line, in the form ffmpeg's muxer writes it. The fraction is accepted at
 # one to three digits because other writers emit `,1` for a tenth of a second, and hours
@@ -56,12 +55,17 @@ class EmbeddedError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class TrackCue:
-    """One cue of the converted track: its own span, and the dialogue inside it."""
+    """One cue of the converted track: its own span, and the dialogue inside it.
+
+    `folds` names the track cues whose dialogue was joined into this one because they
+    carried no display time; the shaping pass turns each into a logged merge.
+    """
 
     id: int
     start_ms: int
     end_ms: int
     text: str
+    folds: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
         for name in ("id", "start_ms", "end_ms"):
@@ -74,6 +78,13 @@ class TrackCue:
             )
         if not isinstance(self.text, str) or not self.text.strip():
             raise EmbeddedError(f"track cue {self.id} carries no text")
+        folds = tuple(self.folds)
+        for folded in folds:
+            if isinstance(folded, bool) or not isinstance(folded, int) or folded <= 0:
+                raise EmbeddedError(
+                    f"track cue {self.id} folds must be positive ids, got {folded!r}"
+                )
+        object.__setattr__(self, "folds", folds)
 
     @property
     def duration_ms(self) -> int:
@@ -151,47 +162,51 @@ def read_track_cues(path: Path) -> tuple[TrackCue, ...]:
 
 
 def fold_empty_cues(cues: Sequence[TrackCue]) -> tuple[TrackCue, ...]:
-    """Join a cue that carries no display time to its neighbour, then renumber.
+    """Join a cue that carries no display time to its nearest neighbour, then renumber.
 
     A source cue whose end is not after its start cannot be delivered (every cue needs a
-    positive duration), and it still carries real dialogue, so the text is joined to the
-    previous cue, or to the next one when it comes first. The surviving cue keeps both
-    texts and the outer edges: no line is lost and no time is invented.
+    positive duration), and it still carries real dialogue, so the text is joined to
+    whichever neighbour is nearer in time: the previous cue when it ends closer to the cue
+    than the next one starts, the next cue otherwise. The survivor keeps its own edges,
+    because a cue with no display time has no edge to contribute; taking its start or end
+    would stretch the surviving cue over time nobody timed it for. Each joined id is
+    recorded on the survivor's `folds`, so the shaping pass can log the merge.
     """
-    ordered = sorted(cues, key=lambda cue: (cue.start_ms, cue.id))
-    folded: list[TrackCue] = []
-    carrying: TrackCue | None = None
+    ordered = sorted(cues, key=lambda cue: (cue.start_ms, cue.end_ms, cue.id))
+    standing = [cue for cue in ordered if cue.end_ms > cue.start_ms]
+    if not standing:
+        raise EmbeddedError("the converted track has no cue with a positive duration")
+    before: dict[int, list[TrackCue]] = {cue.id: [] for cue in standing}
+    after: dict[int, list[TrackCue]] = {cue.id: [] for cue in standing}
     for cue in ordered:
-        if carrying is not None:
-            cue = TrackCue(
-                id=carrying.id,
-                start_ms=carrying.start_ms,
-                end_ms=cue.end_ms,
-                text=f"{carrying.text} {cue.text}",
-            )
-            carrying = None
-        if cue.end_ms <= cue.start_ms:
-            if folded:
-                previous = folded[-1]
-                folded[-1] = TrackCue(
-                    id=previous.id,
-                    start_ms=previous.start_ms,
-                    end_ms=max(previous.end_ms, cue.end_ms),
-                    text=f"{previous.text} {cue.text}",
-                )
-            else:
-                carrying = cue
+        if cue.end_ms > cue.start_ms:
             continue
-        folded.append(cue)
-    if carrying is not None:
-        if not folded:
-            raise EmbeddedError("the converted track has no cue with a positive duration")
-        previous = folded[-1]
-        folded[-1] = TrackCue(
-            id=previous.id,
-            start_ms=previous.start_ms,
-            end_ms=previous.end_ms,
-            text=f"{previous.text} {carrying.text}",
+        previous = next(
+            (item for item in reversed(standing) if item.start_ms <= cue.start_ms), None
+        )
+        following = next((item for item in standing if item.start_ms > cue.start_ms), None)
+        if previous is None:
+            target, goes_before = following, True
+        elif following is None or (
+            cue.start_ms - previous.end_ms <= following.start_ms - cue.start_ms
+        ):
+            target, goes_before = previous, False
+        else:
+            target, goes_before = following, True
+        assert target is not None  # `standing` is non-empty, so a neighbour exists
+        (before if goes_before else after)[target.id].append(cue)
+    folded: list[TrackCue] = []
+    for cue in standing:
+        leading = before[cue.id]
+        trailing = after[cue.id]
+        folded.append(
+            TrackCue(
+                id=cue.id,
+                start_ms=cue.start_ms,
+                end_ms=cue.end_ms,
+                text=" ".join([item.text for item in (*leading, cue, *trailing)]),
+                folds=tuple(item.id for item in (*leading, *trailing)),
+            )
         )
     return tuple(replace(cue, id=index) for index, cue in enumerate(folded, start=1))
 
@@ -252,11 +267,6 @@ class _Draft:
     adjustments: tuple[Adjustment, ...] = ()
 
 
-def _without_em_dash(text: str) -> str:
-    """Replace the em-dash the target's prompt forbids, so nothing that ignores it lands."""
-    return normalize_text(re.sub(rf"\s*{EM_DASH}\s*", ", ", text))
-
-
 def _shape_text(text: str, policy: CuePolicy) -> tuple[str, tuple[str, ...], int]:
     """Wrap at the profile width and cut whole words until two lines hold the text.
 
@@ -264,7 +274,7 @@ def _shape_text(text: str, policy: CuePolicy) -> tuple[str, tuple[str, ...], int
     Trimming is the only lever a cue without word times has left: splitting needs a word
     boundary the track does not carry, and extending would move the track's own end.
     """
-    shaped = _without_em_dash(text)
+    shaped = replace_dashes(text)
     if not shaped:
         raise EmbeddedError("a cue would be delivered with no text")
     lines = wrap_text(shaped, policy)
@@ -278,12 +288,24 @@ def _shape_text(text: str, policy: CuePolicy) -> tuple[str, tuple[str, ...], int
         if not shaped:
             raise EmbeddedError("a cue would be delivered with no text")
         lines = wrap_text(shaped, policy)
-    return shaped, lines, len(_without_em_dash(text)) - len(shaped)
+    return shaped, lines, len(replace_dashes(text)) - len(shaped)
 
 
 def _trimmed(item_id: int, dropped: int) -> Adjustment:
     return Adjustment(
         kind="trim", cue_id=item_id, detail=f"dropped {dropped} characters to keep two lines"
+    )
+
+
+def _folded(item: TrackCue) -> tuple[Adjustment, ...]:
+    """The merges `fold_empty_cues` made on this cue, in the log the writer and QA read."""
+    return tuple(
+        Adjustment(
+            kind="merge",
+            cue_id=item.id,
+            detail=f"joined cue {folded_id}, which had no display time",
+        )
+        for folded_id in item.folds
     )
 
 
@@ -337,7 +359,8 @@ def shape_cues(
 
     A missing or blank translation falls back to the source text, as the generated path
     does, so the cue is still made and the QA report can tell from the text which ones
-    were not translated. Two cues that overlap are joined when the later one starts at or
+    were not translated. A cue that absorbed one with no display time carries that merge
+    in its adjustment log. Two cues that overlap are joined when the later one starts at or
     before the earlier one, and otherwise the earlier cue's end is pulled back to the
     later one's start, so the written file never overlaps (OUT6.2) and no cue loses its
     whole span.
@@ -347,7 +370,9 @@ def shape_cues(
     for cue in ordered:
         text = normalize_text(str(translations.get(cue.id, ""))) or cue.text
         shaped, lines, dropped = _shape_text(text, policy)
-        adjustments = (_trimmed(cue.id, dropped),) if dropped else ()
+        adjustments = _folded(cue)
+        if dropped:
+            adjustments = (*adjustments, _trimmed(cue.id, dropped))
         item = _Draft(
             id=cue.id,
             start_ms=cue.start_ms,
@@ -383,7 +408,6 @@ def shape_cues(
 
 
 __all__ = [
-    "EM_DASH",
     "SOURCE_COVERAGE_FLOOR",
     "EmbeddedError",
     "TrackCue",

@@ -246,6 +246,22 @@ def normalize_text(text: str) -> str:
     return " ".join(text.split())
 
 
+# The output rule (AGENTS.md): English subtitles carry no em-dash and no en-dash. The
+# target profile asks the model to obey and this replaces what gets through anyway: the em
+# dash, the en dash, the horizontal bar, and the ASCII double hyphen used for the same job.
+DASHES = re.compile(r"\s*(?:[\u2014\u2013\u2015]+|-{2,})\s*")
+
+
+def replace_dashes(text: str) -> str:
+    """Replace every dash the output rule forbids with a comma, then normalize.
+
+    The recognition path relies on the profile prompt alone; this path needs the guarantee
+    because a per-cue translation can fail and fall back to the track's own text, which may
+    carry the dash convention of the source language.
+    """
+    return normalize_text(DASHES.sub(", ", text))
+
+
 def wrap_text_width(text: str, width: int) -> tuple[str, ...]:
     """Greedy word wrap at an explicit width; a token wider than a line is cut at it."""
     if isinstance(width, bool) or not isinstance(width, int) or width <= 0:
@@ -974,6 +990,7 @@ __all__ = [
     "line_shape_ok",
     "merge",
     "normalize_text",
+    "replace_dashes",
     "split",
     "split_at_turns",
     "split_candidates",

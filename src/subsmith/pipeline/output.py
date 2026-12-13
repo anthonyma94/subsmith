@@ -2,8 +2,9 @@
 
 `qa.json` carries every field the output contract lists (OUT6.4): the cue count, the
 covered duration, the reading speed, the longest line, overlap count, the furthest
-cue-to-word delta, the trim and condense counts, the glossary audit (GL3.4), the energy
-onset against the first cue, and the device and model that actually ran (TR2.5).
+cue-to-word delta (null when the cues carry no word times, as on the embedded-track path),
+the trim and condense counts, the glossary audit (GL3.4), the energy onset against the
+first cue, and the device and model that actually ran (TR2.5).
 
 Nothing here trusts a stage's account of itself. Every number is recomputed from the
 finished cues and the recognized words, which is the only version a person can check
@@ -95,7 +96,8 @@ def _cue_text(cue: Cue) -> str:
     return cue.text
 
 
-def _cue_to_word_delta(cue: Cue, segments: Sequence[Segment]) -> int:
+def _cue_to_word_delta(cue: Cue, segments: Sequence[Segment]) -> int | None:
+    """The furthest a cue edge sits from its words, or None when no word is inside it."""
     edges = [
         (word.start_ms, word.end_ms)
         for segment in segments
@@ -103,10 +105,20 @@ def _cue_to_word_delta(cue: Cue, segments: Sequence[Segment]) -> int:
         if word.start_ms < cue.end_ms and word.end_ms > cue.start_ms
     ]
     if not edges:
-        return 0
+        return None
     first_start = min(start for start, _ in edges)
     last_end = max(end for _, end in edges)
     return max(abs(cue.start_ms - first_start), abs(cue.end_ms - last_end))
+
+
+def _max_cue_to_word_delta(cues: Sequence[Cue], segments: Sequence[Segment]) -> int | None:
+    """The largest measured delta, or None when the cues carry no word to measure against.
+
+    A track's own cues have no word times by design, so 0 would claim a perfect alignment
+    that was never measured; null says the metric does not apply.
+    """
+    deltas = [delta for cue in cues if (delta := _cue_to_word_delta(cue, segments)) is not None]
+    return max(deltas) if deltas else None
 
 
 def glossary_audit(
@@ -164,9 +176,7 @@ def measure_qa(
         "average_cps": round(sum(speeds) / len(speeds), 3) if speeds else 0.0,
         "longest_line": max((len(line) for cue in cue_list for line in cue.lines), default=0),
         "overlap_count": overlaps,
-        "max_cue_to_word_delta_ms": max(
-            (_cue_to_word_delta(cue, segment_list) for cue in cue_list), default=0
-        ),
+        "max_cue_to_word_delta_ms": _max_cue_to_word_delta(cue_list, segment_list),
         "trims": sum(1 for adjustment in adjustments if adjustment.kind == "trim"),
         "condenses": sum(1 for adjustment in adjustments if adjustment.kind == "condense"),
         "glossary_warnings": list(glossary_audit(cue_list, segment_list, glossary)),

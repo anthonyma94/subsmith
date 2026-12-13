@@ -110,8 +110,9 @@ class RunResult:
     qa_path: Path
     disagreements: tuple[int, ...]
     # IN1.3: the cues came from the container's own track, so nothing listened to the
-    # audio. `source_declined` carries the reason when a track existed but was not used,
-    # which is how a caller can tell "no track" from "a track that is only signs".
+    # audio. `source_declined` carries the reason no embedded track was used: none matched
+    # the source language, the conversion could not be read back, or the track did not
+    # carry the dialogue (the coverage floor). It is empty only when a track was used.
     skips_recognition: bool = False
     source_declined: str = ""
 

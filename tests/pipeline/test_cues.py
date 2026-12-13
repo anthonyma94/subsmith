@@ -24,6 +24,7 @@ from subsmith.pipeline.cues import (
     extend,
     fit_cues,
     merge,
+    replace_dashes,
     wrap_text,
 )
 from subsmith.pipeline.types import MAX_DIALOGUE_LINES, Segment, Word
@@ -495,3 +496,15 @@ def shifted(words: tuple[Word, ...], delta_ms: int) -> tuple[Word, ...]:
     return tuple(
         word(item.text, item.start_ms + delta_ms, item.end_ms + delta_ms) for item in words
     )
+
+
+# --- text shaping: the output rule ----------------------------------------------------
+
+
+@pytest.mark.parametrize("dash", ["\u2014", "\u2013", "\u2015", "--"])
+def test_replace_dashes_removes_every_dash_the_rule_forbids(dash: str) -> None:
+    assert replace_dashes(f"You {dash} really {dash} came early.") == "You, really, came early."
+
+
+def test_replace_dashes_leaves_a_single_hyphen_alone() -> None:
+    assert replace_dashes("A well-known face") == "A well-known face"

@@ -86,6 +86,12 @@ def test_the_cue_to_word_delta_measures_the_furthest_edge() -> None:
     assert qa["max_cue_to_word_delta_ms"] == 150
 
 
+def test_the_cue_to_word_delta_is_null_when_the_cues_carry_no_words() -> None:
+    # The embedded-track path has no word times, so 0 would claim an alignment nobody made.
+    qa = measure_qa([cue(1, 1000, 2000, "안녕")], (), device="cpu", model="tiny")
+    assert qa["max_cue_to_word_delta_ms"] is None
+
+
 def test_trims_and_condenses_are_counted_from_the_cue_log() -> None:
     trimmed = cue(
         1, 0, 1000, "짧게", adjustments=(Adjustment(kind="trim", cue_id=1, detail="cut"),)
@@ -112,7 +118,7 @@ def test_an_empty_run_reports_zero_rather_than_a_crash() -> None:
     qa = measure_qa([], (), device="cpu", model="tiny")
     assert qa["cue_count"] == 0
     assert qa["average_cps"] == 0.0
-    assert qa["max_cue_to_word_delta_ms"] == 0
+    assert qa["max_cue_to_word_delta_ms"] is None
 
 
 def test_a_glossary_nomination_warning_is_reported() -> None:

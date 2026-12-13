@@ -306,6 +306,20 @@ def test_a_matching_embedded_track_is_translated_with_its_own_cue_times(
     assert qa["cue_count"] == 3
     assert qa["offset_ms"] == 0
     assert qa["overlap_count"] == 0
+    # No word times exist on this path, so the delta is not measured rather than perfect.
+    assert qa["max_cue_to_word_delta_ms"] is None
+
+
+def test_a_job_with_no_matching_track_records_why_it_stayed_on_recognition(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path)
+
+    result, _ = run(job)
+
+    assert not result.skips_recognition
+    # `source_declined` names the reason whether a track was absent or was turned down.
+    assert "no usable subtitle track is tagged for ko" in result.source_declined
 
 
 def test_a_signs_only_embedded_track_leaves_the_job_on_recognition(

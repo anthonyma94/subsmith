@@ -2,8 +2,8 @@
 
 Named after the rule each test protects: a converted track is read back with its own
 times, a track that is only signs is declined with the coverage named, the shaping pass
-keeps every edge and only does what a span alone can settle (two dialogue lines, no
-em-dash, no overlap, no empty span), and what it produces is a well-formed SRT.
+keeps every edge and only does what a span alone can settle (two dialogue lines, no dash,
+no overlap, no empty span), and what it produces is a well-formed SRT.
 
 All fixtures are literal; nothing here reads the network, a model or a container.
 """
@@ -151,9 +151,38 @@ def test_fold_joins_a_cue_with_no_display_time_into_the_cue_before_it() -> None:
 def test_fold_joins_a_leading_cue_with_no_display_time_into_the_next_one() -> None:
     folded = fold_empty_cues((cue(1, 0, 0, "first"), cue(2, 500, 1500, "second")))
 
+    # The survivor keeps its own edge: an empty cue contributes no start to inherit.
     assert [(item.start_ms, item.end_ms, item.text) for item in folded] == [
-        (0, 1500, "first second")
+        (500, 1500, "first second")
     ]
+    assert folded[0].folds == (1,)
+
+
+def test_fold_joins_a_cue_with_no_display_time_to_the_nearest_neighbour() -> None:
+    # Four seconds from the cue before it and one second from the cue after, so joining
+    # backwards would put "far away" on screen four seconds early.
+    cues = (
+        cue(1, 0, 1000, "first"),
+        cue(2, 5000, 5000, "far away"),
+        cue(3, 6000, 7000, "last"),
+    )
+
+    folded = fold_empty_cues(cues)
+
+    assert [(item.start_ms, item.end_ms, item.text) for item in folded] == [
+        (0, 1000, "first"),
+        (6000, 7000, "far away last"),
+    ]
+    assert folded[1].folds == (2,)
+
+
+def test_fold_never_stretches_the_survivor_to_an_empty_cues_timestamp() -> None:
+    cues = (cue(1, 0, 1000, "first"), cue(2, 5000, 5000, "far away"))
+
+    folded = fold_empty_cues(cues)
+
+    assert (folded[0].start_ms, folded[0].end_ms) == (0, 1000)
+    assert folded[0].text == "first far away"
 
 
 def test_fold_refuses_a_track_whose_cues_all_have_no_display_time() -> None:
@@ -198,11 +227,26 @@ def test_shape_wraps_at_the_profile_width_and_trims_to_two_lines() -> None:
     assert (delivered[0].start_ms, delivered[0].end_ms) == (0, 6000)
 
 
-def test_shape_replaces_an_em_dash_with_a_comma() -> None:
-    delivered = shape_cues((cue(1, 0, 2000, "source"),), {1: "You — really — came early."}, POLICY)
+@pytest.mark.parametrize("dash", ["\u2014", "\u2013", "\u2015", "--"])
+def test_shape_replaces_every_dash_the_output_rule_forbids(dash: str) -> None:
+    delivered = shape_cues(
+        (cue(1, 0, 2000, "source"),), {1: f"You {dash} really {dash} came early."}, POLICY
+    )
 
     assert delivered[0].text == "You, really, came early."
-    assert "\u2014" not in delivered[0].text
+    for forbidden in ("\u2014", "\u2013", "\u2015", "--"):
+        assert forbidden not in delivered[0].text
+
+
+def test_shape_logs_a_fold_as_a_merge_of_the_surviving_cue() -> None:
+    folded = fold_empty_cues((cue(1, 1000, 2000, "first"), cue(2, 2000, 2000, "empty")))
+
+    delivered = shape_cues(folded, {}, POLICY)
+
+    assert [adjustment.kind for adjustment in delivered[0].adjustments] == ["merge"]
+    assert delivered[0].adjustments[0].cue_id == 1
+    assert "cue 2" in delivered[0].adjustments[0].detail
+    assert "no display time" in delivered[0].adjustments[0].detail
 
 
 def test_shape_pulls_a_cue_end_back_to_the_next_cue_start() -> None:
