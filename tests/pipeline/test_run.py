@@ -27,6 +27,7 @@ from subsmith.pipeline.types import JobConfig, Segment
 from tests.fakes import (
     GOLDEN_SEGMENTS,
     GOLDEN_SEGMENTS_PASS_TWO,
+    GOLDEN_TRANSLATIONS,
     FakeMediaRunner,
     FakeNominator,
     FakeTranscriber,
@@ -256,3 +257,80 @@ def test_a_fixture_with_no_speech_fails_by_name_and_writes_no_srt(
     with pytest.raises(EmptyTranscriptError, match=r"input\.mkv"):
         run(job, segments=())
     assert not (job.job_dir / "input.en.srt").exists()
+
+
+# --- IN1.3: the container already carries the dialogue --------------------------------
+
+# The converted track of a Korean container: three cues, in their own times, covering
+# 6.06 s of the 10 s the extracted audio runs for.
+EMBEDDED_TRACK = (
+    "1\n00:00:01,240 --> 00:00:02,800\n오늘은 진짜 일찍 왔네요.\n\n"
+    "2\n00:00:03,400 --> 00:00:05,600\n무슨 일 있어서 그래요?\n\n"
+    "3\n00:00:07,200 --> 00:00:09,500\n그냥 잠이 안 와서요.\n"
+)
+
+
+def test_a_matching_embedded_track_is_translated_with_its_own_cue_times(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path)
+    stages: list[str] = []
+    transcriber = FakeTranscriber()
+    runner = FakeMediaRunner(subtitle_lang="kor", source_srt=EMBEDDED_TRACK)
+
+    result = run_job(
+        job,
+        transcriber=transcriber,
+        translator=FakeTranslator(GOLDEN_TRANSLATIONS),
+        pair=load_pair("ko", "en"),
+        runner=runner,
+        on_stage=lambda stage, status: stages.append(stage),
+    )
+
+    # No recognition pass ran at all, which is the whole point of the skip path.
+    assert transcriber.calls == []
+    assert stages == ["probe", "extract", "translate", "write"]
+    assert result.skips_recognition
+    assert result.source_declined == ""
+
+    text = result.srt_path.read_text(encoding="utf-8")
+    assert "00:00:01,240 --> 00:00:02,800" in text
+    assert "00:00:03,400 --> 00:00:05,600" in text
+    assert "00:00:07,200 --> 00:00:09,500" in text
+    assert "You really came early today." in text
+    # The audio of this container starts at 400 ms; the track's times are already final,
+    # so the recognition path's display offset must not be applied on top of them.
+    assert "00:00:01,640" not in text
+
+    qa = read_json(result.qa_path)
+    assert qa["cue_count"] == 3
+    assert qa["offset_ms"] == 0
+    assert qa["overlap_count"] == 0
+
+
+def test_a_signs_only_embedded_track_leaves_the_job_on_recognition(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path)
+    stages: list[str] = []
+    transcriber = FakeTranscriber()
+    # One cue over ten seconds of audio: a signs or forced-narrative track, not the
+    # dialogue (IN1.3's "more than a handful of cues", measured as coverage).
+    runner = FakeMediaRunner(
+        subtitle_lang="kor", source_srt="1\n00:00:01,000 --> 00:00:02,000\n한 줄\n\n"
+    )
+
+    result = run_job(
+        job,
+        transcriber=transcriber,
+        translator=FakeTranslator(GOLDEN_TRANSLATIONS),
+        pair=load_pair("ko", "en"),
+        runner=runner,
+        on_stage=lambda stage, status: stages.append(stage),
+    )
+
+    assert [call.pass_index for call in transcriber.calls] == [1, 2]
+    assert not result.skips_recognition
+    assert "covers" in result.source_declined
+    assert "transcribe" in stages
+    assert "00:00:01,640" in result.srt_path.read_text(encoding="utf-8")

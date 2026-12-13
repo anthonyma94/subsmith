@@ -249,12 +249,28 @@ class FakeMediaRunner:
     driven through this runner exercises the offset path (IN1.5) without any media on
     disk. The WAV it writes is real: a stage that reads the file (the energy onset) gets
     a readable, silent stream rather than a stub.
+
+    With `subtitle_lang` set, the payload also carries one text subtitle track tagged with
+    that spelling, and an ffmpeg call that converts a subtitle stream (`-c:s`) writes
+    `source_srt` where the real one writes the converted track. That is enough to drive a
+    whole job down the skip-recognition path (IN1.3) with no container at all.
     """
 
-    def __init__(self, *, audio_start: str = "0.400000", duration: str = "10.400000") -> None:
+    def __init__(
+        self,
+        *,
+        audio_start: str = "0.400000",
+        duration: str = "10.400000",
+        subtitle_lang: str | None = None,
+        subtitle_codec: str = "subrip",
+        source_srt: str = "",
+    ) -> None:
         self.calls: list[list[str]] = []
         self.audio_start = audio_start
         self.duration = duration
+        self.subtitle_lang = subtitle_lang
+        self.subtitle_codec = subtitle_codec
+        self.source_srt = source_srt
 
     def run(self, argv: Sequence[str]) -> Any:
         from subsmith.pipeline.ingest import CommandResult
@@ -267,21 +283,37 @@ class FakeMediaRunner:
             )
             return CommandResult(0, json.dumps(payload), "")
         if argv[0] == "ffmpeg":
-            _write_silent_wav(Path(argv[-1]))
+            # Dispatch on the argv, not the output suffix: the real writers target
+            # `<name>.part`, so a suffix test would write the wrong bytes.
+            if "-c:s" in argv:
+                Path(argv[-1]).write_text(self.source_srt, encoding="utf-8")
+            else:
+                _write_silent_wav(Path(argv[-1]))
             return CommandResult(0, "", "")
         raise FileNotFoundError(argv[0])
 
     def _input_payload(self) -> dict[str, Any]:
-        return {
-            "streams": [
+        streams: list[dict[str, Any]] = [
+            {
+                "index": 0,
+                "codec_type": "audio",
+                "codec_name": "aac",
+                "start_time": self.audio_start,
+                "duration": "10.000000",
+            }
+        ]
+        if self.subtitle_lang is not None:
+            streams.append(
                 {
-                    "index": 0,
-                    "codec_type": "audio",
-                    "codec_name": "aac",
-                    "start_time": self.audio_start,
-                    "duration": "10.000000",
+                    "index": 1,
+                    "codec_type": "subtitle",
+                    "codec_name": self.subtitle_codec,
+                    "start_time": "0.000000",
+                    "tags": {"language": self.subtitle_lang},
                 }
-            ],
+            )
+        return {
+            "streams": streams,
             "format": {
                 "format_name": "matroska,webm",
                 "start_time": self.audio_start,

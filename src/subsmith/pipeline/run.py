@@ -4,13 +4,17 @@ This is the headless chain the CLI and (later) the worker process both drive. It
 order and nothing else: every stage is its own module, every heavy dependency arrives
 through a seam, and the job directory it leaves behind is the evidence.
 
-Two decisions live here because they span stages:
+Three decisions live here because they span stages:
 
 - The container offset is recorded once at probe and applied to the SRT at write time
   only (IN1.5, FT5.7), so `cues.json` stays on the audio timeline.
 - The second recognition pass runs with the glossary as hotwords (TR2.6), and a segment
   the two passes disagree about keeps the pass-two spelling while the disagreement is
   noted in the QA report (TR2.3).
+- A matching embedded text track replaces recognition (IN1.3). Its own cues are the
+  delivered cues, translated per cue and written with the track's times and no display
+  offset, so the recognition pass, the glossary nomination and the fit stage do not run;
+  a job on that path reports `probe`, `extract`, `translate` and `write`.
 
 A fixture with no recognition is refused by name before anything is written (TR2.4): an
 empty SRT is a failure the user cannot see, so it must not be produced.
@@ -26,6 +30,15 @@ from typing import Any
 from subsmith.languages.profile import LanguagePair
 from subsmith.paths import JobLock, JobLockedError
 from subsmith.pipeline.cues import CondenseHook, CuePolicy, FitResult, fit_cues
+from subsmith.pipeline.embedded import (
+    EmbeddedError,
+    TrackCue,
+    fold_empty_cues,
+    read_track_cues,
+    segments_for_translation,
+    shape_cues,
+    source_is_usable,
+)
 from subsmith.pipeline.glossary import (
     GLOSSARY_FILENAME,
     Glossary,
@@ -35,7 +48,7 @@ from subsmith.pipeline.glossary import (
     merge_glossary,
     write_glossary,
 )
-from subsmith.pipeline.ingest import AudioFile, Runner, ingest
+from subsmith.pipeline.ingest import AudioFile, IngestResult, Runner, ingest
 from subsmith.pipeline.output import (
     CUES_FILENAME,
     QA_FILENAME,
@@ -96,6 +109,11 @@ class RunResult:
     srt_path: Path
     qa_path: Path
     disagreements: tuple[int, ...]
+    # IN1.3: the cues came from the container's own track, so nothing listened to the
+    # audio. `source_declined` carries the reason when a track existed but was not used,
+    # which is how a caller can tell "no track" from "a track that is only signs".
+    skips_recognition: bool = False
+    source_declined: str = ""
 
     @property
     def paths(self) -> dict[str, Path]:
@@ -167,16 +185,41 @@ def _run_job(
         write_json(snapshot, payload)
 
     # Probe and extraction are one call because ingest commits them together: probe.json
-    # exists only if the audio beside it passed verification (IN1.4, IN1.6, IN1.7).
+    # exists only if the audio beside it passed verification (IN1.4, IN1.6, IN1.7). The
+    # source language goes in so a container that already carries the dialogue as text can
+    # replace recognition (IN1.3).
     ingested = ingest(
         job.input_path,
         job_dir,
         device=transcriber.device,
         model=transcriber.model,
         runner=runner,
+        source_lang=job.source_lang,
     )
     report("probe")
     report("extract")
+
+    source_declined = ingested.source_declined
+    if ingested.source is not None:
+        try:
+            cues = fold_empty_cues(read_track_cues(ingested.source.path))
+        except EmbeddedError as error:
+            # A conversion that cannot be read back is not worth dying over: the audio is
+            # already extracted, so the job stays on the recognition path and records why.
+            source_declined = str(error)
+            cues = ()
+        else:
+            usable, declined = source_is_usable(cues, ingested.audio.duration_ms)
+            if usable:
+                return _embedded_job(
+                    job,
+                    ingested=ingested,
+                    cues=cues,
+                    translator=translator,
+                    pair=pair,
+                    report=report,
+                )
+            source_declined = declined
 
     language = pair.source.whisper
     first_pass = tuple(
@@ -276,6 +319,79 @@ def _run_job(
         srt_path=srt_path,
         qa_path=qa_path,
         disagreements=disagreements,
+        source_declined=source_declined,
+    )
+
+
+def _embedded_job(
+    job: JobConfig,
+    *,
+    ingested: IngestResult,
+    cues: Sequence[TrackCue],
+    translator: Translator,
+    pair: LanguagePair,
+    report: Callable[[str], None],
+) -> RunResult:
+    """Deliver the container's own cues, translated, with the track's own times (IN1.3).
+
+    No recognition runs, so the glossary has no transcript to nominate terms from: the
+    file on disk is loaded and passed to the translator as it stands. The cues are written
+    with a zero display offset, because the converted track is already on the timeline an
+    external subtitle is placed on; adding `probe.start_offset_ms` would shift every cue
+    by the audio's lead-in (see `embedded.py`).
+    """
+    job_dir = job.job_dir
+    segments = segments_for_translation(cues)
+    glossary = load_glossary(job_dir / GLOSSARY_FILENAME)
+    write_glossary(job_dir / GLOSSARY_FILENAME, glossary)
+    translation = translate_segments(
+        segments,
+        translator,
+        source_lang=job.source_lang,
+        target_lang=job.target_lang,
+        output_path=job_dir / TRANSLATED_FILENAME,
+        context=job.context,
+        glossary=glossary.pairs,
+    )
+    report("translate")
+
+    policy = CuePolicy(**pair.target.cue.model_dump())
+    delivered = shape_cues(cues, translation.translations, policy)
+    adjustments = tuple(adjustment for cue in delivered for adjustment in cue.adjustments)
+    fit = FitResult(cues=delivered, adjustments=adjustments)
+    write_artifacts(job_dir, segments=segments, cues=delivered, adjustments=adjustments)
+    srt_path = write_srt(
+        delivered,
+        job_dir / f"{job.input_path.stem}.{job.target_lang}.srt",
+        offset_ms=0,
+        overwrite=job.overwrite,
+    )
+    report("write")
+
+    qa: dict[str, Any] = measure_qa(
+        delivered,
+        segments,
+        device=ingested.probe.device,
+        model=ingested.probe.model,
+        glossary=glossary.pairs,
+        untranslated=translation.failed_ids,
+        onset_ms=first_speech_onset_ms(ingested.audio.path),
+        offset_ms=0,
+    )
+    qa_path = write_json(job_dir / QA_FILENAME, qa)
+
+    return RunResult(
+        job=job,
+        probe=ingested.probe,
+        audio=ingested.audio,
+        segments=segments,
+        glossary=glossary,
+        translation=translation,
+        fit=fit,
+        srt_path=srt_path,
+        qa_path=qa_path,
+        disagreements=(),
+        skips_recognition=True,
     )
 
 
