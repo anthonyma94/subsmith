@@ -155,7 +155,7 @@ def test_fold_joins_a_leading_cue_with_no_display_time_into_the_next_one() -> No
     assert [(item.start_ms, item.end_ms, item.text) for item in folded] == [
         (500, 1500, "first second")
     ]
-    assert folded[0].folds == (1,)
+    assert folded[0].folded_at == (0,)
 
 
 def test_fold_joins_a_cue_with_no_display_time_to_the_nearest_neighbour() -> None:
@@ -173,7 +173,7 @@ def test_fold_joins_a_cue_with_no_display_time_to_the_nearest_neighbour() -> Non
         (0, 1000, "first"),
         (6000, 7000, "far away last"),
     ]
-    assert folded[1].folds == (2,)
+    assert folded[1].folded_at == (5000,)
 
 
 def test_fold_never_stretches_the_survivor_to_an_empty_cues_timestamp() -> None:
@@ -238,6 +238,26 @@ def test_shape_replaces_every_dash_the_output_rule_forbids(dash: str) -> None:
         assert forbidden not in delivered[0].text
 
 
+def test_shape_drops_a_leading_dash_instead_of_delivering_a_boundary_comma() -> None:
+    delivered = shape_cues((cue(1, 0, 2000, "source"),), {1: "\u2014 that is what I said"}, POLICY)
+
+    assert delivered[0].text == "that is what I said"
+
+
+def test_shape_falls_back_to_the_source_when_the_translation_is_only_a_dash() -> None:
+    delivered = shape_cues((cue(1, 0, 2000, "source text"),), {1: "\u2014"}, POLICY)
+
+    assert delivered[0].text == "source text"
+
+
+def test_shape_does_not_deliver_a_cue_whose_own_text_is_only_dashes() -> None:
+    cues = (cue(1, 0, 2000, "\u2014 \u2014"), cue(2, 3000, 5000, "second"))
+
+    delivered = shape_cues(cues, {2: "second"}, POLICY)
+
+    assert [item.text for item in delivered] == ["second"]
+
+
 def test_shape_logs_a_fold_as_a_merge_of_the_surviving_cue() -> None:
     folded = fold_empty_cues((cue(1, 1000, 2000, "first"), cue(2, 2000, 2000, "empty")))
 
@@ -245,8 +265,26 @@ def test_shape_logs_a_fold_as_a_merge_of_the_surviving_cue() -> None:
 
     assert [adjustment.kind for adjustment in delivered[0].adjustments] == ["merge"]
     assert delivered[0].adjustments[0].cue_id == 1
-    assert "cue 2" in delivered[0].adjustments[0].detail
+    assert "2000 ms" in delivered[0].adjustments[0].detail
     assert "no display time" in delivered[0].adjustments[0].detail
+
+
+def test_shape_names_a_folded_cue_by_time_so_it_cannot_point_at_a_delivered_cue() -> None:
+    # The absorbed cue is the second of three, so its ordinal on the track (2) is also the
+    # id of a cue that is delivered. The merge must not name that cue.
+    cues = (
+        cue(1, 1000, 4000, "one"),
+        cue(2, 4500, 4500, "two"),
+        cue(3, 5000, 8000, "three"),
+    )
+
+    delivered = shape_cues(fold_empty_cues(cues), {}, POLICY)
+
+    assert [item.id for item in delivered] == [1, 2]
+    assert delivered[0].text == "one two"
+    detail = delivered[0].adjustments[0].detail
+    assert detail == "joined a cue starting at 4500 ms, which had no display time"
+    assert all(f"cue {item.id}" not in detail for item in delivered)
 
 
 def test_shape_pulls_a_cue_end_back_to_the_next_cue_start() -> None:

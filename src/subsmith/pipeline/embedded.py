@@ -57,15 +57,17 @@ class EmbeddedError(ValueError):
 class TrackCue:
     """One cue of the converted track: its own span, and the dialogue inside it.
 
-    `folds` names the track cues whose dialogue was joined into this one because they
-    carried no display time; the shaping pass turns each into a logged merge.
+    `folded_at` carries the start time of every track cue whose dialogue was joined into
+    this one because it had no display time; the shaping pass turns each into a logged
+    merge. A start time rather than the absorbed cue's ordinal, because `fold_empty_cues`
+    renumbers the survivors: the old ordinal would name a different delivered cue.
     """
 
     id: int
     start_ms: int
     end_ms: int
     text: str
-    folds: tuple[int, ...] = ()
+    folded_at: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
         for name in ("id", "start_ms", "end_ms"):
@@ -78,13 +80,14 @@ class TrackCue:
             )
         if not isinstance(self.text, str) or not self.text.strip():
             raise EmbeddedError(f"track cue {self.id} carries no text")
-        folds = tuple(self.folds)
-        for folded in folds:
-            if isinstance(folded, bool) or not isinstance(folded, int) or folded <= 0:
+        folded_at = tuple(self.folded_at)
+        for started_ms in folded_at:
+            if isinstance(started_ms, bool) or not isinstance(started_ms, int) or started_ms < 0:
                 raise EmbeddedError(
-                    f"track cue {self.id} folds must be positive ids, got {folded!r}"
+                    f"track cue {self.id} folded_at must be non-negative start times,"
+                    f" got {started_ms!r}"
                 )
-        object.__setattr__(self, "folds", folds)
+        object.__setattr__(self, "folded_at", folded_at)
 
     @property
     def duration_ms(self) -> int:
@@ -169,8 +172,9 @@ def fold_empty_cues(cues: Sequence[TrackCue]) -> tuple[TrackCue, ...]:
     whichever neighbour is nearer in time: the previous cue when it ends closer to the cue
     than the next one starts, the next cue otherwise. The survivor keeps its own edges,
     because a cue with no display time has no edge to contribute; taking its start or end
-    would stretch the surviving cue over time nobody timed it for. Each joined id is
-    recorded on the survivor's `folds`, so the shaping pass can log the merge.
+    would stretch the surviving cue over time nobody timed it for. Each joined cue's own
+    start time is recorded on the survivor's `folded_at`, so the shaping pass can log the
+    merge without quoting an ordinal the renumbering below invalidates.
     """
     ordered = sorted(cues, key=lambda cue: (cue.start_ms, cue.end_ms, cue.id))
     standing = [cue for cue in ordered if cue.end_ms > cue.start_ms]
@@ -205,7 +209,7 @@ def fold_empty_cues(cues: Sequence[TrackCue]) -> tuple[TrackCue, ...]:
                 start_ms=cue.start_ms,
                 end_ms=cue.end_ms,
                 text=" ".join([item.text for item in (*leading, cue, *trailing)]),
-                folds=tuple(item.id for item in (*leading, *trailing)),
+                folded_at=tuple(item.start_ms for item in (*leading, *trailing)),
             )
         )
     return tuple(replace(cue, id=index) for index, cue in enumerate(folded, start=1))
@@ -298,14 +302,19 @@ def _trimmed(item_id: int, dropped: int) -> Adjustment:
 
 
 def _folded(item: TrackCue) -> tuple[Adjustment, ...]:
-    """The merges `fold_empty_cues` made on this cue, in the log the writer and QA read."""
+    """The merges `fold_empty_cues` made on this cue, in the log the writer and QA read.
+
+    The absorbed cue is named by the start time it had on the track, not by its ordinal:
+    the fold renumbers the survivors, so a number from the track's own sequence would
+    name a different, present cue in `cues.json`.
+    """
     return tuple(
         Adjustment(
             kind="merge",
             cue_id=item.id,
-            detail=f"joined cue {folded_id}, which had no display time",
+            detail=f"joined a cue starting at {started_ms} ms, which had no display time",
         )
-        for folded_id in item.folds
+        for started_ms in item.folded_at
     )
 
 
@@ -359,16 +368,25 @@ def shape_cues(
 
     A missing or blank translation falls back to the source text, as the generated path
     does, so the cue is still made and the QA report can tell from the text which ones
-    were not translated. A cue that absorbed one with no display time carries that merge
-    in its adjustment log. Two cues that overlap are joined when the later one starts at or
-    before the earlier one, and otherwise the earlier cue's end is pulled back to the
-    later one's start, so the written file never overlaps (OUT6.2) and no cue loses its
-    whole span.
+    were not translated. A translation that is nothing but dashes is treated as blank for
+    the same reason, and a cue whose own text is nothing but dashes is not delivered at
+    all: it carries no word, and a lone comma is not dialogue. A cue that absorbed one with
+    no display time carries that merge in its adjustment log. Two cues that overlap are
+    joined when the later one starts at or before the earlier one, and otherwise the
+    earlier cue's end is pulled back to the later one's start, so the written file never
+    overlaps (OUT6.2) and no cue loses its whole span.
     """
     ordered = sorted(cues, key=lambda cue: (cue.start_ms, cue.id))
     drafts: list[_Draft] = []
     for cue in ordered:
-        text = normalize_text(str(translations.get(cue.id, ""))) or cue.text
+        text = normalize_text(str(translations.get(cue.id, "")))
+        if not replace_dashes(text):
+            text = cue.text
+        if not replace_dashes(text):
+            # The cue carries no word once the forbidden dashes are gone, so there is
+            # nothing to put on screen. It is dropped the way `parse_track_cues` drops a
+            # block with no dialogue; a lone comma is not text.
+            continue
         shaped, lines, dropped = _shape_text(text, policy)
         adjustments = _folded(cue)
         if dropped:

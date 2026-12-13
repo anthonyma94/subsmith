@@ -258,8 +258,23 @@ def replace_dashes(text: str) -> str:
     The recognition path relies on the profile prompt alone; this path needs the guarantee
     because a per-cue translation can fail and fall back to the track's own text, which may
     carry the dash convention of the source language.
+
+    The comma is inserted only where text stands on both sides of the dash. A dash at
+    either edge is dropped instead, so a line that opens with one is delivered as
+    `that is what I said` rather than `, that is what I said`, and a text that is nothing
+    but dashes reduces to an empty string, which the shaping pass treats as undeliverable.
     """
-    return normalize_text(DASHES.sub(", ", text))
+    pieces: list[str] = []
+    cursor = 0
+    for match in DASHES.finditer(text):
+        before = text[cursor : match.start()]
+        after = text[match.end() :]
+        pieces.append(before)
+        if before.strip() and after.strip():
+            pieces.append(", ")
+        cursor = match.end()
+    pieces.append(text[cursor:])
+    return normalize_text("".join(pieces))
 
 
 def wrap_text_width(text: str, width: int) -> tuple[str, ...]:

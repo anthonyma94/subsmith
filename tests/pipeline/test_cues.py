@@ -508,3 +508,15 @@ def test_replace_dashes_removes_every_dash_the_rule_forbids(dash: str) -> None:
 
 def test_replace_dashes_leaves_a_single_hyphen_alone() -> None:
     assert replace_dashes("A well-known face") == "A well-known face"
+
+
+@pytest.mark.parametrize("dash", ["\u2014", "\u2013", "\u2015", "--"])
+def test_replace_dashes_does_not_leave_a_comma_with_nothing_beside_it(dash: str) -> None:
+    assert replace_dashes(f"{dash} that is what I said") == "that is what I said"
+    assert replace_dashes(f"that is what I said {dash}") == "that is what I said"
+    assert replace_dashes(dash) == ""
+
+
+def test_replace_dashes_still_puts_a_comma_between_two_words() -> None:
+    assert replace_dashes("wait \u2014 what?") == "wait, what?"
+    assert replace_dashes("wait -- what?") == "wait, what?"
