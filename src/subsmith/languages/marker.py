@@ -10,6 +10,11 @@ Matching is on a whole token after normalisation, so `en` never matches `enm`. A
 carries a script or a region is satisfied only by a marker that carries the same one; a
 marker naming the language without that variety is a near miss, which the caller logs and
 never treats as a skip. Anything else matches nothing, so recognition runs.
+
+Which source the words came from is part of the question. A `.forced` sidecar is an accepted
+style because a subtitle file is the whole dialogue even when it only covers foreign lines in
+the video, while a track whose title says forced or commentary is refused: it carries part of
+the dialogue and skipping on it would leave the main dialogue unsubtitled.
 """
 
 from __future__ import annotations
@@ -26,7 +31,15 @@ QUALIFIERS = frozenset({"cc", "default", "forced", "full", "sdh", "sub", "subs"}
 
 _PARENTHESISED = re.compile(r"[(\[][^)\]]*[)\]]")
 _SEPARATORS = re.compile(r"[._\-\s]+")
+_REGION = re.compile(r"[a-z]{2}|[0-9]{3}")
 _BRACKETS = str.maketrans({character: " " for character in "()[]"})
+
+
+class MarkerSource(StrEnum):
+    """Where the marker was read: a sidecar's file name or an embedded track's metadata."""
+
+    SIDECAR = "sidecar"
+    TRACK = "track"
 
 
 class MarkerVerdict(StrEnum):
@@ -37,13 +50,33 @@ class MarkerVerdict(StrEnum):
     NO_MATCH = "no_match"
 
 
-def resolve_marker(marker: str, target: LanguageProfile) -> MarkerVerdict:
+# Words that mark only part of the dialogue. A sidecar's `.forced` is an accepted filename
+# style, so only a track is refused for it; a commentary is never the dialogue, wherever the
+# words were read.
+_REFUSALS: dict[MarkerSource, frozenset[str]] = {
+    MarkerSource.SIDECAR: frozenset({"commentary"}),
+    MarkerSource.TRACK: frozenset({"forced", "commentary"}),
+}
+
+
+def resolve_marker(
+    marker: str,
+    target: LanguageProfile,
+    *,
+    source: MarkerSource = MarkerSource.TRACK,
+) -> MarkerVerdict:
     """Resolve free text from a filename or a track against one target profile.
 
     The whole marker is read, not its first token: a filename carries a stem and stacked
     qualifiers, so any run of adjacent tokens that names the target matches, and a run that
-    only names its language is a near miss that a later run may improve on.
+    only names its language is a near miss that a later run may improve on. The source
+    decides whether a forced or commentary word is still the dialogue.
+
+    The default is the track reading: refusing too much only costs a job that regenerates an
+    existing subtitle, while skipping on a forced track loses the dialogue.
     """
+    if _refuses(marker, source):
+        return MarkerVerdict.NO_MATCH
     verdict = MarkerVerdict.NO_MATCH
     for candidate in _candidates(marker):
         found = _code_verdict(candidate, target)
@@ -56,6 +89,24 @@ def resolve_marker(marker: str, target: LanguageProfile) -> MarkerVerdict:
     return verdict
 
 
+def _refuses(marker: str, source: MarkerSource) -> bool:
+    """Whether the marker says it carries only part of the dialogue for this source.
+
+    The parenthesised reading is checked because a track title states the qualifier that
+    way (`Korean (Forced)`), and it includes every word the dropped reading has.
+    """
+    refused = _REFUSALS[source]
+    return any(word in refused for word in _words(marker, keep_parenthesised=True))
+
+
+def _words(text: str, *, keep_parenthesised: bool = False) -> tuple[str, ...]:
+    """Every word the text carries, lowercased and split, qualifiers included."""
+    lowered = text.lower()
+    body = lowered if keep_parenthesised else _PARENTHESISED.sub(" ", lowered)
+    parts = _SEPARATORS.split(body.translate(_BRACKETS))
+    return tuple(part for part in parts if part)
+
+
 def _tokens(text: str, *, keep_parenthesised: bool = False) -> tuple[str, ...]:
     """The marker's tokens, lowercased, without qualifiers or decorations.
 
@@ -63,10 +114,11 @@ def _tokens(text: str, *, keep_parenthesised: bool = False) -> tuple[str, ...]:
     variety on a track title (`Portuguese (Brazil)`), so both readings are produced: the
     caller tries the dropped one and then the kept one.
     """
-    lowered = text.lower()
-    body = lowered if keep_parenthesised else _PARENTHESISED.sub(" ", lowered)
-    parts = _SEPARATORS.split(body.translate(_BRACKETS))
-    return tuple(part for part in parts if part and part not in QUALIFIERS)
+    return tuple(
+        word
+        for word in _words(text, keep_parenthesised=keep_parenthesised)
+        if word not in QUALIFIERS
+    )
 
 
 def _runs(tokens: tuple[str, ...]) -> Iterator[str]:
@@ -87,16 +139,16 @@ def _candidates(marker: str) -> tuple[str, ...]:
 
 
 def _code_verdict(candidate: str, target: LanguageProfile) -> MarkerVerdict:
-    """What the candidate says as a code: the tag, a region on it, or a declared alias."""
-    if candidate in target.codes.aliases:
-        # An alias is the profile's own claim about a spelling other software writes, so it
-        # names this profile unless it pins a different region. Deprecated spellings (`jw`)
-        # are exactly what an old muxer wrote, so they are read here rather than through
-        # `Tag`, which refuses them, and an alias never carries a script.
-        _, _, region = candidate.partition("-")
-        if target.tag.region is None or region == target.tag.region:
-            return MarkerVerdict.MATCH
-        return MarkerVerdict.NEAR_MISS
+    """What the candidate says as a code: the tag, a region on it, or a declared alias.
+
+    A declared alias is a claim about a spelling other software writes, so it is read for
+    the profile it belongs to and then goes through the same variety rule a tag does. It
+    never carries a script, so a script-bearing target is a near miss rather than a skip.
+    Deprecated spellings (`jw`) are read here rather than through `Tag`, which refuses them.
+    """
+    base, _, suffix = candidate.partition("-")
+    if base in target.codes.aliases and (not suffix or _REGION.fullmatch(suffix)):
+        return _covers(target, script=None, region=suffix or None)
     try:
         marker = Tag(candidate)
     except TagError:
@@ -139,4 +191,4 @@ def _name_verdict(candidate: str, target: LanguageProfile) -> MarkerVerdict:
     return MarkerVerdict.NO_MATCH
 
 
-__all__ = ["QUALIFIERS", "MarkerVerdict", "resolve_marker"]
+__all__ = ["QUALIFIERS", "MarkerSource", "MarkerVerdict", "resolve_marker"]
