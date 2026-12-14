@@ -40,6 +40,10 @@ KO = make_profile("ko", name="Korean", aliases=("kor",))
 JV = make_profile("jv", name="Javanese", aliases=("jav", "jw"))
 PT_BR = make_profile("pt-br", name="Portuguese (Brazil)", aliases=("pob", "por", "por-pt"))
 ZH_HANT = make_profile("zh-hant", name="Chinese (Traditional)", aliases=("zho", "zho-tw"))
+# A profile may declare only the region-qualified spelling a container writes, without the
+# bare code beside it; the alias still has to be read as a whole.
+EN_ALIAS = make_profile("en", name="English", aliases=("eng-us",))
+ZH_HANT_ALIAS = make_profile("zh-hant", name="Chinese (Traditional)", aliases=("zho-tw",))
 
 
 @pytest.mark.parametrize(
@@ -80,6 +84,7 @@ def test_an_inline_stand_in_matches_the_shipped_profile_it_stands_for(
         ("pt_br", PT_BR),  # a filename separator
         ("por-br", PT_BR),  # a declared alias with the target's own region
         ("pob-br", PT_BR),  # the other alias, same region
+        ("eng-us", EN_ALIAS),  # a declared alias that carries a region and no bare base
         ("Portuguese (Brazil)", PT_BR),  # the profile's full name
         ("zh-hant", ZH_HANT),
         ("zh-Hant", ZH_HANT),  # script in the tag's case convention
@@ -102,6 +107,7 @@ def test_a_marker_that_names_the_target_matches(marker: str, target: LanguagePro
         ("zh-hans", ZH_HANT),  # the other script
         ("zho", ZH_HANT),  # a declared alias carries no script at all
         ("zho-tw", ZH_HANT),  # a region on the alias is still not the script
+        ("zho-tw", ZH_HANT_ALIAS),  # the whole declared alias, still without the script
         ("zho-cn", ZH_HANT),  # someone else's region through the alias
         ("Chinese", ZH_HANT),
     ],
@@ -135,6 +141,24 @@ def test_a_marker_that_names_nothing_does_not_match(marker: str, target: Languag
 def test_a_forced_or_commentary_track_does_not_satisfy(marker: str) -> None:
     """Those tracks carry only the foreign lines or the talk over them, not the dialogue."""
     assert resolve_marker(marker, KO) is MarkerVerdict.NO_MATCH
+
+
+@pytest.mark.parametrize(
+    ("fields", "verdict"),
+    [
+        (("ko", "Korean (Forced)"), MarkerVerdict.NO_MATCH),  # the title refuses the track
+        (("ko", "Commentary"), MarkerVerdict.NO_MATCH),
+        (("kor", "Korean (Forced)"), MarkerVerdict.NO_MATCH),
+        (("ko", "Main"), MarkerVerdict.MATCH),  # an unreadable title is not a refusal
+        (("ko", "Korean SDH"), MarkerVerdict.MATCH),
+        ((), MarkerVerdict.NO_MATCH),
+    ],
+)
+def test_a_track_is_refused_when_any_of_its_fields_is_forced_or_commentary(
+    fields: tuple[str, ...], verdict: MarkerVerdict
+) -> None:
+    """A track passes its candidate fields together, so a forced title refuses a ko language."""
+    assert resolve_marker(fields, KO) is verdict
 
 
 def test_the_track_reading_is_the_default() -> None:

@@ -20,7 +20,7 @@ the dialogue and skipping on it would leave the main dialogue unsubtitled.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from enum import StrEnum
 
 from subsmith.languages.profile import LanguageProfile
@@ -60,7 +60,7 @@ _REFUSALS: dict[MarkerSource, frozenset[str]] = {
 
 
 def resolve_marker(
-    marker: str,
+    marker: str | Sequence[str],
     target: LanguageProfile,
     *,
     source: MarkerSource = MarkerSource.TRACK,
@@ -72,20 +72,28 @@ def resolve_marker(
     only names its language is a near miss that a later run may improve on. The source
     decides whether a forced or commentary word is still the dialogue.
 
+    A track carries several candidate fields (its IETF tag, its `language` element and its
+    title), so it passes them together as a sequence in that order. The refusal is a rule
+    about the whole track, not about one field: a forced or commentary label on any field
+    refuses the track even when another field names the target. A single string is one
+    field, which is what a sidecar filename is.
+
     The default is the track reading: refusing too much only costs a job that regenerates an
     existing subtitle, while skipping on a forced track loses the dialogue.
     """
-    if _refuses(marker, source):
+    fields = (marker,) if isinstance(marker, str) else tuple(marker)
+    if any(_refuses(field, source) for field in fields):
         return MarkerVerdict.NO_MATCH
     verdict = MarkerVerdict.NO_MATCH
-    for candidate in _candidates(marker):
-        found = _code_verdict(candidate, target)
-        if found is MarkerVerdict.NO_MATCH:
-            found = _name_verdict(candidate, target)
-        if found is MarkerVerdict.MATCH:
-            return found
-        if found is MarkerVerdict.NEAR_MISS:
-            verdict = found
+    for field in fields:
+        for candidate in _candidates(field):
+            found = _code_verdict(candidate, target)
+            if found is MarkerVerdict.NO_MATCH:
+                found = _name_verdict(candidate, target)
+            if found is MarkerVerdict.MATCH:
+                return found
+            if found is MarkerVerdict.NEAR_MISS:
+                verdict = found
     return verdict
 
 
@@ -145,10 +153,15 @@ def _code_verdict(candidate: str, target: LanguageProfile) -> MarkerVerdict:
     the profile it belongs to and then goes through the same variety rule a tag does. It
     never carries a script, so a script-bearing target is a near miss rather than a skip.
     Deprecated spellings (`jw`) are read here rather than through `Tag`, which refuses them.
+    A profile may declare only the region-qualified spelling (`eng-us`), so a whole
+    candidate is looked up in the aliases before its base is.
     """
     base, _, suffix = candidate.partition("-")
     if base in target.codes.aliases and (not suffix or _REGION.fullmatch(suffix)):
         return _covers(target, script=None, region=suffix or None)
+    if candidate in target.codes.aliases:
+        _, _, region = candidate.partition("-")
+        return _covers(target, script=None, region=region or None)
     try:
         marker = Tag(candidate)
     except TagError:
