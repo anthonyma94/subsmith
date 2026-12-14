@@ -837,11 +837,23 @@ def titled_mp4_media(tmp_path_factory: pytest.TempPathFactory) -> Path:
 def test_a_real_mp4_records_the_title_ffprobe_reports_as_the_name_tag(
     titled_mp4_media: Path, tmp_path: Path
 ) -> None:
+    # ffprobe exposes an MP4 track's `name` tag only from version 8.1 onward: 8.0.1, the
+    # Ubuntu CI runner's ffmpeg, reports `handler_name` and `language` for the same file.
+    # The title therefore follows what the running ffprobe reported, never `handler_name`.
+    reported = probe_json(titled_mp4_media)
+    subtitle_tags = next(
+        stream.get("tags", {})
+        for stream in reported["streams"]
+        if stream.get("codec_type") == "subtitle"
+    )
+    expected_title = subtitle_tags.get("name")
+    assert expected_title in (None, "English SDH")
+
     result = ingest(titled_mp4_media, tmp_path / "job")
 
     assert [
         (track.codec_name, track.language, track.title) for track in result.probe.subtitle_streams
-    ] == [("mov_text", "eng", "English SDH")]
+    ] == [("mov_text", "eng", expected_title)]
 
 
 @pytest.mark.slow
