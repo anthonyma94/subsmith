@@ -338,11 +338,15 @@ Where: `src/subsmith/pipeline/run.py` (`merge_passes`), `src/subsmith/pipeline/t
 ## probe
 
 The ffprobe reading of the source container: its streams, its duration and its start offset.
-Each stream carries its codec, its language marker (the IETF tag, the `language` element and
-the title) and its `forced` and `commentary` dispositions, so the skip rule reads the record
-instead of probing again. It is stored as `probe.json` beside the extracted audio and exists
-only when the audio passed verification. A file that cannot be read, or that carries no
-audio, fails here with the file named before any recognition is attempted.
+Each stream carries its codec, its language marker and its `forced` and `commentary`
+dispositions, so the skip rule reads the record instead of probing again. The marker is the
+muxer's IETF tag when ffprobe reports one, the `language` element and the title, which is
+read from the `title` tag or the `name` tag an MP4 or MOV track uses. ffmpeg does not write
+the Matroska IETF element (FFmpeg ticket 10291), so a track muxed without that tag records a
+null IETF field and the marker falls back to `language` and `title`. It is stored as
+`probe.json` beside the extracted audio and exists only when the audio passed verification.
+A file that cannot be read, or that carries no audio, fails here with the file named before
+any recognition is attempted.
 
 Where: `src/subsmith/pipeline/ingest.py`, `src/subsmith/pipeline/types.py` (`Probe`,
 `Stream`)

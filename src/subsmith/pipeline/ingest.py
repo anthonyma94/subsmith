@@ -204,11 +204,23 @@ def _tags_of(raw: Mapping[str, Any]) -> Mapping[str, Any]:
     return tags if isinstance(tags, Mapping) else {}
 
 
-def _tag_text(raw: Mapping[str, Any], key: str) -> str | None:
-    """One stream tag's text, or None when ffprobe did not write it."""
-    value = _tags_of(raw).get(key)
-    if isinstance(value, str) and value.strip():
-        return value.strip()
+def _tag_text(raw: Mapping[str, Any], *keys: str) -> str | None:
+    """The first of `keys` that ffprobe wrote as a stream tag, or None.
+
+    Keys are matched without regard to case and tried in the order given: ffprobe reports
+    the tag name as the muxer wrote it, and the Matroska muxer upper-cases metadata keys
+    (`LANGUAGE_IETF`), so an exact-case lookup misses tags ffmpeg itself wrote.
+    """
+    tags = _tags_of(raw)
+    lowered = [
+        (key.casefold(), value)
+        for key, value in tags.items()
+        if isinstance(key, str) and isinstance(value, str)
+    ]
+    for wanted in keys:
+        for key, value in lowered:
+            if key == wanted.casefold() and value.strip():
+                return value.strip()
     return None
 
 
@@ -217,21 +229,29 @@ def _language(raw: Mapping[str, Any]) -> str | None:
     return None if language is None else _token(language, "und")
 
 
+_IETF_TAG_KEYS = ("language_ietf", "language_bcp47", "locale")
+
+
 def _language_ietf(raw: Mapping[str, Any]) -> str | None:
     """The muxer's BCP 47 tag element, when ffprobe reported one.
 
-    ffprobe writes it as the `language_ietf` tag, one token with no spaces. A tag carrying
-    whitespace is not a language tag, so it is read as absent rather than failing the probe.
+    ffprobe writes it as one of a few tag names depending on the muxer, so each candidate
+    is read, in the same case-insensitive way as every other tag. A tag carrying whitespace
+    is not a language tag, so it is read as absent rather than failing the probe.
     """
-    value = _tag_text(raw, "language_ietf")
+    value = _tag_text(raw, *_IETF_TAG_KEYS)
     if value is None or any(character.isspace() for character in value):
         return None
     return value
 
 
 def _title(raw: Mapping[str, Any]) -> str | None:
-    """The track's title: free text, which is why it is not read as a code."""
-    return _tag_text(raw, "title")
+    """The track's title: free text, which is why it is not read as a code.
+
+    An MP4 or MOV `mov_text` track's title comes back as the `name` tag, so that is the
+    fallback when the container wrote no `title` tag.
+    """
+    return _tag_text(raw, "title", "name")
 
 
 def _flag(raw: Mapping[str, Any], key: str) -> bool:

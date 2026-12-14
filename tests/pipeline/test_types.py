@@ -185,6 +185,24 @@ AUDIO = Stream(index=1, codec_type="audio", codec_name="aac", language="kor", st
 VIDEO = Stream(index=0, codec_type="video", codec_name="h264")
 SRT_TRACK = Stream(index=2, codec_type="subtitle", codec_name="subrip", language="kor")
 PGS_TRACK = Stream(index=3, codec_type="subtitle", codec_name="hdmv_pgs_subtitle", usable=False)
+MARKED_FORCED_TRACK = Stream(
+    index=4,
+    codec_type="subtitle",
+    codec_name="subrip",
+    language="kor",
+    language_ietf="ko-KR",
+    title="Korean (Forced)",
+    forced=True,
+)
+MARKED_COMMENTARY_TRACK = Stream(
+    index=5,
+    codec_type="subtitle",
+    codec_name="subrip",
+    language="eng",
+    language_ietf="en-US",
+    title="English Commentary",
+    commentary=True,
+)
 
 
 @pytest.mark.parametrize(
@@ -251,6 +269,34 @@ def test_probe_round_trips_through_json() -> None:
     )
     restored = Probe.from_dict(json.loads(json.dumps(probe.to_dict())))
     assert restored == probe
+
+
+def test_a_probe_record_round_trips_every_stream_marker() -> None:
+    # The skip rule reads these markers back out of `probe.json`, so each one has to
+    # survive the file; a stream built on the defaults round-trips with them dropped.
+    probe = Probe(
+        container="matroska",
+        duration_ms=61_200,
+        format_start_time_ms=0,
+        audio_start_time_ms=400,
+        streams=(VIDEO, AUDIO, MARKED_FORCED_TRACK, MARKED_COMMENTARY_TRACK),
+    )
+    restored = Probe.from_dict(json.loads(json.dumps(probe.to_dict())))
+
+    assert restored == probe
+    forced, commentary = restored.subtitle_streams
+    assert (forced.language_ietf, forced.title, forced.forced, forced.commentary) == (
+        "ko-KR",
+        "Korean (Forced)",
+        True,
+        False,
+    )
+    assert (
+        commentary.language_ietf,
+        commentary.title,
+        commentary.forced,
+        commentary.commentary,
+    ) == ("en-US", "English Commentary", False, True)
 
 
 def test_a_probe_record_written_before_the_stream_markers_loads_with_empty_markers() -> None:
