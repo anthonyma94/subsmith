@@ -240,6 +240,26 @@ def test_probe_lists_text_subtitles_and_skips_image_tracks() -> None:
     assert probe.usable_subtitle_streams == (SRT_TRACK,)
 
 
+def test_stream_disposition_flags_round_trip_and_default_for_older_json() -> None:
+    forced = Stream(
+        index=2, codec_type="subtitle", codec_name="subrip", language="kor", forced=True
+    )
+    restored = Stream.from_dict(json.loads(json.dumps(forced.to_dict())))
+    assert restored == forced
+    assert restored.forced
+    assert not restored.commentary
+
+    older = {
+        "index": 2,
+        "codec_type": "subtitle",
+        "codec_name": "subrip",
+        "language": "kor",
+        "start_time_ms": 0,
+        "usable": True,
+    }
+    assert Stream.from_dict(older) == SRT_TRACK
+
+
 def test_probe_round_trips_through_json() -> None:
     probe = Probe(
         container="matroska",

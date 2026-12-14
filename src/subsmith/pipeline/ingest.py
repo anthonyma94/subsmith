@@ -9,8 +9,10 @@ A container often already carries the dialogue as text. When the job asks for a 
 language and a usable text track is tagged for it, ingest converts that track to
 `source.srt` and says so, which is the skip-recognition path: the audio is still
 extracted, because the picture and the QA report need it, but nothing has to listen to
-it. The track's language string is a container spelling (`kor`, `chi`), so it is
-resolved through the language registry's alias map rather than compared as text.
+it. A track the container marks forced or commentary holds something other than the
+dialogue, so it never takes that path even when its language tag matches. The track's
+language string is a container spelling (`kor`, `chi`), so it is resolved through the
+language registry's alias map rather than compared as text.
 
 ffprobe and ffmpeg run through `Runner`, so every decision this module makes is
 testable without either binary on disk; `SubprocessRunner` is the only place that
@@ -178,22 +180,26 @@ def extract_argv(source: Path, audio_index: int, output: Path) -> list[str]:
     ]
 
 
-def select_source_track(
+def tagged_source_tracks(
     probe: Probe,
     source_lang: str,
     *,
     tags_for_alias: AliasLookup | None = None,
-) -> Stream | None:
-    """The usable text track that speaks `source_lang`, or None.
+) -> tuple[Stream, ...]:
+    """Every usable text track whose language tag speaks `source_lang`, in container order.
 
     A container tags a track with its own spelling (`kor`, `chi`, `ko`), so the string is
     resolved through the language registry's alias map, never compared as text: an ISO
     639-2 code and a BCP 47 tag are the same language and only the map knows it. An
     untagged or unrecognized spelling is not a match, because guessing is a silent skip.
-    The first match wins: the stream table is already in the container's own order.
+
+    Being tagged for the language is not enough to source the job: the caller still has to
+    rule out a forced or commentary track, so both the match and the refusal are visible
+    to whoever reports the decline.
     """
     resolve = tags_for_alias if tags_for_alias is not None else REGISTRY.tags_for_alias
     wanted = source_lang.strip().lower()
+    matches: list[Stream] = []
     for stream in probe.usable_subtitle_streams:
         if stream.language is None:
             continue
@@ -201,6 +207,25 @@ def select_source_track(
         # The tag itself is not in the alias map (aliases are the spellings that differ
         # from it), so a track carrying the plain tag matches on equality.
         if spelling == wanted or wanted in (tag.lower() for tag in resolve(spelling)):
+            matches.append(stream)
+    return tuple(matches)
+
+
+def select_source_track(
+    probe: Probe,
+    source_lang: str,
+    *,
+    tags_for_alias: AliasLookup | None = None,
+) -> Stream | None:
+    """The first tagged text track that can carry the dialogue, or None.
+
+    The first match wins, because the stream table is already in the container's own
+    order. A forced track is skipped even when it comes first: it holds only the lines
+    for foreign dialogue, so taking it would skip recognition and then write a couple of
+    cues per episode. A commentary track is skipped for the same reason.
+    """
+    for stream in tagged_source_tracks(probe, source_lang, tags_for_alias=tags_for_alias):
+        if not stream.forced and not stream.commentary:
             return stream
     return None
 
@@ -289,6 +314,17 @@ def _language(raw: Mapping[str, Any]) -> str | None:
     return None
 
 
+def _flag(raw: Mapping[str, Any], name: str) -> bool:
+    """One disposition flag as a bool: ffprobe writes 0 or 1, and omits the block."""
+    disposition = raw.get("disposition")
+    if not isinstance(disposition, Mapping):
+        return False
+    value = disposition.get(name)
+    if isinstance(value, bool):
+        return value
+    return isinstance(value, int) and value != 0
+
+
 def _probe_payload(source: Path, runner: Runner) -> dict[str, Any]:
     result = _call(runner, probe_argv(source), FFPROBE, source, ProbeError)
     if result.returncode != 0:
@@ -372,6 +408,8 @@ def _parse_probe(
                 language=_language(raw),
                 start_time_ms=start_ms or 0,
                 usable=usable,
+                forced=_flag(raw, "forced"),
+                commentary=_flag(raw, "comment"),
             )
         )
 
@@ -527,6 +565,19 @@ def extract_audio(
     return replace(audio_file, path=output_path)
 
 
+def _excluded_tracks(tracks: Sequence[Stream]) -> str:
+    """Name the flag that keeps each tagged track out, e.g. `stream 2 is forced`."""
+    parts: list[str] = []
+    for track in tracks:
+        flags = [
+            name
+            for name, set_ in (("forced", track.forced), ("commentary", track.commentary))
+            if set_
+        ]
+        parts.append(f"stream {track.index} is {', '.join(flags)}")
+    return "; ".join(parts)
+
+
 def _embedded_source(
     input_path: Path,
     probe: Probe,
@@ -555,7 +606,13 @@ def _embedded_source(
         return None, ""
     track = select_source_track(probe, source_lang, tags_for_alias=tags_for_alias)
     if track is None:
-        return None, f"no usable subtitle track is tagged for {source_lang} in {input_path}"
+        tagged = tagged_source_tracks(probe, source_lang, tags_for_alias=tags_for_alias)
+        if not tagged:
+            return None, f"no usable subtitle track is tagged for {source_lang} in {input_path}"
+        return None, (
+            f"the subtitle tracks tagged for {source_lang} in {input_path} cannot carry the"
+            f" dialogue: {_excluded_tracks(tagged)}"
+        )
 
     partial = destination.with_name(destination.name + ".part")
     partial.unlink(missing_ok=True)

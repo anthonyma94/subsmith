@@ -383,6 +383,12 @@ class Stream:
 
     `usable` is False for a subtitle stream the pipeline will not read, which in v1 means
     every image-based track (PGS, VobSub). Such a track is still listed.
+
+    `forced` and `commentary` are the container's own disposition flags. A forced track
+    carries only the lines for foreign dialogue and a commentary track carries people
+    talking about the film, so neither is the dialogue however its language is tagged.
+    Both default to False, which is what a `probe.json` written before they existed reads
+    back as.
     """
 
     index: int
@@ -391,6 +397,8 @@ class Stream:
     language: str | None = None
     start_time_ms: int = 0
     usable: bool = True
+    forced: bool = False
+    commentary: bool = False
 
     def __post_init__(self) -> None:
         _ms(self.index, "stream.index")
@@ -401,6 +409,10 @@ class Stream:
         _int(self.start_time_ms, "stream.start_time_ms")
         if not isinstance(self.usable, bool):
             raise FieldError(f"stream.usable must be a bool, got {type(self.usable).__name__}")
+        for name in ("forced", "commentary"):
+            value = getattr(self, name)
+            if not isinstance(value, bool):
+                raise FieldError(f"stream.{name} must be a bool, got {type(value).__name__}")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -410,13 +422,24 @@ class Stream:
             "language": self.language,
             "start_time_ms": self.start_time_ms,
             "usable": self.usable,
+            "forced": self.forced,
+            "commentary": self.commentary,
         }
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any], where: str = "stream") -> Stream:
         _reject_unknown(
             data,
-            ("index", "codec_type", "codec_name", "language", "start_time_ms", "usable"),
+            (
+                "index",
+                "codec_type",
+                "codec_name",
+                "language",
+                "start_time_ms",
+                "usable",
+                "forced",
+                "commentary",
+            ),
             where,
         )
         return cls(
@@ -426,6 +449,8 @@ class Stream:
             language=data.get("language"),
             start_time_ms=data.get("start_time_ms", 0),
             usable=data.get("usable", True),
+            forced=data.get("forced", False),
+            commentary=data.get("commentary", False),
         )
 
 

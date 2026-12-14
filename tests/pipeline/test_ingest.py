@@ -49,6 +49,7 @@ def stream(
     start: str | None = "0.000000",
     duration: str | None = None,
     language: str | None = None,
+    disposition: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     raw: dict[str, Any] = {"index": index, "codec_type": codec_type, "codec_name": codec_name}
     if start is not None:
@@ -57,6 +58,8 @@ def stream(
         raw["duration"] = duration
     if language is not None:
         raw["tags"] = {"language": language}
+    if disposition is not None:
+        raw["disposition"] = disposition
     return raw
 
 
@@ -275,12 +278,17 @@ def write_nothing_usable(argv: Sequence[str]) -> None:
         output.write_bytes(b"RIFF")
 
 
-def subtitled_payload(*, codec_name: str = "subrip", language: str = "kor") -> dict[str, Any]:
+def subtitled_payload(
+    *,
+    codec_name: str = "subrip",
+    language: str = "kor",
+    disposition: dict[str, int] | None = None,
+) -> dict[str, Any]:
     return payload(
         streams=[
             stream(0, "video", "h264"),
             stream(1, "audio", "aac", duration="2.000000"),
-            stream(2, "subtitle", codec_name, language=language),
+            stream(2, "subtitle", codec_name, language=language, disposition=disposition),
         ]
     )
 
@@ -332,6 +340,93 @@ def test_a_track_that_cannot_source_the_job_is_declined(
     assert result.source is None
     assert not (job_dir / "source.srt").exists()
     assert "ko" in result.source_declined
+
+
+@pytest.mark.parametrize(
+    ("disposition", "expected"),
+    [({"forced": 1}, "forced"), ({"comment": 1}, "commentary")],
+    ids=["forced", "commentary"],
+)
+def test_a_forced_or_commentary_track_is_declined(
+    tmp_path: Path, disposition: dict[str, int], expected: str
+) -> None:
+    """ffprobe's own flags say the track is not the dialogue, whatever its language tag.
+
+    A forced track carries only the lines for foreign dialogue and a commentary track
+    carries people talking about the film; accepting either would skip recognition and
+    then subtitle a handful of lines instead of the episode.
+    """
+    source, job_dir = prober(tmp_path)
+    runner = FakeRunner(
+        ok(subtitled_payload(disposition=disposition)),
+        ok(wav_payload()),
+        ok(wav_payload()),
+        on_ffmpeg=write_media_or_subtitles,
+    )
+
+    result = ingest(source, job_dir, source_lang="ko", runner=runner)
+
+    assert not result.skips_recognition
+    assert result.source is None
+    assert not (job_dir / "source.srt").exists()
+    assert expected in result.source_declined
+    assert not any("-c:s" in call for call in runner.calls)
+
+
+def test_probe_records_forced_and_commentary_tracks(tmp_path: Path) -> None:
+    raw = payload(
+        streams=[
+            stream(1, "audio", "aac"),
+            stream(2, "subtitle", "subrip", language="kor", disposition={"forced": 1}),
+            stream(3, "subtitle", "subrip", language="kor", disposition={"comment": 1}),
+            stream(
+                4,
+                "subtitle",
+                "subrip",
+                language="kor",
+                disposition={"default": 0, "forced": 0},
+            ),
+            stream(5, "subtitle", "subrip", language="kor"),
+        ]
+    )
+    runner = FakeRunner(ok(raw))
+    source, _ = prober(tmp_path)
+    probe = probe_media(source, runner)
+
+    flags = [(s.index, s.forced, s.commentary) for s in probe.subtitle_streams]
+    assert flags == [
+        (2, True, False),
+        (3, False, True),
+        (4, False, False),
+        (5, False, False),
+    ]
+
+
+def test_a_full_track_after_a_forced_one_is_used(tmp_path: Path) -> None:
+    source, job_dir = prober(tmp_path)
+    raw = payload(
+        streams=[
+            stream(0, "video", "h264"),
+            stream(1, "audio", "aac", duration="2.000000"),
+            stream(2, "subtitle", "subrip", language="kor", disposition={"forced": 1}),
+            stream(3, "subtitle", "subrip", language="kor"),
+        ]
+    )
+    runner = FakeRunner(
+        ok(raw),
+        ok(wav_payload()),
+        ok(wav_payload()),
+        ok({}),
+        on_ffmpeg=write_media_or_subtitles,
+    )
+
+    result = ingest(source, job_dir, source_lang="ko", runner=runner)
+
+    assert result.skips_recognition
+    assert result.source is not None
+    assert result.source.stream.index == 3
+    conversion = next(call for call in runner.calls if "-c:s" in call)
+    assert value_after(conversion, "-map") == "0:3"
 
 
 def test_a_track_that_converted_to_no_cue_falls_back_to_recognition(tmp_path: Path) -> None:
@@ -686,6 +781,52 @@ def test_a_real_mkv_lists_its_text_subtitle_track(subtitled_media: Path, tmp_pat
     assert [(s.index, s.codec_name, s.language) for s in result.probe.subtitle_streams] == [
         (1, "subrip", "kor")
     ]
+
+
+@pytest.fixture(scope="session")
+def forced_subtitled_media(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A Korean track the container itself marks forced, as a real disc rip does."""
+    directory = tmp_path_factory.mktemp("forced-subtitled-media")
+    srt = directory / "subs.srt"
+    srt.write_text("1\n00:00:00,100 --> 00:00:01,000\nhello\n\n", encoding="utf-8")
+    path = directory / "forced.mkv"
+    run_ffmpeg(
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:duration=2",
+        "-i",
+        str(srt),
+        "-map",
+        "0:a",
+        "-map",
+        "1:0",
+        "-c:a",
+        "pcm_s16le",
+        "-c:s",
+        "srt",
+        "-metadata:s:s:0",
+        "language=kor",
+        "-disposition:s:0",
+        "forced",
+        str(path),
+    )
+    return path
+
+
+@pytest.mark.slow
+def test_a_real_forced_korean_track_is_declined(
+    forced_subtitled_media: Path, tmp_path: Path
+) -> None:
+    """The flag is read from what ffprobe really writes, not only from a fake payload."""
+    job_dir = tmp_path / "job"
+
+    result = ingest(forced_subtitled_media, job_dir, source_lang="ko")
+
+    assert not result.skips_recognition
+    assert result.source is None
+    assert "forced" in result.source_declined
+    assert not (job_dir / "source.srt").exists()
 
 
 @pytest.mark.slow
