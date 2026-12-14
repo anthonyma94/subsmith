@@ -434,10 +434,10 @@ class Probe:
     """The ingest record: what the container holds and where its audio starts.
 
     Both offsets are kept because a container reports both. Only one of them is added to a
-    cue: the recognized audio begins at the audio stream's own start time, so adding
-    `format.start_time` as well would count the same offset twice. An MP4 edit list is
-    exactly that case: it writes one offset in the container and again at the start of the
-    audio stream, so the two numbers agree and only one belongs in the timing.
+    cue: the recognized audio begins at the audio stream's own start time, so the offset is
+    that start and never the container's. An MP4 edit list is one such case: it can delay
+    the audio stream alone, so the container start it reports and the audio stream's own
+    start differ, and only the audio stream's start belongs in the timing.
     """
 
     container: str

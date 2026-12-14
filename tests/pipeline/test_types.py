@@ -190,8 +190,8 @@ PGS_TRACK = Stream(index=3, codec_type="subtitle", codec_name="hdmv_pgs_subtitle
 @pytest.mark.parametrize(
     ("format_start_ms", "audio_start_ms", "expected_offset_ms"),
     [
-        # The MP4 edit-list case: format and audio stream both report 400 ms. Adding both
-        # would double the offset, so the cue offset is one of them, not their sum.
+        # All streams shifted alike in the container: format and audio both report 400 ms.
+        # The cue offset is the audio start alone, never the sum of the two.
         (400, 400, 400),
         # A remuxed transport stream can report a container offset the audio stream does
         # not share. The extracted wav starts at the audio stream's time, so that wins.
