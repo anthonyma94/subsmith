@@ -29,8 +29,8 @@ from subsmith.pipeline.cues import (
 )
 from subsmith.pipeline.types import MAX_DIALOGUE_LINES, Segment, Word
 
-# The English defaults from the design doc, expressed only as data: nothing in the
-# module under test knows this is English.
+# The English profile's values, expressed only as data: nothing in the module under test
+# knows this is English.
 POLICY = CuePolicy(
     max_chars_per_line=42,
     max_cps=21.0,
