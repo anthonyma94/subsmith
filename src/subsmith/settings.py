@@ -25,6 +25,7 @@ from pydantic import (
     Field,
     SecretStr,
     ValidationError,
+    field_validator,
     model_validator,
 )
 from pydantic_settings import (
@@ -39,7 +40,9 @@ from subsmith.paths import AppPaths, ensure_layout
 
 MASK = "**********"
 REFERENCE = re.compile(r"^\{(?P<kind>env|file):(?P<target>[^{}]*)\}$")
-KEY_ASSIGNMENT = re.compile(r'^\s*(?P<key>[A-Za-z0-9_-]+|"[^"]+")\s*=')
+_KEY = r'(?:[A-Za-z0-9_-]+|"[^"]+")'
+KEY_ASSIGNMENT = re.compile(rf"^\s*(?P<key>{_KEY}(?:\.{_KEY})*)\s*=")
+TABLE_HEADER = re.compile(rf"^\[\[?(?P<header>{_KEY}(?:\.{_KEY})*)\]\]?\s*(?:#.*)?$")
 CONNECTION_TABLES: tuple[tuple[str, ...], ...] = (("translate",), ("onscreen", "llm"))
 CONNECTION_KEYS = ("base_url", "model", "api_key")
 DEFAULT_EXCLUDES = ["**/.*", "**/*.sample*", "**/Subs/**"]
@@ -138,11 +141,12 @@ class OnscreenSettings(_Strict):
     sample_fps: float = Field(default=1, gt=0, le=5)
     llm: OnscreenLlmSettings | None = None
 
-    @model_validator(mode="after")
-    def _llm_is_not_in_this_build(self) -> OnscreenSettings:
-        if self.engine == "llm":
+    @field_validator("engine")
+    @classmethod
+    def _llm_is_not_in_this_build(cls, value: str) -> str:
+        if value == "llm":
             raise ValueError("onscreen.engine = 'llm' is not in this build")
-        return self
+        return value
 
 
 class PromptSettings(_Strict):
@@ -224,18 +228,18 @@ def load_settings(
 
         @model_validator(mode="before")
         @classmethod
-        def _expand_and_check(cls, data: Any) -> Any:
+        def _expand_references(cls, data: Any) -> Any:
             if not isinstance(data, dict):
                 return data
-            resolved = resolve_references(data, environment, reader)
-            _require_base_url(resolved)
-            return resolved
+            return resolve_references(data, environment, reader)
 
     try:
         # Fields come from the TOML source, not constructor arguments.
         return Loaded()  # type: ignore[call-arg]
     except ValidationError as error:
         raise SettingsError(_format_error(settings_path, error)) from error
+    except UnicodeDecodeError as error:
+        raise SettingsError(f"{settings_path}: not valid UTF-8: {error}") from error
     except tomllib.TOMLDecodeError as error:
         raise SettingsError(f"{settings_path}: {error}") from error
     except OSError as error:
@@ -309,13 +313,6 @@ def _table(payload: dict[str, Any], path: tuple[str, ...]) -> dict[str, Any] | N
     return current if isinstance(current, dict) else None
 
 
-def _require_base_url(payload: dict[str, Any]) -> None:
-    translate = payload.get("translate")
-    base_url = translate.get("base_url") if isinstance(translate, dict) else None
-    if not isinstance(base_url, str) or not base_url.strip():
-        raise ValueError("translate.base_url is required")
-
-
 def _read_file_text(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
@@ -323,7 +320,7 @@ def _read_file_text(path: Path) -> str:
 def _format_error(path: Path, error: ValidationError) -> str:
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError:
+    except OSError, UnicodeDecodeError:
         text = ""
     messages: list[str] = []
     for item in error.errors():
@@ -339,23 +336,38 @@ def _format_error(path: Path, error: ValidationError) -> str:
 
 
 def _key_line(text: str, location: tuple[Any, ...]) -> int | None:
+    """The line that defines the key a validation error names, or the nearest table holding it.
+
+    A location drops integer indices (a list element is the key's line) and may name a key
+    the file never spells out as its own assignment: an inline table's member, or the member
+    of a table the file names with a typo. The deepest known prefix is then the line to name.
+    """
     if not text or not location:
         return None
-    key = str(location[-1]).casefold()
-    table = tuple(str(part).casefold() for part in location[:-1] if not isinstance(part, int))
+    path = tuple(str(part).casefold() for part in location if not isinstance(part, int))
+    if not path:
+        return None
+    key_lines: dict[tuple[str, ...], int] = {}
+    header_lines: dict[tuple[str, ...], int] = {}
     current: tuple[str, ...] = ()
     for number, raw in enumerate(text.splitlines(), start=1):
         stripped = raw.strip()
-        if stripped.startswith("[") and not stripped.startswith("[["):
-            end = stripped.find("]")
-            if end > 0:
-                current = tuple(part.casefold() for part in _split_table(stripped[1:end]))
+        header = TABLE_HEADER.match(stripped)
+        if header is not None:
+            current = tuple(part.casefold() for part in _split_table(header.group("header")))
+            header_lines.setdefault(current, number)
             continue
         match = KEY_ASSIGNMENT.match(raw)
         if match is None:
             continue
-        if match.group("key").strip('"').casefold() == key and current == table:
-            return number
+        key_path = current + tuple(part.casefold() for part in _split_table(match.group("key")))
+        key_lines.setdefault(key_path, number)
+    for depth in range(len(path), 0, -1):
+        prefix = path[:depth]
+        if prefix in key_lines:
+            return key_lines[prefix]
+        if prefix in header_lines:
+            return header_lines[prefix]
     return None
 
 

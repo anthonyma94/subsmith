@@ -121,6 +121,95 @@ def test_settings_check_names_the_line_of_a_toml_syntax_error(
     assert "line 1" in err
 
 
+def test_settings_check_refuses_bytes_that_are_not_utf8_naming_the_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = tmp_path / "home"
+    path = home / "config" / "settings.toml"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b'[translate]\nbase_url = "https://x.test/v1"\nmodel = "m"\n# caf\xe9\n')
+    code, _, err = run_cli(["--home", str(home), "settings", "check"], capsys)
+    assert code == 2
+    assert "Traceback" not in err
+    assert "settings.toml" in err
+    assert "not valid UTF-8" in err
+
+
+@pytest.mark.parametrize(
+    ("text", "line", "fragment"),
+    [
+        pytest.param(
+            '[translate]\nbase_url = "https://x.test/v1"\nmodel = "m"\n'
+            '[transcribe]\ndevice = "tpu"\n',
+            5,
+            "transcribe.device",
+            id="plain-key",
+        ),
+        pytest.param(
+            'translate.base_url = "https://x.test/v1"\ntranslate.model = ""\n',
+            2,
+            "translate.model",
+            id="dotted-key",
+        ),
+        pytest.param(
+            '[translate]\nbase_url = "https://x.test/v1"\nmodel = "m"\n'
+            '[translte]\nbase_url = "https://x.test/v1"\n',
+            4,
+            "translte",
+            id="unknown-table",
+        ),
+        pytest.param(
+            '[translate]\nbase_url = "https://x.test/v1"\nmodel = "m"\n'
+            "[watch]\nburned_in = { band = 5 }\n",
+            5,
+            "watch.burned_in.band",
+            id="inline-table",
+        ),
+        pytest.param(
+            '[translate]\nbase_url = "https://x.test/v1"\nmodel = "m"\n'
+            '[output]\ntarget_languages = ["en", "nope"]\n',
+            5,
+            "output.target_languages",
+            id="list-element",
+        ),
+        pytest.param(
+            '[translate]\nbase_url = "https://x.test/v1"\nmodel = "m"\n'
+            '[onscreen]\nengine = "llm"\n',
+            5,
+            "onscreen.engine",
+            id="onscreen-engine",
+        ),
+    ],
+)
+def test_settings_check_names_the_line_of_every_legal_toml_shape(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    text: str,
+    line: int,
+    fragment: str,
+) -> None:
+    home = tmp_path / "home"
+    write_settings(home, text)
+    code, _, err = run_cli(["--home", str(home), "settings", "check"], capsys)
+    assert code == 2
+    assert f":{line}:" in err
+    assert fragment in err
+
+
+def test_onscreen_engine_llm_is_refused_at_load(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = tmp_path / "home"
+    write_settings(
+        home,
+        '[translate]\nbase_url = "https://x.test/v1"\nmodel = "m"\n\n[onscreen]\nengine = "llm"\n',
+    )
+    code, _, err = run_cli(["--home", str(home), "settings", "check"], capsys)
+    assert code == 2
+    assert "onscreen.engine" in err
+    assert "not in this build" in err
+
+
 # --- show masks every secret, --reveal prints the value -------------------------------
 
 
@@ -247,6 +336,18 @@ def test_a_missing_translate_base_url_exits_two_naming_the_key(
     code, _, err = run_cli(["--home", str(home), "settings", "check"], capsys)
     assert code == 2
     assert "translate.base_url" in err
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_an_empty_translate_base_url_names_its_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], value: str
+) -> None:
+    home = tmp_path / "home"
+    write_settings(home, f'[translate]\nbase_url = "{value}"\nmodel = "m"\n')
+    code, _, err = run_cli(["--home", str(home), "settings", "check"], capsys)
+    assert code == 2
+    assert "translate.base_url" in err
+    assert ":2:" in err
 
 
 def test_an_unset_env_reference_exits_two_naming_the_variable(
