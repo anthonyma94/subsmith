@@ -24,7 +24,7 @@ from subsmith.pipeline.atomic import write_text_atomic
 from subsmith.pipeline.types import Cue, FieldError
 
 # One cue's timing line, in the form every SRT writer produces. Both stamps are
-# `HH:MM:SS,mmm` with hours unbounded (OUT6.6), and the arrow is space padded.
+# `HH:MM:SS,mmm` with no bound on the hours, and the arrow is space padded.
 _TIMING_LINE = re.compile(r"^\d+:\d{2}:\d{2},\d{3} --> \d+:\d{2}:\d{2},\d{3}$")
 
 
@@ -117,7 +117,7 @@ def count_cues(text: str) -> int:
     """How many cues a subtitle text holds, counted by its own timing lines.
 
     Ingest uses this to tell a real embedded track from a conversion that produced an
-    empty file (IN1.3). Counting timing lines rather than blocks means a caption line
+    empty file. Counting timing lines rather than blocks means a caption line
     that happens to look like a block number is never mistaken for a cue.
     """
     return sum(1 for line in text.splitlines() if _TIMING_LINE.match(line.rstrip("\r")))

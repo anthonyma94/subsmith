@@ -7,7 +7,7 @@ before any recognition is attempted (IN1.6, IN1.7).
 
 A container often already carries the dialogue as text. When the job asks for a source
 language and a usable text track is tagged for it, ingest converts that track to
-`source.srt` and says so, which is the skip-recognition path (IN1.3): the audio is still
+`source.srt` and says so, which is the skip-recognition path: the audio is still
 extracted, because the picture and the QA report need it, but nothing has to listen to
 it. The track's language string is a container spelling (`kor`, `chi`), so it is
 resolved through the language registry's alias map rather than compared as text.
@@ -111,7 +111,7 @@ class AudioFile:
 
 @dataclass(frozen=True, slots=True)
 class EmbeddedSource:
-    """A text track that replaces recognition for this job (IN1.3)."""
+    """A text track that replaces recognition for this job."""
 
     stream: Stream
     path: Path
@@ -132,7 +132,7 @@ class IngestResult:
 
     @property
     def skips_recognition(self) -> bool:
-        """IN1.3: the dialogue is already text, so nothing has to listen to the audio."""
+        """The dialogue is already text, so nothing has to listen to the audio."""
         return self.source is not None
 
 
@@ -184,7 +184,7 @@ def select_source_track(
     *,
     tags_for_alias: AliasLookup | None = None,
 ) -> Stream | None:
-    """IN1.3: the usable text track that speaks `source_lang`, or None.
+    """The usable text track that speaks `source_lang`, or None.
 
     A container tags a track with its own spelling (`kor`, `chi`, `ko`), so the string is
     resolved through the language registry's alias map, never compared as text: an ISO
@@ -206,7 +206,7 @@ def select_source_track(
 
 
 def source_track_argv(source: Path, index: int, output: Path) -> list[str]:
-    """IN1.3: convert one embedded text track to SRT, and touch nothing else."""
+    """Convert one embedded text track to SRT, and touch nothing else."""
     return [
         FFMPEG,
         "-nostdin",
@@ -536,7 +536,7 @@ def _embedded_source(
     tags_for_alias: AliasLookup | None,
     runner: Runner,
 ) -> tuple[EmbeddedSource | None, str]:
-    """IN1.3: try the embedded text track, and say why when it is not used.
+    """Try the embedded text track, and say why when it is not used.
 
     Declining is not a failure. A track that ffmpeg cannot convert, or that converts to
     no cue at all, leaves the job on the recognition path with the reason recorded, which
@@ -614,7 +614,7 @@ def ingest(
     `job.json`; ingest does not choose them.
 
     `source_lang` is what the job asked to subtitle. Giving it lets an embedded track
-    replace recognition (IN1.3): the matching track is converted to `source.srt` and
+    replace recognition: the matching track is converted to `source.srt` and
     named in the result. Without it nothing is converted, so a caller that only wants the
     audio pays for nothing extra.
     """
