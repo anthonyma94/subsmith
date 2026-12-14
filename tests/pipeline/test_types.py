@@ -260,6 +260,34 @@ def test_stream_disposition_flags_round_trip_and_default_for_older_json() -> Non
     assert Stream.from_dict(older) == SRT_TRACK
 
 
+def test_stream_title_and_ietf_tag_round_trip_and_default_for_older_json() -> None:
+    """The two other marker fields survive `probe.json` and default for older files."""
+    titled = Stream(
+        index=2,
+        codec_type="subtitle",
+        codec_name="subrip",
+        language="kor",
+        language_ietf="ko",
+        title="Korean (Forced)",
+    )
+    restored = Stream.from_dict(json.loads(json.dumps(titled.to_dict())))
+    assert restored == titled
+    assert restored.title == "Korean (Forced)"
+    assert restored.language_ietf == "ko"
+
+    older = {
+        "index": 2,
+        "codec_type": "subtitle",
+        "codec_name": "subrip",
+        "language": "kor",
+        "start_time_ms": 0,
+        "usable": True,
+        "forced": False,
+        "commentary": False,
+    }
+    assert Stream.from_dict(older) == SRT_TRACK
+
+
 def test_probe_round_trips_through_json() -> None:
     probe = Probe(
         container="matroska",

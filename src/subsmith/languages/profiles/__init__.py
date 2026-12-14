@@ -28,12 +28,18 @@ class LanguageRegistry:
     def __init__(self, profiles: Mapping[Tag, LanguageProfile]) -> None:
         self._profiles: dict[Tag, LanguageProfile] = dict(sorted(profiles.items()))
         claims: dict[str, set[str]] = {}
+        names: dict[str, set[str]] = {}
         for profile in self._profiles.values():
             for alias in profile.codes.aliases:
                 claims.setdefault(alias, set()).add(str(profile.tag))
+            names.setdefault(profile.name.strip().lower(), set()).add(str(profile.tag))
         self._aliases: dict[str, tuple[str, ...]] = {
             alias: tuple(sorted(tags)) for alias, tags in sorted(claims.items())
         }
+        self._names: dict[str, tuple[str, ...]] = {
+            name: tuple(sorted(tags)) for name, tags in sorted(names.items())
+        }
+        self._tags: frozenset[str] = frozenset(str(tag) for tag in self._profiles)
 
     @classmethod
     def from_profiles(cls, profiles: Iterable[LanguageProfile]) -> LanguageRegistry:
@@ -87,6 +93,23 @@ class LanguageRegistry:
     def tags_for_alias(self, alias: str) -> tuple[str, ...]:
         """The tags a container's language string could mean, possibly none or several."""
         return self._aliases.get(alias.strip().lower(), ())
+
+    def tags_for_marker(self, token: str) -> tuple[str, ...]:
+        """The tags one normalised marker token names, possibly none or several.
+
+        A marker token arrives as free text, so the table it is looked up in is every
+        spelling the shipped profiles declare: the tag itself (`ko`), the English name a
+        profile gives itself (`Korean`), and each alias a container writes (`kor`). The
+        match is on the whole token, so `en` never means `enm`, and a token two profiles
+        answer is reported as ambiguous rather than guessed.
+        """
+        wanted = token.strip().lower()
+        if not wanted:
+            return ()
+        claimed = set(self._aliases.get(wanted, ())) | set(self._names.get(wanted, ()))
+        if wanted in self._tags:
+            claimed.add(wanted)
+        return tuple(sorted(claimed))
 
 
 REGISTRY = LanguageRegistry.load()

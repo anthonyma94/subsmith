@@ -2,9 +2,11 @@
 
 Each test is named after the behaviour it protects: the container, its duration and
 both start offsets; subtitle tracks with codec and language; a matching embedded track
-becoming `source.srt` in place of recognition; the shape and length of `audio.wav`; the
-recorded offset reaching the written cues; a readable error naming the file and the
-ffprobe failure; a file with no audio refused before extraction.
+becoming `source.srt` in place of recognition; a track whose own name says forced or
+commentary refused even when the container's flags are clear; a track whose only marker
+is its title still used; the shape and length of `audio.wav`; the recorded offset
+reaching the written cues; a readable error naming the file and the ffprobe failure; a
+file with no audio refused before extraction.
 
 Unit tests drive a fake runner built from ffprobe-shaped JSON. The integration tests
 generate media at run time with `ffmpeg -f lavfi`; no binary media is committed.
@@ -49,6 +51,8 @@ def stream(
     start: str | None = "0.000000",
     duration: str | None = None,
     language: str | None = None,
+    title: str | None = None,
+    tags: dict[str, str] | None = None,
     disposition: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     raw: dict[str, Any] = {"index": index, "codec_type": codec_type, "codec_name": codec_name}
@@ -56,8 +60,13 @@ def stream(
         raw["start_time"] = start
     if duration is not None:
         raw["duration"] = duration
+    merged = dict(tags or {})
     if language is not None:
-        raw["tags"] = {"language": language}
+        merged["language"] = language
+    if title is not None:
+        merged["title"] = title
+    if merged:
+        raw["tags"] = merged
     if disposition is not None:
         raw["disposition"] = disposition
     return raw
@@ -400,6 +409,160 @@ def test_probe_records_forced_and_commentary_tracks(tmp_path: Path) -> None:
         (4, False, False),
         (5, False, False),
     ]
+
+
+def test_probe_records_a_track_title_and_its_ietf_element(tmp_path: Path) -> None:
+    """The probe layer keeps the two marker fields the selector reads.
+
+    ffprobe folds a muxer's generic tag to uppercase (`LANGUAGE-IETF`), which the parser
+    has to read case-insensitively; measured on ffmpeg and ffprobe 8.1.3.
+    """
+    raw = payload(
+        streams=[
+            stream(1, "audio", "aac"),
+            stream(2, "subtitle", "subrip", language="kor", title="Korean (Forced)"),
+            stream(3, "subtitle", "subrip", tags={"LANGUAGE-IETF": "ko"}),
+        ]
+    )
+    runner = FakeRunner(ok(raw))
+    source, _ = prober(tmp_path)
+    probe = probe_media(source, runner)
+
+    assert [(s.index, s.title, s.language_ietf) for s in probe.subtitle_streams] == [
+        (2, "Korean (Forced)", None),
+        (3, None, "ko"),
+    ]
+
+
+def test_a_track_titled_forced_is_declined(tmp_path: Path) -> None:
+    """A track name that says forced refuses the track even with both flags clear.
+
+    Disc rips and muxer sessions set the track name without the disposition flag, so the
+    selector reads both; the decline names the stream and the title it read.
+    """
+    source, job_dir = prober(tmp_path)
+    raw = payload(
+        streams=[
+            stream(0, "video", "h264"),
+            stream(1, "audio", "aac", duration="2.000000"),
+            stream(
+                2,
+                "subtitle",
+                "subrip",
+                language="kor",
+                title="Korean (Forced)",
+                disposition={"forced": 0, "comment": 0},
+            ),
+        ]
+    )
+    runner = FakeRunner(
+        ok(raw),
+        ok(wav_payload()),
+        ok(wav_payload()),
+        on_ffmpeg=write_media_or_subtitles,
+    )
+
+    result = ingest(source, job_dir, source_lang="ko", runner=runner)
+
+    assert not result.skips_recognition
+    assert result.source is None
+    assert not (job_dir / "source.srt").exists()
+    assert not any("-c:s" in call for call in runner.calls)
+    assert "stream 2" in result.source_declined
+    assert "Korean (Forced)" in result.source_declined
+
+
+def test_a_track_titled_commentary_is_declined(tmp_path: Path) -> None:
+    """A title that says commentary carries people talking about the film, not the dialogue."""
+    source, job_dir = prober(tmp_path)
+    raw = payload(
+        streams=[
+            stream(0, "video", "h264"),
+            stream(1, "audio", "aac", duration="2.000000"),
+            stream(
+                2,
+                "subtitle",
+                "subrip",
+                language="kor",
+                title="Korean Commentary",
+                disposition={"forced": 0, "comment": 0},
+            ),
+        ]
+    )
+    runner = FakeRunner(
+        ok(raw),
+        ok(wav_payload()),
+        ok(wav_payload()),
+        on_ffmpeg=write_media_or_subtitles,
+    )
+
+    result = ingest(source, job_dir, source_lang="ko", runner=runner)
+
+    assert not result.skips_recognition
+    assert result.source is None
+    assert not (job_dir / "source.srt").exists()
+    assert not any("-c:s" in call for call in runner.calls)
+    assert "stream 2" in result.source_declined
+    assert "Korean Commentary" in result.source_declined
+
+
+@pytest.mark.parametrize("language", [None, "und"], ids=["absent", "und"])
+def test_a_title_only_marker_resolves_the_requested_language(
+    tmp_path: Path, language: str | None
+) -> None:
+    """A track whose only language marker is its title still takes the skip path."""
+    source, job_dir = prober(tmp_path)
+    raw = payload(
+        streams=[
+            stream(0, "video", "h264"),
+            stream(1, "audio", "aac", duration="2.000000"),
+            stream(2, "subtitle", "subrip", language=language, title="Korean"),
+        ]
+    )
+    runner = FakeRunner(
+        ok(raw),
+        ok(wav_payload()),
+        ok(wav_payload()),
+        ok({}),
+        on_ffmpeg=write_media_or_subtitles,
+    )
+
+    result = ingest(source, job_dir, source_lang="ko", runner=runner)
+
+    assert result.skips_recognition
+    assert result.source is not None
+    assert result.source.stream.index == 2
+    conversion = next(call for call in runner.calls if "-c:s" in call)
+    assert value_after(conversion, "-map") == "0:2"
+
+
+def test_the_ietf_tag_element_outranks_the_language_element(tmp_path: Path) -> None:
+    """ffprobe writes the IETF element as an uppercased tag; it wins over `language`.
+
+    Measured with ffmpeg and ffprobe 8.1.3: muxing `language=eng` beside
+    `language-ietf=ko` reports tags `{'language': 'eng', 'LANGUAGE-IETF': 'ko'}`.
+    """
+    source, job_dir = prober(tmp_path)
+    raw = payload(
+        streams=[
+            stream(0, "video", "h264"),
+            stream(1, "audio", "aac", duration="2.000000"),
+            stream(2, "subtitle", "subrip", tags={"language": "eng", "LANGUAGE-IETF": "ko"}),
+        ]
+    )
+    runner = FakeRunner(
+        ok(raw),
+        ok(wav_payload()),
+        ok(wav_payload()),
+        ok({}),
+        on_ffmpeg=write_media_or_subtitles,
+    )
+
+    result = ingest(source, job_dir, source_lang="ko", runner=runner)
+
+    assert result.skips_recognition
+    assert result.source is not None
+    assert result.source.stream.index == 2
 
 
 def test_a_full_track_after_a_forced_one_is_used(tmp_path: Path) -> None:
@@ -826,6 +989,54 @@ def test_a_real_forced_korean_track_is_declined(
     assert not result.skips_recognition
     assert result.source is None
     assert "forced" in result.source_declined
+    assert not (job_dir / "source.srt").exists()
+
+
+@pytest.fixture(scope="session")
+def titled_forced_media(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A Korean track whose title says forced while the disposition block is clear."""
+    directory = tmp_path_factory.mktemp("titled-forced-media")
+    srt = directory / "subs.srt"
+    srt.write_text("1\n00:00:00,100 --> 00:00:01,000\nhello\n\n", encoding="utf-8")
+    path = directory / "titled_forced.mkv"
+    run_ffmpeg(
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:duration=2",
+        "-i",
+        str(srt),
+        "-map",
+        "0:a",
+        "-map",
+        "1:0",
+        "-c:a",
+        "pcm_s16le",
+        "-c:s",
+        "srt",
+        "-metadata:s:s:0",
+        "language=kor",
+        "-metadata:s:s:0",
+        "title=Korean (Forced)",
+        str(path),
+    )
+    return path
+
+
+@pytest.mark.slow
+def test_a_real_track_titled_forced_is_declined(titled_forced_media: Path, tmp_path: Path) -> None:
+    """The title rule reads what ffprobe really writes for a muxed track name."""
+    job_dir = tmp_path / "job"
+
+    result = ingest(titled_forced_media, job_dir, source_lang="ko")
+
+    track = result.probe.subtitle_streams[0]
+    assert track.title == "Korean (Forced)"
+    assert not track.forced
+    assert not result.skips_recognition
+    assert result.source is None
+    assert "stream 1" in result.source_declined
+    assert "Korean (Forced)" in result.source_declined
     assert not (job_dir / "source.srt").exists()
 
 

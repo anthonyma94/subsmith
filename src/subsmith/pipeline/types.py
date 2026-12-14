@@ -389,12 +389,20 @@ class Stream:
     talking about the film, so neither is the dialogue however its language is tagged.
     Both default to False, which is what a `probe.json` written before they existed reads
     back as.
+
+    `language_ietf` and `title` are the two other places a track names its language: the
+    BCP 47 element a muxer may write, and the track's own name (`Korean (Forced)`). A
+    muxer sets a name as readily as a `language` tag, and the name carries qualifiers the
+    disposition block sometimes leaves clear, so both are kept. Both default to None,
+    which is what an older `probe.json` reads back as.
     """
 
     index: int
     codec_type: str
     codec_name: str
     language: str | None = None
+    language_ietf: str | None = None
+    title: str | None = None
     start_time_ms: int = 0
     usable: bool = True
     forced: bool = False
@@ -406,6 +414,10 @@ class Stream:
         _code(self.codec_name, "stream.codec_name")
         if self.language is not None:
             _code(self.language, "stream.language")
+        if self.language_ietf is not None:
+            _code(self.language_ietf, "stream.language_ietf")
+        if self.title is not None:
+            _text(self.title, "stream.title")
         _int(self.start_time_ms, "stream.start_time_ms")
         if not isinstance(self.usable, bool):
             raise FieldError(f"stream.usable must be a bool, got {type(self.usable).__name__}")
@@ -420,6 +432,8 @@ class Stream:
             "codec_type": self.codec_type,
             "codec_name": self.codec_name,
             "language": self.language,
+            "language_ietf": self.language_ietf,
+            "title": self.title,
             "start_time_ms": self.start_time_ms,
             "usable": self.usable,
             "forced": self.forced,
@@ -435,6 +449,8 @@ class Stream:
                 "codec_type",
                 "codec_name",
                 "language",
+                "language_ietf",
+                "title",
                 "start_time_ms",
                 "usable",
                 "forced",
@@ -447,6 +463,8 @@ class Stream:
             codec_type=_take(data, "codec_type", where),
             codec_name=_take(data, "codec_name", where),
             language=data.get("language"),
+            language_ietf=data.get("language_ietf"),
+            title=data.get("title"),
             start_time_ms=data.get("start_time_ms", 0),
             usable=data.get("usable", True),
             forced=data.get("forced", False),

@@ -66,6 +66,41 @@ def test_an_unknown_alias_matches_nothing() -> None:
     assert REGISTRY.tags_for_alias("  ") == ()
 
 
+@pytest.mark.parametrize("tag", SHIPPED)
+def test_a_marker_token_answers_for_the_tag_the_name_and_the_aliases(tag: str) -> None:
+    """One lookup covers the three spellings a track's marker can carry."""
+    profile = REGISTRY.profile(tag)
+    spellings = (str(profile.tag), profile.name, *profile.codes.aliases)
+    for spelling in spellings:
+        assert profile.tag in REGISTRY.tags_for_marker(spelling)
+        assert profile.tag in REGISTRY.tags_for_marker(spelling.upper())
+    assert REGISTRY.tags_for_marker("") == ()
+    assert REGISTRY.tags_for_marker("  ") == ()
+    assert REGISTRY.tags_for_marker("not-a-code") == ()
+
+
+def test_a_marker_token_matches_a_whole_token_only() -> None:
+    registry = LanguageRegistry.from_profiles(
+        [make_profile("en", name="English"), make_profile("enm", name="Middle English")]
+    )
+
+    assert registry.tags_for_marker("en") == ("en",)
+    assert registry.tags_for_marker("ENM") == ("enm",)
+    assert registry.tags_for_marker("engl") == ()
+
+
+def test_two_profiles_sharing_a_name_are_reported_as_ambiguous() -> None:
+    registry = LanguageRegistry.from_profiles(
+        [
+            make_profile("zh-hant", name="Chinese"),
+            make_profile("yue", name="Chinese", aliases=("chi",)),
+        ]
+    )
+
+    assert registry.tags_for_marker("chinese") == ("yue", "zh-hant")
+    assert registry.tags_for_marker("zh-hant") == ("zh-hant",)
+
+
 def test_an_unknown_tag_is_refused() -> None:
     with pytest.raises(ProfileError, match="zz"):
         REGISTRY.profile("zz")

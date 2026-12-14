@@ -10,9 +10,12 @@ language and a usable text track is tagged for it, ingest converts that track to
 `source.srt` and says so, which is the skip-recognition path: the audio is still
 extracted, because the picture and the QA report need it, but nothing has to listen to
 it. A track the container marks forced or commentary holds something other than the
-dialogue, so it never takes that path even when its language tag matches. The track's
-language string is a container spelling (`kor`, `chi`), so it is resolved through the
-language registry's alias map rather than compared as text.
+dialogue, so it never takes that path even when its language matches. The marker is the
+IETF tag element, the `language` element, then the leading language word of the track
+title; a container spelling (`kor`), a plain tag (`ko`) and the English name (`Korean`)
+all resolve through the language registry's table rather than being compared as text.
+The candidate order, normalisation and qualifiers live in `pipeline.markers`, so this
+stage and the watch skip rule read one track the same way.
 
 ffprobe and ffmpeg run through `Runner`, so every decision this module makes is
 testable without either binary on disk; `SubprocessRunner` is the only place that
@@ -26,13 +29,14 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Protocol
 
 from subsmith.languages.profiles import REGISTRY
+from subsmith.pipeline.markers import MarkerLookup, read_stream_marker
 from subsmith.pipeline.srt import count_cues
 from subsmith.pipeline.types import TEXT_SUBTITLE_CODECS, FieldError, Probe, Stream
 
@@ -48,10 +52,6 @@ DURATION_TOLERANCE_MS = 50
 PROBE_FILENAME = "probe.json"
 AUDIO_FILENAME = "audio.wav"
 SOURCE_SRT_FILENAME = "source.srt"
-
-# A container's language string to the tags it could mean: the language registry's own
-# alias map, injected so a test can prove the lookup happens without shipping a language.
-AliasLookup = Callable[[str], Sequence[str]]
 
 _MILLI = Decimal(1000)
 _ONE = Decimal(1)
@@ -184,38 +184,60 @@ def tagged_source_tracks(
     probe: Probe,
     source_lang: str,
     *,
-    tags_for_alias: AliasLookup | None = None,
+    tags_for_marker: MarkerLookup | None = None,
 ) -> tuple[Stream, ...]:
-    """Every usable text track whose language tag speaks `source_lang`, in container order.
+    """Every usable text track whose marker names `source_lang`, in container order.
 
-    A container tags a track with its own spelling (`kor`, `chi`, `ko`), so the string is
-    resolved through the language registry's alias map, never compared as text: an ISO
-    639-2 code and a BCP 47 tag are the same language and only the map knows it. An
-    untagged or unrecognized spelling is not a match, because guessing is a silent skip.
+    A container writes free text where a language should be (`kor`, `ko`, `Korean`), so the
+    marker is read by `pipeline.markers` and resolved through the language registry's own
+    table, never compared as text: an ISO 639-2 code, a BCP 47 tag and an English name are
+    the same language and only the table knows it. An untagged, unnamed or unrecognized
+    track is not a match, because guessing is a silent skip.
 
     Being tagged for the language is not enough to source the job: the caller still has to
     rule out a forced or commentary track, so both the match and the refusal are visible
     to whoever reports the decline.
     """
-    resolve = tags_for_alias if tags_for_alias is not None else REGISTRY.tags_for_alias
+    resolve = tags_for_marker if tags_for_marker is not None else REGISTRY.tags_for_marker
     wanted = source_lang.strip().lower()
     matches: list[Stream] = []
     for stream in probe.usable_subtitle_streams:
-        if stream.language is None:
-            continue
-        spelling = stream.language.strip().lower()
-        # The tag itself is not in the alias map (aliases are the spellings that differ
-        # from it), so a track carrying the plain tag matches on equality.
-        if spelling == wanted or wanted in (tag.lower() for tag in resolve(spelling)):
+        if read_stream_marker(stream, tags_for_marker=resolve).resolves_to(wanted):
             matches.append(stream)
     return tuple(matches)
+
+
+def source_track_rejection(
+    stream: Stream,
+    *,
+    tags_for_marker: MarkerLookup | None = None,
+) -> str:
+    """Why one tagged track cannot carry the dialogue, or "" when it can.
+
+    Two independent places refuse a track: the container's disposition flags and the
+    track's own name. A disc rip or a muxer session often sets only the second, and the
+    name is also where a commentary track is identified, so both are read and each refusal
+    names the field it came from.
+    """
+    resolve = tags_for_marker if tags_for_marker is not None else REGISTRY.tags_for_marker
+    marker = read_stream_marker(stream, tags_for_marker=resolve)
+    reasons: list[str] = []
+    if stream.forced:
+        reasons.append("is forced")
+    elif marker.carries("forced"):
+        reasons.append(f"is forced by its {marker.label_for('forced')}")
+    if stream.commentary:
+        reasons.append("is commentary")
+    elif marker.carries("commentary"):
+        reasons.append(f"is commentary by its {marker.label_for('commentary')}")
+    return ", ".join(reasons)
 
 
 def select_source_track(
     probe: Probe,
     source_lang: str,
     *,
-    tags_for_alias: AliasLookup | None = None,
+    tags_for_marker: MarkerLookup | None = None,
 ) -> Stream | None:
     """The first tagged text track that can carry the dialogue, or None.
 
@@ -224,8 +246,8 @@ def select_source_track(
     for foreign dialogue, so taking it would skip recognition and then write a couple of
     cues per episode. A commentary track is skipped for the same reason.
     """
-    for stream in tagged_source_tracks(probe, source_lang, tags_for_alias=tags_for_alias):
-        if not stream.forced and not stream.commentary:
+    for stream in tagged_source_tracks(probe, source_lang, tags_for_marker=tags_for_marker):
+        if not source_track_rejection(stream, tags_for_marker=tags_for_marker):
             return stream
     return None
 
@@ -304,14 +326,34 @@ def _token(value: object, fallback: str) -> str:
     return fallback
 
 
-def _language(raw: Mapping[str, Any]) -> str | None:
+def _tags_of(raw: Mapping[str, Any]) -> Mapping[str, str]:
+    """A stream's tags with the keys folded to lowercase.
+
+    ffprobe keeps the case the muxer wrote: measured on ffmpeg 8.1.3, `language` and
+    `title` come back lowercase while the IETF element, which the Matroska muxer writes as
+    a generic tag, comes back as `LANGUAGE-IETF`. Folding the key is how one lookup finds
+    both.
+    """
     tags = raw.get("tags")
     if not isinstance(tags, Mapping):
+        return {}
+    return {
+        str(key).strip().lower(): value
+        for key, value in tags.items()
+        if isinstance(value, str) and value.strip()
+    }
+
+
+def _language(raw: Mapping[str, Any], element: str = "language") -> str | None:
+    value = _tags_of(raw).get(element)
+    if value is None:
         return None
-    language = tags.get("language")
-    if isinstance(language, str) and language.strip():
-        return _token(language, "und")
-    return None
+    return _token(value, "und")
+
+
+def _title(raw: Mapping[str, Any]) -> str | None:
+    value = _tags_of(raw).get("title")
+    return value.strip() if value is not None else None
 
 
 def _flag(raw: Mapping[str, Any], name: str) -> bool:
@@ -405,7 +447,9 @@ def _parse_probe(
                 index=index,
                 codec_type=codec_type,
                 codec_name=codec_name,
-                language=_language(raw),
+                language=_language(raw, "language"),
+                language_ietf=_language(raw, "language-ietf"),
+                title=_title(raw),
                 start_time_ms=start_ms or 0,
                 usable=usable,
                 forced=_flag(raw, "forced"),
@@ -565,17 +609,16 @@ def extract_audio(
     return replace(audio_file, path=output_path)
 
 
-def _excluded_tracks(tracks: Sequence[Stream]) -> str:
-    """Name the flag that keeps each tagged track out, e.g. `stream 2 is forced`."""
-    parts: list[str] = []
-    for track in tracks:
-        flags = [
-            name
-            for name, set_ in (("forced", track.forced), ("commentary", track.commentary))
-            if set_
-        ]
-        parts.append(f"stream {track.index} is {', '.join(flags)}")
-    return "; ".join(parts)
+def _excluded_tracks(
+    tracks: Sequence[Stream],
+    *,
+    tags_for_marker: MarkerLookup | None = None,
+) -> str:
+    """Name each tagged track and the evidence that keeps it out, e.g. `stream 2 is forced`."""
+    return "; ".join(
+        f"stream {track.index} {source_track_rejection(track, tags_for_marker=tags_for_marker)}"
+        for track in tracks
+    )
 
 
 def _embedded_source(
@@ -584,7 +627,7 @@ def _embedded_source(
     output_dir: Path,
     *,
     source_lang: str | None,
-    tags_for_alias: AliasLookup | None,
+    tags_for_marker: MarkerLookup | None,
     runner: Runner,
 ) -> tuple[EmbeddedSource | None, str]:
     """Try the embedded text track, and say why when it is not used.
@@ -604,14 +647,14 @@ def _embedded_source(
     destination.unlink(missing_ok=True)
     if source_lang is None:
         return None, ""
-    track = select_source_track(probe, source_lang, tags_for_alias=tags_for_alias)
+    track = select_source_track(probe, source_lang, tags_for_marker=tags_for_marker)
     if track is None:
-        tagged = tagged_source_tracks(probe, source_lang, tags_for_alias=tags_for_alias)
+        tagged = tagged_source_tracks(probe, source_lang, tags_for_marker=tags_for_marker)
         if not tagged:
             return None, f"no usable subtitle track is tagged for {source_lang} in {input_path}"
         return None, (
             f"the subtitle tracks tagged for {source_lang} in {input_path} cannot carry the"
-            f" dialogue: {_excluded_tracks(tagged)}"
+            f" dialogue: {_excluded_tracks(tagged, tags_for_marker=tags_for_marker)}"
         )
 
     partial = destination.with_name(destination.name + ".part")
@@ -660,7 +703,7 @@ def ingest(
     model: str = "",
     runner: Runner | None = None,
     source_lang: str | None = None,
-    tags_for_alias: AliasLookup | None = None,
+    tags_for_marker: MarkerLookup | None = None,
 ) -> IngestResult:
     """Build a job directory: `probe.json` and `audio.wav`, in that trust order.
 
@@ -701,7 +744,7 @@ def ingest(
         probe,
         output_dir,
         source_lang=source_lang,
-        tags_for_alias=tags_for_alias,
+        tags_for_marker=tags_for_marker,
         runner=tool,
     )
     probe_path = output_dir / PROBE_FILENAME
