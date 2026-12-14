@@ -15,7 +15,7 @@ import copy
 import os
 import re
 import tomllib
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
@@ -40,7 +40,7 @@ from subsmith.paths import AppPaths, ensure_layout
 
 MASK = "**********"
 REFERENCE = re.compile(r"^\{(?P<kind>env|file):(?P<target>[^{}]*)\}$")
-_KEY = r'(?:[A-Za-z0-9_-]+|"[^"]+")'
+_KEY = r"""(?:[A-Za-z0-9_-]+|"[^"]+"|'[^']*')"""
 KEY_ASSIGNMENT = re.compile(rf"^\s*(?P<key>{_KEY}(?:\.{_KEY})*)\s*=")
 TABLE_HEADER = re.compile(rf"^\[\[?(?P<header>{_KEY}(?:\.{_KEY})*)\]\]?\s*(?:#.*)?$")
 CONNECTION_TABLES: tuple[tuple[str, ...], ...] = (("translate",), ("onscreen", "llm"))
@@ -101,7 +101,16 @@ class SettingsError(Exception):
 
 
 class ReferenceError(ValueError):
-    """A whole-value reference names a variable or file that cannot be used."""
+    """A whole-value reference names a variable or file that cannot be used.
+
+    The table and key that hold the reference travel with the error, so a refusal can name
+    the line of the assignment even though the load happens before the model is built.
+    """
+
+    def __init__(self, message: str, *, table: tuple[str, ...] = (), key: str = "") -> None:
+        super().__init__(message)
+        self.table = table
+        self.key = key
 
 
 class _Strict(BaseModel):
@@ -222,6 +231,7 @@ def load_settings(
         raise SettingsError(f"{settings_path}: settings file not found")
     environment = os.environ if environ is None else environ
     reader = _read_file_text if read_text is None else read_text
+    failures: list[ReferenceError] = []
 
     class Loaded(Settings):
         model_config = SettingsConfigDict(toml_file=settings_path)
@@ -231,27 +241,38 @@ def load_settings(
         def _expand_references(cls, data: Any) -> Any:
             if not isinstance(data, dict):
                 return data
-            return resolve_references(data, environment, reader)
+            # A bad reference is collected, not raised: raising from the before-validator
+            # would give the error an empty location and hide every other bad value.
+            return resolve_references(data, environment, reader, failures=failures)
 
     try:
         # Fields come from the TOML source, not constructor arguments.
-        return Loaded()  # type: ignore[call-arg]
+        settings = Loaded()  # type: ignore[call-arg]
     except ValidationError as error:
-        raise SettingsError(_format_error(settings_path, error)) from error
+        raise SettingsError(_format_error(settings_path, error, failures)) from error
     except UnicodeDecodeError as error:
         raise SettingsError(f"{settings_path}: not valid UTF-8: {error}") from error
     except tomllib.TOMLDecodeError as error:
         raise SettingsError(f"{settings_path}: {error}") from error
     except OSError as error:
         raise SettingsError(f"{settings_path}: {error}") from error
+    if failures:
+        raise SettingsError(_format_error(settings_path, None, failures))
+    return settings
 
 
 def resolve_references(
     payload: Mapping[str, Any],
     environ: Mapping[str, str],
     read_text: Callable[[Path], str],
+    *,
+    failures: list[ReferenceError] | None = None,
 ) -> dict[str, Any]:
-    """Expand the six whole-value connection strings, leaving every other value alone."""
+    """Expand the six whole-value connection strings, leaving every other value alone.
+
+    With ``failures`` given, an unusable reference is appended there with the table and key
+    holding it and the rest of the file is still expanded; without it the first one raises.
+    """
     resolved: dict[str, Any] = copy.deepcopy(dict(payload))
     for table_path in CONNECTION_TABLES:
         table = _table(resolved, table_path)
@@ -264,7 +285,13 @@ def resolve_references(
             match = REFERENCE.fullmatch(value)
             if match is None:
                 continue
-            table[key] = _expand(match.group("kind"), match.group("target"), environ, read_text)
+            try:
+                table[key] = _expand(match.group("kind"), match.group("target"), environ, read_text)
+            except ReferenceError as error:
+                failure = ReferenceError(str(error), table=table_path, key=key)
+                if failures is None:
+                    raise failure from error
+                failures.append(failure)
     return resolved
 
 
@@ -293,6 +320,8 @@ def _expand(
         return environ[target]
     try:
         text = read_text(Path(target))
+    except UnicodeDecodeError as error:
+        raise ReferenceError(f"reference file {target} is not valid UTF-8: {error}") from error
     except OSError as error:
         raise ReferenceError(f"cannot read reference file {target}: {error}") from error
     if text.endswith("\r\n"):
@@ -317,34 +346,71 @@ def _read_file_text(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def _format_error(path: Path, error: ValidationError) -> str:
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError, UnicodeDecodeError:
-        text = ""
+def _format_error(
+    path: Path,
+    error: ValidationError | None,
+    failures: Sequence[ReferenceError] = (),
+) -> str:
+    """One line naming each failed reference and each bad value, with its key and line."""
+    text = _settings_text(path)
     messages: list[str] = []
-    for item in error.errors():
-        location = tuple(item.get("loc", ()))
-        message = str(item.get("msg", "invalid value"))
-        if message.startswith("Value error, "):
-            message = message[len("Value error, ") :]
-        key = ".".join(str(part) for part in location if not isinstance(part, int))
-        line = _key_line(text, location)
-        where = str(path) if line is None else f"{path}:{line}"
-        messages.append(f"{where}: {key}: {message}" if key else f"{where}: {message}")
+    failed_keys: set[str] = set()
+    for failure in failures:
+        location = (*failure.table, failure.key)
+        key = ".".join(location)
+        failed_keys.add(key)
+        messages.append(_message(path, text, location, key, str(failure)))
+    if error is not None:
+        for item in error.errors():
+            reported: tuple[Any, ...] = tuple(item.get("loc", ()))
+            message = str(item.get("msg", "invalid value"))
+            if message.startswith("Value error, "):
+                message = message[len("Value error, ") :]
+            key = ".".join(str(part) for part in reported if not isinstance(part, int))
+            if key in failed_keys:
+                # The failed reference is the cause; its field error names the same line.
+                continue
+            messages.append(_message(path, text, reported, key, message))
     return "; ".join(messages)
+
+
+def _message(
+    path: Path,
+    text: str,
+    location: tuple[Any, ...],
+    key: str,
+    message: str,
+) -> str:
+    line = _key_line(text, location)
+    where = str(path) if line is None else f"{path}:{line}"
+    return f"{where}: {key}: {message}" if key else f"{where}: {message}"
+
+
+def _settings_text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError, UnicodeDecodeError:
+        return ""
 
 
 def _key_line(text: str, location: tuple[Any, ...]) -> int | None:
     """The line that defines the key a validation error names, or the nearest table holding it.
 
     A location drops integer indices (a list element is the key's line) and may name a key
-    the file never spells out as its own assignment: an inline table's member, or the member
-    of a table the file names with a typo. The deepest known prefix is then the line to name.
+    the file never spells out as its own assignment: an inline table's member, the member of
+    a table the file names with a typo, or a location one segment above the offending text.
+    An exact key or header wins, then the nearest enclosing assignment, then the shortest
+    recorded path below the location (the header the error is about), then the deepest
+    enclosing header.
     """
     if not text or not location:
         return None
-    path = tuple(str(part).casefold() for part in location if not isinstance(part, int))
+    segments: list[str] = []
+    for part in location:
+        # pydantic spells a dict key as "[key]"; it is a position, never a TOML segment.
+        if not isinstance(part, int) and str(part) != "[key]":
+            segments.append(str(part).casefold())
+    path = tuple(segments)
     if not path:
         return None
     key_lines: dict[tuple[str, ...], int] = {}
@@ -362,29 +428,76 @@ def _key_line(text: str, location: tuple[Any, ...]) -> int | None:
             continue
         key_path = current + tuple(part.casefold() for part in _split_table(match.group("key")))
         key_lines.setdefault(key_path, number)
-    for depth in range(len(path), 0, -1):
+    if path in key_lines:
+        return key_lines[path]
+    if path in header_lines:
+        return header_lines[path]
+    enclosing: int | None = None
+    for depth in range(len(path) - 1, 0, -1):
         prefix = path[:depth]
         if prefix in key_lines:
             return key_lines[prefix]
         if prefix in header_lines:
-            return header_lines[prefix]
-    return None
+            enclosing = header_lines[prefix]
+            break
+    descendant = _descendant_line(path, key_lines, header_lines)
+    if descendant is not None:
+        return descendant
+    return enclosing
+
+
+def _descendant_line(
+    path: tuple[str, ...],
+    key_lines: Mapping[tuple[str, ...], int],
+    header_lines: Mapping[tuple[str, ...], int],
+) -> int | None:
+    """The line of the shortest recorded path that extends ``path``, if any."""
+    recorded = [*key_lines.items(), *header_lines.items()]
+    below = [
+        (len(entry), line)
+        for entry, line in recorded
+        if len(entry) > len(path) and entry[: len(path)] == path
+    ]
+    return min(below)[1] if below else None
 
 
 def _split_table(header: str) -> list[str]:
+    """The parts of a dotted key or table path, with quotes and escapes resolved."""
     parts: list[str] = []
     current: list[str] = []
-    quoted = False
+    quote: str | None = None
+    escaped = False
     for character in header:
-        if character == '"':
-            quoted = not quoted
-        elif character == "." and not quoted:
+        if quote is not None:
+            current.append(character)
+            if escaped:
+                escaped = False
+            elif quote == '"' and character == "\\":
+                escaped = True
+            elif character == quote:
+                quote = None
+        elif character in "\"'":
+            quote = character
+            current.append(character)
+        elif character == ".":
             parts.append("".join(current).strip())
             current = []
         else:
             current.append(character)
     parts.append("".join(current).strip())
-    return [part for part in parts if part]
+    return [_unquote(part) for part in parts if part]
+
+
+def _unquote(token: str) -> str:
+    """The key a TOML key token spells; a quoted token's escapes are resolved by tomllib."""
+    if len(token) < 2 or token[0] not in "\"'" or token[-1] != token[0]:
+        return token
+    try:
+        parsed: Any = tomllib.loads(f"k = {token}")
+    except tomllib.TOMLDecodeError:
+        return token[1:-1]
+    value = parsed.get("k") if isinstance(parsed, dict) else None
+    return value if isinstance(value, str) else token[1:-1]
 
 
 __all__ = [

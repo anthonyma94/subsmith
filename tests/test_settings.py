@@ -179,6 +179,38 @@ def test_settings_check_refuses_bytes_that_are_not_utf8_naming_the_file(
             "onscreen.engine",
             id="onscreen-engine",
         ),
+        pytest.param(
+            '[translate]\n\'base_url\' = ""\nmodel = "m"\n',
+            2,
+            "translate.base_url",
+            id="literal-quoted-key",
+        ),
+        pytest.param(
+            '[\'translate\']\nbase_url = ""\nmodel = "m"\n',
+            2,
+            "translate.base_url",
+            id="literal-quoted-header",
+        ),
+        pytest.param(
+            '[translate]\nbase_url = "https://x.test/v1"\nmodel = "m"\n'
+            '[language.english.prompt]\nsource_rules = "x"\n',
+            4,
+            "language",
+            id="prefix-location",
+        ),
+        pytest.param(
+            '[translate]\nbase_url = "https://x.test/v1"\nmodel = "m"\n'
+            '[language."bad tag".prompt]\nsource_rules = "x"\n',
+            4,
+            "language",
+            id="quoted-prefix-location",
+        ),
+        pytest.param(
+            '[translate]\nbase_url = "https://x.test/v1"\nmodel = "m"\ntranscribe.device = "tpu"\n',
+            4,
+            "translate.transcribe",
+            id="prefix-of-key",
+        ),
     ],
 )
 def test_settings_check_names_the_line_of_every_legal_toml_shape(
@@ -365,6 +397,30 @@ def test_an_unset_env_reference_exits_two_naming_the_variable(
     assert variable in err
 
 
+def test_an_unset_reference_names_its_key_and_line_and_keeps_other_errors(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    variable = "SUBSMITH_TEST_MISSING_API_KEY"
+    monkeypatch.delenv(variable, raising=False)
+    home = tmp_path / "home"
+    write_settings(
+        home,
+        "[translate]\n"
+        'base_url = "https://gateway.test/v1"\n'
+        'model = "m"\n'
+        f'api_key = "{{env:{variable}}}"\n'
+        "[transcribe]\n"
+        'device = "tpu"\n',
+    )
+    code, _, err = run_cli(["--home", str(home), "settings", "check"], capsys)
+    assert code == 2
+    assert "translate.api_key" in err
+    assert ":4:" in err
+    assert variable in err
+    assert "transcribe.device" in err
+    assert ":6:" in err
+
+
 # --- References: whole values, file form, and what is refused --------------------------
 
 
@@ -386,7 +442,7 @@ def test_a_file_reference_is_read_with_one_trailing_newline_removed(
     assert 'api_key = "sk-from-file"' in out
 
 
-@pytest.mark.parametrize("mode", ["missing", "empty"])
+@pytest.mark.parametrize("mode", ["missing", "empty", "not-utf8"])
 def test_an_unreadable_or_empty_file_reference_names_the_path(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -396,6 +452,8 @@ def test_an_unreadable_or_empty_file_reference_names_the_path(
     secret = tmp_path / "openai_key"
     if mode == "empty":
         secret.write_text("\n", encoding="utf-8")
+    elif mode == "not-utf8":
+        secret.write_bytes(b"sk-caf\xe9\n")
     home = tmp_path / "home"
     write_settings(
         home,
@@ -407,6 +465,8 @@ def test_an_unreadable_or_empty_file_reference_names_the_path(
     code, _, err = run_cli(["--home", str(home), "settings", "check"], capsys)
     assert code == 2
     assert str(secret) in err
+    assert "translate.api_key" in err
+    assert ":4:" in err
 
 
 def test_a_reference_that_is_not_the_whole_value_is_left_as_text() -> None:

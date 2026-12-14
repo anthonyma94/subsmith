@@ -380,8 +380,9 @@ Where: `models.toml`, `src/subsmith/models.py`, `src/subsmith/onscreen/onnx_engi
 
 A whole-value `{env:NAME}` or `{file:PATH}` in one of the six connection strings:
 `base_url`, `model` and `api_key` under `[translate]` and `[onscreen.llm]`. It is resolved
-once at load; an unset variable or an unreadable or empty file refuses the load naming what
-is missing, and a brace sequence that is not the whole value stays literal text.
+once at load; an unset variable or an unreadable, empty or non-UTF-8 file refuses the load
+naming the variable or file, the key holding the reference and its line, and a brace
+sequence that is not the whole value stays literal text.
 
 Where: `src/subsmith/settings.py` (`resolve_references`)
 
