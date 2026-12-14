@@ -1,11 +1,11 @@
 """Fit: word times plus translated text become readable, non-overlapping cues.
 
-Named after the acceptance assertion each test protects: FT5.1 no overlap and a positive
-duration, FT5.2 the line budget or a logged trim, FT5.3 a merge's outer word edges,
-FT5.4 an untouched cue within 200 ms of its first and last word, FT5.7 the display offset
-is a write-time concern, plus the fit chain's own rules (split only inside a real pause,
-extend only into silence, condense only when it keeps digits and glossary terms, trim as
-the last resort that never moves a time).
+Named after the behaviour each test protects: no overlap and a positive duration; the
+line budget or a logged trim; a merge's outer word edges; an untouched cue within 200 ms
+of its first and last word; the display offset as a write-time concern; plus the fit
+chain's own rules (split only inside a real pause, extend only into silence, condense
+only when it keeps digits and glossary terms, trim as the last resort that never moves a
+time).
 
 All fixtures are literal; nothing here reads the network, a model, Qt or ffmpeg.
 """
@@ -215,7 +215,7 @@ def test_wrap_breaks_a_token_that_is_wider_than_the_line() -> None:
 
 
 def test_build_falls_back_to_the_source_text_when_a_translation_is_missing() -> None:
-    # XL4.6: a chunk that failed permanently still produces a cue, in the source language.
+    # A chunk that failed permanently still produces a cue, in the source language.
     source = segment(1, "You came early.", EARLY_WORDS)
     drafts = build_drafts([source], {})
     assert drafts[0].text == "You came early."
@@ -266,7 +266,7 @@ def test_build_sorts_by_word_start_and_clamps_an_overlap_by_moving_only_the_end(
 
 
 def test_merge_takes_the_earliest_word_start_and_latest_word_end() -> None:
-    # FT5.3. The left draft's end was extended into silence; the merge must use words.
+    # The left draft's end was extended into silence; the merge must use words.
     left = draft(
         7,
         "Yes.",
@@ -397,8 +397,8 @@ def test_condense_accepts_a_shorter_candidate_that_keeps_digits_and_terms() -> N
 @pytest.mark.parametrize(
     "candidate",
     [
-        "It costs forty dollars and Subsmith stays.",  # FT5.6: loses "42"
-        "It costs 42 dollars and the company stays.",  # FT5.6: loses "Subsmith"
+        "It costs forty dollars and Subsmith stays.",  # loses "42"
+        "It costs 42 dollars and the company stays.",  # loses "Subsmith"
         DIGIT_TEXT,  # not shorter
         "   ",  # nothing left to show
     ],
@@ -428,7 +428,7 @@ def test_fit_condenses_before_it_trims() -> None:
 
 
 def test_trim_is_the_last_resort_and_is_logged() -> None:
-    # FT5.2: the line budget is met, the cut is not silent, and no time moved.
+    # The line budget is met, the cut is not silent, and no time moved.
     source = segment(1, LONG_TEXT, LONG_WORDS)
     result = fit_cues([source], {1: LONG_TEXT}, POLICY)
     cue = result.cues[0]
@@ -463,7 +463,7 @@ def test_fit_keeps_the_numbers_when_a_condense_is_rejected() -> None:
 
 
 def test_fit_produces_no_overlap_and_a_positive_duration_for_every_cue() -> None:
-    # FT5.1. One cue is extended, one is split, one is short and merged.
+    # One cue is extended, one is split, one is short and merged.
     sources = [
         segment(1, "Yes.", (word("Yes.", 0, 300),)),
         segment(2, "No.", (word("No.", 320, 900),)),
@@ -482,7 +482,7 @@ def test_fit_produces_no_overlap_and_a_positive_duration_for_every_cue() -> None
 
 
 def test_fit_keeps_untouched_cues_within_200_ms_of_their_words() -> None:
-    # FT5.4. This cue fits on arrival, so it carries no adjustment and must keep word edges.
+    # This cue fits on arrival, so it carries no adjustment and must keep word edges.
     source = segment(1, "You came early.", EARLY_WORDS)
     result = fit_cues([source], {1: "You came early."}, POLICY)
     cue = result.cues[0]
