@@ -44,7 +44,7 @@ def events(script: str) -> list[str]:
     [
         (0, "0:00:00.00"),
         (3_723_450, "1:02:03.45"),
-        # OUT6.6: hours are unbounded.
+        # Hours are unbounded.
         (360_000_000, "100:00:00.00"),
     ],
 )

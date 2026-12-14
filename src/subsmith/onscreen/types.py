@@ -2,7 +2,7 @@
 
 Pure data, checked on construction. A box that is negative, or a card whose end is before
 its start, would reach `onscreen.json` and then the cue table before anyone noticed, so
-both are refused here (OS10.2, OS10.4).
+both are refused here.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from subsmith.pipeline.types import FieldError
 
 ONSCREEN_FILENAME = "onscreen.json"
 
-# OS10.9: a card either says something (`graphic`) or credits someone (`attribution`).
+# A card either says something (`graphic`) or credits someone (`attribution`).
 CardKind = Literal["graphic", "attribution"]
 CARD_KINDS: tuple[CardKind, ...] = ("graphic", "attribution")
 
@@ -136,7 +136,7 @@ class Frame:
     """One sampled picture: when it was taken, its size, and its packed RGB pixels.
 
     The pixels stay opaque to this package. It exists so the fake frame source and a real
-    extractor behind the same protocol return the same value (OS10.8).
+    extractor behind the same protocol return the same value.
     """
 
     time_ms: int

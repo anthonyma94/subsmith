@@ -1,11 +1,11 @@
 """On-screen text: what is on the picture but not in the audio.
 
-Frames are sampled once a second (OS10.1), an `OcrEngine` reads each one (OS10.8),
-fragments that only repeat what the recogniser already heard are discarded (OS10.3), and
-the rest are grouped into cards with a 2200 ms hold and an 8000 ms cap (OS10.2, OS10.4).
+Frames are sampled once a second, an `OcrEngine` reads each one,
+fragments that only repeat what the recogniser already heard are discarded, and
+the rest are grouped into cards with a 2200 ms hold and an 8000 ms cap.
 Cards that credit someone are kept with `kind = attribution` and kept out of the
-translated set (OS10.9). This package writes `onscreen.json` and returns the QA block the job
-merges into `qa.json`; `engine = off` writes an empty list and says so (OS10.5).
+translated set. This package writes `onscreen.json` and returns the QA block the job
+merges into `qa.json`; `engine = off` writes an empty list and says so.
 """
 
 from subsmith.models import ModelError, ModelFiles

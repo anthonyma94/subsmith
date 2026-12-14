@@ -4,17 +4,17 @@ The fit stage is pure. It takes segments (word times from recognition), a map of
 text, and one `CuePolicy`; it returns final cues plus the log of every decision. Nothing
 here knows a language, reads a file, starts a process or looks at a clock.
 
-Order of work, per the design: a cue that already fits is kept; otherwise split inside a
-real pause, extend into following silence, condense through the injected hook, and only
-then trim the text. Every one of those decisions is recorded as an `Adjustment` with the
-cue id, because a silent truncation is the failure this project exists to prevent.
+Order of work: a cue that already fits is kept; otherwise split inside a real pause,
+extend into following silence, condense through the injected hook, and only then trim
+the text. Every one of those decisions is recorded as an `Adjustment` with the cue id,
+because a silent truncation is the failure this project exists to prevent.
 
-FT5.1  no two cues overlap and every cue has end_ms > start_ms
-FT5.2  every cue is inside the profile's line budget, or carries a logged trim
-FT5.3  a merge takes the earliest contained word start and latest contained word end
-FT5.4  an untouched cue stays within 200 ms of its first and last word
-FT5.7  the display offset is never applied here; it belongs to the writer
-FT5.10 a cue holding two speakers is one line per speaker, later lines marked `» `
+Whatever route the ladder took, the result has to hold: no two cues overlap and every
+cue has `end_ms > start_ms`; every cue is inside the profile's line budget or carries a
+logged trim; a merge takes the earliest contained word start and the latest contained
+word end; an untouched cue stays within 200 ms of its first and last word; a cue
+holding two speakers is one line per speaker, later lines marked `» `; and the display
+offset is never applied here, because it belongs to the writer.
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ CLAUSE_MARKS = ",;:.!?…"
 # A number as it is written in the text: 42, 1,000, 3.14. A condense may not lose one.
 NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
 
-# The turn marker (FT5.10). Two characters, counted inside the line's own budget.
+# The turn marker. Two characters, counted inside the line's own budget.
 DIALOGUE_PREFIX = "» "
 
 
@@ -60,7 +60,7 @@ class CuePolicy:
 
     Nothing in this module supplies a language's numbers: a profile loads the four values
     from its own file. The line count is not here: two dialogue lines is a screen rule the
-    whole app shares (FT5.9), so it comes from `types.MAX_DIALOGUE_LINES`.
+    whole app shares, so it comes from `types.MAX_DIALOGUE_LINES`.
     `split_gap_ms` and `extend_gap_ms` are timing rules rather than language rules, so they
     carry the design's numbers as defaults.
     """
@@ -100,7 +100,7 @@ class CuePolicy:
 class CueTurn:
     """One speaker's turn inside a cue: who said it and what they said.
 
-    A turn is the unit the `»` prefix marks (FT5.10). A `None` speaker means the turn
+    A turn is the unit the `»` prefix marks. A `None` speaker means the turn
     identity is unknown, which is a normal input: it joins its neighbour instead of
     starting a marked line.
     """
@@ -146,7 +146,7 @@ class CueDraft:
     `text` is the turns joined by a single space, kept as the single normalized line the
     fit chain measures and rewrites. `turns` carries the speaker identity each display
     line comes from; when it holds more than one entry, finalization renders one line per
-    turn and marks every line after the first with `» ` (FT5.10). `start_ms` and `end_ms`
+    turn and marks every line after the first with `» `. `start_ms` and `end_ms`
     may reach past the first and last word: that is what extending into silence is, and
     the adjustment says so.
     """
@@ -289,7 +289,7 @@ def wrap_turns(turns: Sequence[CueTurn], policy: CuePolicy) -> tuple[str, ...]:
     """The display lines for a cue's turns, prefixing every line after the first.
 
     The marker `» ` is two characters and counts inside the profile width, so a marked
-    turn wraps at `max_chars_per_line - 2` (FT5.10). One turn is the ordinary block and
+    turn wraps at `max_chars_per_line - 2`. One turn is the ordinary block and
     gets no marker; a missing speaker never marks a line.
     """
     ordered = tuple(turns)
@@ -337,7 +337,7 @@ def text_fits(text: str, duration_ms: int, policy: CuePolicy) -> bool:
 
 
 def _turns_fit(turns: Sequence[CueTurn], text: str, duration_ms: int, policy: CuePolicy) -> bool:
-    """The text half of a fit, counting the turn markers inside each line (FT5.10)."""
+    """The text half of a fit, counting the turn markers inside each line."""
     if duration_ms <= 0 or characters_per_second(text, duration_ms) > policy.max_cps:
         return False
     try:
@@ -367,10 +367,10 @@ def build_drafts(
 ) -> tuple[CueDraft, ...]:
     """Pair each segment's translation with its word times, in time order.
 
-    A missing or blank translation falls back to the segment's source text (XL4.6); the
+    A missing or blank translation falls back to the segment's source text; the
     cue is still made, and the QA report can tell from the text which ones were not
     translated. A segment without words is refused, because a cue edge that does not come
-    from a word is the drift FT5.4 measures.
+    from a word is the drift between a cue and the words it holds.
 
     Overlapping source spans are resolved by moving only the earlier cue's end. If that
     would leave it no time at all, the two are merged, which keeps both texts and the
@@ -457,18 +457,18 @@ def _with_adjustment(item: CueDraft, kind: AdjustmentKind, detail: str) -> CueDr
 
 
 def can_merge(left: CueDraft, right: CueDraft) -> bool:
-    """True when the pair still fits the two-line dialogue budget (FT5.10)."""
+    """True when the pair still fits the two-line dialogue budget."""
     return len(_coalesce_turns(left.turns + right.turns)) <= 2
 
 
 def merge(left: CueDraft, right: CueDraft) -> CueDraft:
-    """Join two neighbouring cues, taking the outer word edges (FT5.3).
+    """Join two neighbouring cues, taking the outer word edges.
 
     The surviving id is the earlier cue's, so every adjustment the pair carried keeps
     pointing at a cue that still exists. The new merge decision is logged last. Turns of
     the same speaker coalesce; two speakers stay two turns and will render as two marked
     lines. A third turn is refused instead of growing a third line: two lines is the
-    dialogue ceiling, so the caller keeps the pair split (FT5.10).
+    dialogue ceiling, so the caller keeps the pair split.
     """
     if right.start_ms < left.start_ms:
         raise FitError(f"merge needs the earlier cue first: {right.id} starts before {left.id}")
@@ -581,7 +581,7 @@ def split(
     The left half keeps the id and the adjustment log; the right half is a new cue with a
     fresh id. The text is cut at `boundary` (or the nearest clause or word boundary when
     none is given) and both times come from the words each half covers. Each half keeps
-    only the turns that survive on its side of the cut (FT5.10).
+    only the turns that survive on its side of the cut.
     """
     if not 1 <= index < len(item.words):
         raise FitError(f"cue {item.id} cannot be split at word {index} of {len(item.words)}")
@@ -788,8 +788,8 @@ def trim(item: CueDraft, policy: CuePolicy) -> CueDraft:
     """The last resort: shorten the text until it fits, keeping both times.
 
     Whole words go first, so a cut lands on a word boundary whenever one exists. The
-    original and final lengths are logged; nothing is cut silently (FT5.2). A turn
-    boundary survives the cut for as long as its text does (FT5.10).
+    original and final lengths are logged; nothing is cut silently. A turn
+    boundary survives the cut for as long as its text does.
     """
     before = len(item.text)
     text = item.text

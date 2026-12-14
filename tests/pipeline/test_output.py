@@ -1,9 +1,9 @@
-"""QA: the numbers that turn "the subtitles look off" into a measurement (OUT6.4).
+"""QA: the numbers that turn "the subtitles look off" into a measurement.
 
 The report is the only place drift is visible after a run, so every field here is
 computed from the finished cues and the recognized words, never from a stage's own
-claim about what it did. `qa.json` also carries the device and model that ran (TR2.5)
-and the glossary audit (GL3.4).
+claim about what it did. `qa.json` also carries the device and model that ran
+and the glossary audit.
 """
 
 from __future__ import annotations
@@ -120,7 +120,7 @@ def test_a_glossary_nomination_warning_is_reported() -> None:
     assert qa["glossary_warning"] == "the endpoint refused"
 
 
-# --- GL3.4: the glossary audit --------------------------------------------------------
+# --- the glossary audit ---------------------------------------------------------------
 
 
 def test_a_source_term_missing_its_target_is_flagged_by_cue() -> None:

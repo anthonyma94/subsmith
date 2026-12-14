@@ -1,10 +1,10 @@
 """Translate: chunking, the exact id set, one retry, and per-id fallback.
 
-Named after the acceptance assertion each test protects: XL4.1 chunks of the given size
-and the exact id set, XL4.2 one retry carrying the validation error, XL4.3 extra,
-renumbered and non-string values rejected before they reach `translated.json`, XL4.6 a
-permanently failed chunk recorded and left in the source language, XL4.7 every one of
-these proven by a canned fake with no network.
+Each test is named after the behaviour it protects: chunks of the given size and the
+exact id set; one retry carrying the validation error; extra, renumbered and non-string
+values rejected before they reach `translated.json`; a permanently failed chunk recorded
+and left in the source language; and every one of these proven by a canned fake with no
+network.
 
 Everything here drives `FakeTranslator` from `tests/fakes.py`. The wire format, prompt
 composition and the SDK boundary belong to `openai_client.py` and are tested in
@@ -77,7 +77,7 @@ def run(
     )
 
 
-# --- XL4.1: chunks of a given size, the exact id set ----------------------------------
+# --- chunks of a given size, the exact id set -----------------------------------------
 
 
 def test_forty_five_cues_split_into_chunks_of_the_given_size_and_cover_every_id_once() -> None:
@@ -96,7 +96,7 @@ def test_a_chunk_carries_ids_and_text_only() -> None:
     assert [unit.text for unit in chunk.units] == [segment.text for segment in GOLDEN_SEGMENTS]
 
 
-# --- XL4.1: refusals, one FieldError per unusable segment list ------------------------
+# --- refusals, one FieldError per unusable segment list -------------------------------
 
 
 @pytest.mark.parametrize(
@@ -111,7 +111,7 @@ def test_an_unusable_segment_list_is_refused(case_segments: Any, reason: str) ->
         chunk_segments(case_segments)
 
 
-# --- XL4.3: the validator rejects anything that is not the exact id set ----------------
+# --- the validator rejects anything that is not the exact id set ----------------------
 
 
 def test_a_valid_response_becomes_an_int_keyed_map() -> None:
@@ -138,7 +138,7 @@ def test_an_answer_outside_the_id_set_is_rejected_with_the_reason_the_retry_need
         validate_translation(payload, ids)
 
 
-# --- XL4.2 and XL4.7: one retry carrying the validation error -------------------------
+# --- one retry carrying the validation error ------------------------------------------
 
 
 def test_a_missing_id_triggers_one_retry_that_carries_the_error_and_recovers(
@@ -155,7 +155,7 @@ def test_a_missing_id_triggers_one_retry_that_carries_the_error_and_recovers(
     assert document(path)["translations"]["2"]["text"] == GOLDEN_TRANSLATIONS[2]
 
 
-# --- XL4.3 end to end: a bad id never reaches translated.json -------------------------
+# --- a bad id never reaches translated.json -------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -179,7 +179,7 @@ def test_a_bad_answer_never_reaches_translated_json(
     assert {entry["text"] for entry in written["translations"].values()} <= allowed
 
 
-# --- XL4.6: a permanently failed chunk is recorded and kept in the source language ----
+# --- a permanently failed chunk is recorded and kept in the source language -----------
 
 
 def test_a_permanently_missing_id_falls_back_per_id_and_keeps_the_source(
@@ -251,7 +251,7 @@ def test_a_dead_endpoint_leaves_the_chunk_in_source_and_finishes(tmp_path: Path)
     assert all(entry.qa_flags == ("untranslated",) for entry in result.entries.values())
 
 
-# --- XL4.1: each chunk is appended as it finishes -------------------------------------
+# --- each chunk is appended as it finishes --------------------------------------------
 
 
 def test_each_chunk_is_written_to_translated_json_as_it_finishes(tmp_path: Path) -> None:

@@ -2,7 +2,7 @@
 
 `FakeTranscriber` returns a golden transcript with real word times, and `FakeTranslator`
 returns a canned map, with modes that produce the malformed responses the validator and
-its retry path exist to survive (XL4.2, XL4.3). `FakeMediaRunner` stands in for ffprobe
+its retry path exist to survive. `FakeMediaRunner` stands in for ffprobe
 and ffmpeg so a whole job runs without a media file. Each fake records every call it
 receives, so a test can assert what the pipeline asked for, not only what it got back.
 """
@@ -61,7 +61,7 @@ GOLDEN_SEGMENTS: tuple[Segment, ...] = (
 )
 
 # The pass-two disagreement fixture: the raw pass mishears one name, the glossary pass
-# spells it as the glossary does (TR2.6).
+# spells it as the glossary does.
 GOLDEN_SEGMENTS_PASS_TWO: tuple[Segment, ...] = (
     GOLDEN_SEGMENTS[0],
     replace(GOLDEN_SEGMENTS[1], text="무슨 일이 있어서 그래요?"),
@@ -183,11 +183,11 @@ class FakeTranslator:
 
     - `ok`: every requested id, translated.
     - `missing`: `broken_ids` are absent from every response, so the chunk can never pass
-      validation (XL4.6).
+      validation.
     - `missing_once`: `broken_ids` are absent from the first response only, so a retry
-      that carries the validation error recovers them (XL4.2).
-    - `extra`: one id that was never requested is added (XL4.3).
-    - `non_string`: one requested id maps to an int instead of a string (XL4.3).
+      that carries the validation error recovers them.
+    - `extra`: one id that was never requested is added.
+    - `non_string`: one requested id maps to an int instead of a string.
     """
 
     def __init__(
@@ -246,7 +246,7 @@ class FakeMediaRunner:
     """A runner that answers ffprobe with canned JSON and writes a silent WAV for ffmpeg.
 
     The payloads describe a 10.4 s Matroska file whose audio starts at 400 ms, so a job
-    driven through this runner exercises the offset path (IN1.5) without any media on
+    driven through this runner exercises the offset path without any media on
     disk. The WAV it writes is real: a stage that reads the file (the energy onset) gets
     a readable, silent stream rather than a stub.
     """

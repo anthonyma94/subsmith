@@ -2,7 +2,7 @@
 
 Both writers promise the same thing: a crash leaves either the old file or the new one,
 never half of each. This module is that promise in one place, so the SRT and the ASS
-cannot drift apart on the backup rule (OUT6.3).
+cannot drift apart on the backup rule.
 """
 
 from __future__ import annotations

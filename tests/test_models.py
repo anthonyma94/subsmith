@@ -1,6 +1,6 @@
 """The model lock: what is pinned, which files a language gets, and the download.
 
-OS10.7 is the fetch: every byte is verified against the lock, nothing unverified is
+The fetch is the subject: every byte is verified against the lock, nothing unverified is
 installed, a second run downloads nothing, and the repository holds no model file. The lock
 is generated from `models.toml`, names models rather than languages, and a language profile
 lists the recognisers it may use. An unknown model is refused by name instead of served
@@ -37,7 +37,7 @@ from subsmith.paths import app_paths
 
 REPO = Path(__file__).resolve().parents[1]
 
-# --- helpers ---------------------------------------------------------------------------
+# --- helpers --------------------------------------------------------------------------
 
 
 # model, variant, role, filename, size, sha256, url
@@ -142,7 +142,7 @@ def catalogue(
     return write_lock(tmp_path, *rows)
 
 
-# --- the shipped lock --------------------------------------------------------------------
+# --- the shipped lock -----------------------------------------------------------------
 
 
 def test_the_repository_root_lock_is_what_a_checkout_reads() -> None:
@@ -207,7 +207,7 @@ def test_a_shipped_language_gets_a_recogniser_and_its_config() -> None:
     assert files.config.filename == "korean_mobile.yml"
 
 
-# --- what the lock refuses ---------------------------------------------------------------
+# --- what the lock refuses ------------------------------------------------------------
 
 
 def test_a_table_with_an_unknown_field_is_refused(tmp_path: Path) -> None:
@@ -310,7 +310,7 @@ def test_a_detector_pinned_as_two_files_is_refused(tmp_path: Path) -> None:
         load_lock(path)
 
 
-# --- which files a language gets ---------------------------------------------------------
+# --- which files a language gets ------------------------------------------------------
 
 
 def test_a_mobile_machine_takes_the_mobile_detector_and_recogniser() -> None:
@@ -379,7 +379,7 @@ def test_prefer_server_reads_what_the_runtime_lists() -> None:
     assert not prefer_server(("AzureExecutionProvider", "CPUExecutionProvider"))
 
 
-# --- the download ------------------------------------------------------------------------
+# --- the download ---------------------------------------------------------------------
 
 
 def test_install_verifies_and_installs_a_file(tmp_path: Path) -> None:
@@ -508,7 +508,7 @@ def test_an_unwritable_model_directory_is_refused_not_raised(tmp_path: Path) -> 
         install((spec_for(payload),), blocker / "models")
 
 
-# --- the lazy fetch a run performs -------------------------------------------------------
+# --- the lazy fetch a run performs ----------------------------------------------------
 
 
 def test_ensure_ocr_downloads_only_what_is_missing_and_then_serves_it(tmp_path: Path) -> None:
@@ -573,7 +573,7 @@ def test_ensure_ocr_asks_the_machine_for_the_bigger_build(tmp_path: Path) -> Non
     assert files.missing() == ()
 
 
-# --- status ------------------------------------------------------------------------------
+# --- status ---------------------------------------------------------------------------
 
 
 def test_source_path_finds_the_checkout_from_any_directory(
@@ -622,7 +622,7 @@ def test_status_verifies_the_bytes_only_when_asked(tmp_path: Path) -> None:
     assert verified[0].present is True
 
 
-# --- whisper -----------------------------------------------------------------------------
+# --- whisper --------------------------------------------------------------------------
 
 
 def test_whisper_status_is_none_when_the_model_is_not_cached(
@@ -651,7 +651,7 @@ def test_fetch_whisper_returns_the_path_the_library_downloaded(
     assert seen == ["small"]
 
 
-# --- the invariant the refactor exists for ------------------------------------------------
+# --- the invariant the refactor exists for --------------------------------------------
 
 
 def test_the_onscreen_package_names_no_model_file_and_no_shipped_language() -> None:

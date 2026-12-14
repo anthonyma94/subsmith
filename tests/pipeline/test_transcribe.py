@@ -1,8 +1,8 @@
 """Transcribe: the faster-whisper adapter, driven through an injected model factory.
 
-The adapter owns three decisions a real run depends on: which device it resolves to
-(TR2.5), how a recognizer's float seconds become the word times every cue edge comes
-from (TR2.2), and what it asks the model for (beam, word timestamps, hotwords).
+The adapter owns three decisions a real run depends on: which device it resolves to, how
+a recognizer's float seconds become the word times every cue edge comes from, and what it
+asks the model for (beam, word timestamps, hotwords).
 
 No test here imports faster-whisper or loads weights: `model_factory` stands in for
 `WhisperModel`, exactly as `ChatClient` does for the SDK.
@@ -60,7 +60,7 @@ class Factory:
         return self.model
 
 
-# --- TR2.5: device resolution ---------------------------------------------------------
+# --- device resolution ----------------------------------------------------------------
 
 
 def test_a_requested_device_is_kept_as_asked() -> None:
@@ -111,7 +111,7 @@ def test_a_local_model_directory_is_loaded_instead_of_a_name(tmp_path: Path) -> 
     assert transcriber.model == "tiny"
 
 
-# --- TR2.2, TR2.3: segments, word times, pass label -----------------------------------
+# --- segments, word times, pass label -------------------------------------------------
 
 
 def transcribe_once(
@@ -198,7 +198,7 @@ def test_a_word_out_of_order_is_a_transcription_error_naming_the_segment() -> No
         transcribe_once([raw])
 
 
-# --- What the model is asked for -----------------------------------------------------
+# --- What the model is asked for ------------------------------------------------------
 
 
 def test_the_request_carries_word_timestamps_no_context_and_the_hotword_line() -> None:

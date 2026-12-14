@@ -45,7 +45,7 @@ class CueSettings(BaseModel):
     """The four numbers that describe how a language reads.
 
     The line counts are not here on purpose: how many lines a subtitle may occupy is a
-    screen rule the whole app shares (FT5.9), not a property of a language.
+    screen rule the whole app shares, not a property of a language.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")

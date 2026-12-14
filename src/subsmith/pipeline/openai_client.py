@@ -31,7 +31,8 @@ from subsmith.pipeline.protocols import TranslationRequest
 from subsmith.pipeline.translate import RequestFailed, ResponseRejected
 from subsmith.pipeline.types import FieldError, Segment
 
-# The one response format this stage asks for (XL4.2, design "Translation protocol").
+# The one response format this stage asks for: a JSON object, because the answer arrives
+# keyed by cue id.
 JSON_OBJECT: Mapping[str, str] = {"type": "json_object"}
 
 DEFAULT_TIMEOUT_S = 120.0
@@ -155,7 +156,7 @@ class OpenAITranslator:
         """Compose the request, ask for a JSON object, and return the parsed answer.
 
         The answer is parsed but not validated here: the id-set check belongs to the
-        caller, so a bad answer is retried rather than trusted (XL4.2, XL4.3).
+        caller, so a bad answer is retried rather than trusted.
         """
         if request.source_lang != self.source.tag:
             raise FieldError(

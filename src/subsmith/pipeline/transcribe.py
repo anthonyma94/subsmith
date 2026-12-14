@@ -1,9 +1,9 @@
 """Transcribe: faster-whisper behind the `Transcriber` protocol.
 
-The adapter owns three decisions a real run depends on: which device it
-resolves to (TR2.5), how the recognizer's float seconds become the word times every cue
-edge derives from (TR2.2), and what it asks the model for (beam, word timestamps, the
-glossary as hotwords on the second pass, TR2.6).
+The adapter owns three decisions a real run depends on: which device it resolves to,
+how the recognizer's float seconds become the word times every cue edge derives from,
+and what it asks the model for (beam, word timestamps, and the glossary as hotwords on
+the second pass).
 
 Nothing else in the pipeline imports `faster_whisper`: the package is imported on first
 use, only when no model factory was injected, so `make check` needs neither weights nor
@@ -50,7 +50,7 @@ def cuda_device_count() -> int:
 
 
 def resolve_device(requested: str, *, cuda_devices: int | None = None) -> str:
-    """TR2.5: keep an explicit device, and turn `auto` into what the machine has."""
+    """Keep an explicit device, and turn `auto` into what the machine has."""
     if requested not in DEVICES:
         raise ValueError(f"device must be one of {', '.join(DEVICES)}, got {requested!r}")
     if requested != "auto":
@@ -60,7 +60,7 @@ def resolve_device(requested: str, *, cuda_devices: int | None = None) -> str:
 
 
 def _milliseconds(seconds: Any) -> int:
-    """TR2.2: word and segment times are whole milliseconds from the first sample."""
+    """Word and segment times are whole milliseconds from the first sample."""
     return round(float(seconds) * _MILLI)
 
 
@@ -177,7 +177,7 @@ class FasterWhisperTranscriber:
         start_ms = _milliseconds(getattr(raw, "start", 0.0))
         end_ms = _milliseconds(getattr(raw, "end", 0.0))
         if words:
-            # TR2.2: the word is the accurate boundary, so a segment that misses one is
+            # The word is the accurate boundary, so a segment that misses one is
             # widened to cover it rather than having the word clamped or dropped.
             start_ms = min(start_ms, words[0].start_ms)
             end_ms = max(end_ms, words[-1].end_ms)

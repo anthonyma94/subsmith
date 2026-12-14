@@ -6,8 +6,8 @@ new bytes go to a temporary file in the same directory and are renamed into plac
 crash leaves either the old file or the new one, never half of each.
 
 An existing file is never replaced unless the caller says so; with the flag, the old file
-is preserved as `.bak` first (OUT6.3). The display offset is applied to the written copy
-only (FT5.7); the cues passed in are never mutated.
+is preserved as `.bak` first. The display offset is applied to the written copy
+only; the cues passed in are never mutated.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ class SrtError(ValueError):
 
 
 class SrtExistsError(SrtError):
-    """The target exists and the caller did not pass `overwrite=True` (OUT6.3)."""
+    """The target exists and the caller did not pass `overwrite=True`."""
 
     def __init__(self, path: Path) -> None:
         super().__init__(f"{path} already exists; pass overwrite=True to replace it")
@@ -32,7 +32,7 @@ class SrtExistsError(SrtError):
 
 
 def format_timestamp(ms: int) -> str:
-    """`HH:MM:SS,mmm`; hours are unbounded and keep at least two digits (OUT6.6)."""
+    """`HH:MM:SS,mmm`; hours are unbounded and keep at least two digits."""
     if isinstance(ms, bool) or not isinstance(ms, int) or ms < 0:
         raise SrtError(f"a timestamp is a non-negative int of milliseconds, got {ms!r}")
     hours, remainder = divmod(ms, 3_600_000)
@@ -53,8 +53,8 @@ def _shifted(cues: Sequence[Cue], offset_ms: int) -> tuple[Cue, ...]:
 def render_srt(cues: Sequence[Cue], *, offset_ms: int = 0) -> str:
     """The full file as text, with every cue shifted by the display offset.
 
-    Overlapping or out-of-order cues are refused here rather than written: OUT6.2 says the
-    written times increase with no overlap, and this is the last boundary that can enforce
+    Overlapping or out-of-order cues are refused here rather than written: the written
+    times have to increase with no overlap, and this is the last boundary that can enforce
     it without silently reordering a user's subtitles.
     """
     shifted = _shifted(tuple(cues), offset_ms)

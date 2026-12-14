@@ -1,9 +1,9 @@
 """QA and the job's JSON artifacts: the numbers that make a run reviewable.
 
-`qa.json` carries every field the output contract lists (OUT6.4): the cue count, the
-covered duration, the reading speed, the longest line, overlap count, the furthest
-cue-to-word delta, the trim and condense counts, the glossary audit (GL3.4), the energy
-onset against the first cue, and the device and model that actually ran (TR2.5).
+`qa.json` carries every field a reader needs to check a run: the cue count, the covered
+duration, the reading speed, the longest line, overlap count, the furthest cue-to-word
+delta, the trim and condense counts, the glossary audit, the energy onset against the
+first cue, and the device and model that actually ran.
 
 Nothing here trusts a stage's account of itself. Every number is recomputed from the
 finished cues and the recognized words, which is the only version a person can check
@@ -114,7 +114,7 @@ def glossary_audit(
     segments: Sequence[Segment],
     glossary: Sequence[tuple[str, str]],
 ) -> tuple[str, ...]:
-    """GL3.4: every cue where a source term's agreed rendering is missing."""
+    """Every cue where a source term's agreed rendering is missing."""
     pairs = [(term, target) for term, target in glossary if term.strip() and target.strip()]
     if not pairs:
         return ()
@@ -147,7 +147,7 @@ def measure_qa(
     offset_ms: int = 0,
     glossary_warning: str = "",
 ) -> dict[str, Any]:
-    """OUT6.4: every field of the report, computed from the artifacts they describe."""
+    """Every field of the report, computed from the artifacts they describe."""
     cue_list = tuple(cues)
     segment_list = tuple(segments)
     durations = [cue.duration_ms for cue in cue_list]

@@ -1,8 +1,8 @@
 """Glossary: the hidden working file, the nomination gate, and its two consumption forms.
 
-Named after the acceptance assertions it protects: GL3.1 a header row and one row per term,
-GL3.2 an existing file is loaded and never overwritten by generation, GL3.4 the audit,
-and GL3.6 a job runs with no glossary at all.
+Each test is named after the behaviour it protects: a header row and one row per term; an
+existing file loaded and never overwritten by generation; the audit; and a job that runs
+with no glossary at all.
 
 The endpoint nominates terms; `merge_glossary` is the gate. These tests state that gate
 (literal in the pass-one text, NFC, deduplicated, capped) rather than one recording's
@@ -105,7 +105,7 @@ def test_a_file_with_only_a_header_is_empty(tmp_path: Path) -> None:
     assert load_glossary(path) == Glossary()
 
 
-# --- The nomination gate: GL3.1 and GL3.2 ---------------------------------------------
+# --- The nomination gate --------------------------------------------------------------
 
 
 def test_a_nominated_term_is_added_with_its_rendering() -> None:

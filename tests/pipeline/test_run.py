@@ -1,9 +1,9 @@
 """The headless chain: one job directory from a job description, with fakes for the seams.
 
-Named after what a run must produce and in what order: probe, extract, transcribe twice
-(TR2.6), glossary before the second pass (GL3.1), translate, fit, write. The container
-offset is recorded once and applied at write time only (IN1.5, FT5.7), and a fixture
-with no speech fails by name before anything is written (TR2.4).
+Each test is named after the step it protects, in the order a run produces them: probe,
+extract, transcribe twice with the glossary built before the second pass, translate, fit,
+write. The container offset is recorded once and applied at write time only, and a job
+whose audio carries no speech fails by name before anything is written.
 
 Everything media-related goes through `FakeMediaRunner`, so this file needs neither
 ffmpeg nor a model.
@@ -246,7 +246,7 @@ def test_the_overwrite_flag_preserves_the_previous_file_as_bak(
     assert Path(f"{result.srt_path}.bak").is_file()
 
 
-# --- TR2.4: no speech is a named failure ----------------------------------------------
+# --- no speech is a named failure -----------------------------------------------------
 
 
 def test_a_fixture_with_no_speech_fails_by_name_and_writes_no_srt(
