@@ -1,11 +1,10 @@
 """Ingest: probe offsets, refuse files without audio, extract 16 kHz mono PCM.
 
-Named after the acceptance assertion each test protects: IN1.1 container, duration and
-both start offsets, IN1.2 subtitle tracks with codec and language, IN1.3 a matching
-embedded track becoming `source.srt` in place of recognition, IN1.4 the shape and
-length of `audio.wav`, IN1.5 the recorded offset reaching the written cues, IN1.6 a
-readable error naming the file and the ffprobe failure, IN1.7 a file with no audio
-refused before extraction.
+Each test is named after the behaviour it protects: the container, its duration and
+both start offsets; subtitle tracks with codec and language; a matching embedded track
+becoming `source.srt` in place of recognition; the shape and length of `audio.wav`; the
+recorded offset reaching the written cues; a readable error naming the file and the
+ffprobe failure; a file with no audio refused before extraction.
 
 Unit tests drive a fake runner built from ffprobe-shaped JSON. The integration tests
 generate media at run time with `ffmpeg -f lavfi`; no binary media is committed.
@@ -251,7 +250,7 @@ def test_probe_marks_image_subtitle_tracks_unusable(tmp_path: Path) -> None:
     assert [s.index for s in probe.usable_subtitle_streams] == [2]
 
 
-# --- IN1.3: an embedded source track ---------------------------------------------------
+# --- an embedded source track ---------------------------------------------------------
 
 KOREAN_SUBTITLES = (
     "1\n00:00:00,500 --> 00:00:01,200\n안녕하세요\n\n2\n00:00:01,400 --> 00:00:02,100\n반갑습니다\n"
@@ -354,7 +353,7 @@ def test_a_track_that_converted_to_no_cue_falls_back_to_recognition(tmp_path: Pa
 
 
 def test_a_later_run_that_declines_removes_the_earlier_source_srt(tmp_path: Path) -> None:
-    """IN1.3 is a verdict about this run, so a reused job directory cannot keep the file."""
+    """A verdict about this run, so a reused job directory cannot keep the file."""
     alias = REGISTRY.profiles[Tag("ko")].codes.aliases[0]
     source, job_dir = prober(tmp_path)
     converted = FakeRunner(
@@ -381,7 +380,7 @@ def test_a_later_run_that_declines_removes_the_earlier_source_srt(tmp_path: Path
     assert not (job_dir / "source.srt").exists()
 
 
-# --- IN1.5: the recorded offset reaches every written cue ------------------------------
+# --- the recorded offset reaches every written cue -------------------------------------
 
 
 def test_the_offset_recorded_in_probe_json_shifts_every_written_cue(tmp_path: Path) -> None:
