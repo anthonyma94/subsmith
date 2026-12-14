@@ -148,6 +148,17 @@ def test_a_term_with_no_target_is_context_only_and_never_flagged() -> None:
     assert warnings == ()
 
 
+def test_the_glossary_audit_reaches_the_qa_report() -> None:
+    qa = measure_qa(
+        [cue(1, 2000, 3000, "그는 떠났다")],
+        SEGMENTS,
+        device="cpu",
+        model="tiny",
+        glossary=(("Minjun", "민준"),),
+    )
+    assert qa["glossary_warnings"] == ["cue 1: Minjun should read 민준"]
+
+
 # --- Energy onset: a measurement, not speech detection --------------------------------
 
 

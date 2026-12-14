@@ -83,6 +83,17 @@ def test_a_backslash_in_a_note_round_trips(tmp_path: Path) -> None:
     assert load_glossary(path) == glossary
 
 
+def test_a_carriage_return_in_a_note_round_trips(tmp_path: Path) -> None:
+    entry = GlossaryEntry("Minjun", "민준", "first line\rsecond line")
+    path = write_glossary(tmp_path / GLOSSARY_FILENAME, Glossary(entries=(entry,)))
+
+    assert path.read_text(encoding="utf-8-sig").splitlines() == [
+        "source_term\ttarget_term\tnote",
+        "Minjun\t민준\tfirst line\\rsecond line",
+    ]
+    assert load_glossary(path) == Glossary(entries=(entry,))
+
+
 def test_a_row_without_three_columns_names_the_line(tmp_path: Path) -> None:
     path = tmp_path / GLOSSARY_FILENAME
     path.write_text("source_term\ttarget_term\tnote\nMinjun\t민준\n", encoding="utf-8")
@@ -117,13 +128,15 @@ def test_a_nominated_term_is_added_with_its_rendering() -> None:
     assert merged.entries == (GlossaryEntry("Minjun", "민준", "person"),)
 
 
-def test_a_term_the_transcript_does_not_contain_is_dropped() -> None:
+def test_a_term_the_transcript_does_not_contain_is_dropped(tmp_path: Path) -> None:
     merged = merge_glossary(
         Glossary(),
         (NominatedTerm("Seoul", "서울"),),
         transcript="I met Minjun at the station.",
     )
     assert merged == Glossary()
+    path = write_glossary(tmp_path / GLOSSARY_FILENAME, merged)
+    assert path.read_text(encoding="utf-8-sig") == "source_term\ttarget_term\tnote\n"
 
 
 def test_an_existing_row_is_never_touched() -> None:
