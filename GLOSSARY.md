@@ -267,7 +267,7 @@ language are required; `context`, `model`, `device` and `overwrite` are optional
 required field is refused by name rather than by traceback, and `overwrite` is also a
 command line switch, so it is not written into the snapshot the run keeps.
 
-Where: `src/subsmith/pipeline/types.py` (`JobConfig`), `src/subsmith/cli.py`
+Where: `src/subsmith/pipeline/types.py` (`JobConfig`), `src/subsmith/cli/__init__.py`
 
 ## language pair
 
@@ -378,10 +378,10 @@ Where: `models.toml`, `src/subsmith/models.py`, `src/subsmith/onscreen/onnx_engi
 
 ## reference
 
-A whole-value `{env:NAME}` or `{file:PATH}` in one of the six connection strings (`base_url`,
-`model`, `api_key` under `[translate]` and `[onscreen.llm]`). It is resolved once at load;
-an unset variable or an unreadable or empty file refuses the load naming what is missing,
-and a brace sequence that is not the whole value stays literal text.
+A whole-value `{env:NAME}` or `{file:PATH}` in one of the six connection strings:
+`base_url`, `model` and `api_key` under `[translate]` and `[onscreen.llm]`. It is resolved
+once at load; an unset variable or an unreadable or empty file refuses the load naming what
+is missing, and a brace sequence that is not the whole value stays literal text.
 
 Where: `src/subsmith/settings.py` (`resolve_references`)
 
@@ -441,10 +441,10 @@ Where: `src/subsmith/pipeline/output.py`
 
 ## settings
 
-`settings.toml`, the one validated file read once into a `Settings` object, and the
-`settings init|check|show` verbs. `init` writes a commented default without replacing an
-existing file, `check` validates and names the offending key and line, `show` prints the
-resolved values with secrets masked until `--reveal`.
+settings.toml, the one validated file read once into a `Settings` object, and the settings
+init, check and show verbs. `init` writes a commented default without replacing an existing
+file, `check` validates and names the offending key and line, `show` prints the resolved
+values with secrets masked until `--reveal`.
 
 Where: `src/subsmith/settings.py`, `src/subsmith/cli/settings.py`
 

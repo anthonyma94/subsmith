@@ -33,7 +33,7 @@ def write_settings(home: Path, text: str) -> Path:
     return path
 
 
-# --- CLI12.7: init writes what check accepts, and check names key and line -------------
+# --- init writes what check accepts, and check names key and line ----------------------
 
 
 def test_settings_init_writes_a_file_settings_check_accepts(
@@ -121,7 +121,7 @@ def test_settings_check_names_the_line_of_a_toml_syntax_error(
     assert "line 1" in err
 
 
-# --- CLI12.8: show masks every secret, --reveal prints the value -----------------------
+# --- show masks every secret, --reveal prints the value -------------------------------
 
 
 def test_settings_show_masks_every_secret_and_reveal_prints_it(
@@ -198,7 +198,7 @@ def test_an_environment_variable_named_for_a_field_does_not_override_the_file(
     assert settings.translate.base_url == "https://from-file.test/v1"
 
 
-# --- CLI12.9: --home resolves the three roots, refuses a relative path ------------------
+# --- --home resolves the three roots, refuses a relative path --------------------------
 
 
 def test_home_resolves_config_data_and_state_under_it(tmp_path: Path) -> None:
@@ -236,7 +236,7 @@ def test_a_relative_home_exits_two_naming_the_flag(
     assert not (tmp_path / "relative").exists()
 
 
-# --- CLI12.14: a missing base_url and an unset reference each exit 2 -------------------
+# --- a missing base_url and an unset reference each exit 2 ----------------------------
 
 
 def test_a_missing_translate_base_url_exits_two_naming_the_key(

@@ -137,7 +137,7 @@ def _parse(argv: Sequence[str] | None) -> argparse.Namespace:
 
 
 def _strip_global_flags(arguments: Sequence[str]) -> tuple[list[str], str | None]:
-    """Take `--home` and `--verbose` before the verb, as the lane puts them."""
+    """Take `--home` and `--verbose` before the verb, as the command line specifies."""
     remaining = list(arguments)
     home: str | None = None
     index = 0
