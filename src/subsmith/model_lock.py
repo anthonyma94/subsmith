@@ -292,7 +292,7 @@ def check_lock(path: Path, rows: Sequence[ModelSpec]) -> None:
     except OSError as exc:
         raise ModelError(f"cannot read {path}: {exc}") from exc
     if found != expected:
-        raise ModelError(f"{path} is stale; run `subsmith-cli models lock`")
+        raise ModelError(f"{path} is stale; run `subsmith-cli models install`")
 
 
 def detector_ids(path: Path | None = None) -> tuple[str, ...]:

@@ -13,6 +13,7 @@ from typing import Any, BinaryIO
 
 import pytest
 
+from subsmith.cli import main
 from subsmith.languages.profiles import LanguageRegistry
 from subsmith.model_lock import (
     SourceModel,
@@ -322,3 +323,27 @@ def test_writing_and_checking_the_lock(tmp_path: Path) -> None:
     lock.write_text(lock.read_text(encoding="utf-8") + "\n", encoding="utf-8")
     with pytest.raises(ModelError, match="is stale"):
         check_lock(lock, rows)
+
+
+def test_a_stale_lock_names_a_command_the_cli_has(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    lock = tmp_path / "models.lock"
+    rows = [
+        row
+        for row in resolve(rec_source(), FakeHub({"inference.onnx": b"x", "inference.yml": b"y"}))
+    ]
+    write_lock(lock, rows)
+    lock.write_text(lock.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+
+    with pytest.raises(ModelError) as raised:
+        check_lock(lock, rows)
+
+    assert "subsmith-cli models install" in str(raised.value)
+
+    # Advice is only worth giving if the command it names exists: `install` regenerates the
+    # lock in a checkout, so its own help path has to answer for that name.
+    with pytest.raises(SystemExit) as exited:
+        main(["models", "install", "--help"])
+    assert exited.value.code == 0
+    assert "subsmith-cli models install" in capsys.readouterr().out
