@@ -17,8 +17,9 @@ Where: `src/subsmith/pipeline/types.py` (`Adjustment`), `src/subsmith/pipeline/c
 
 ## app paths
 
-The three roots the app writes under: `data`, `config` and `state`, each a single `subsmith`
-directory under its platform parent with no vendor level. The leaves inside every root are
+The three roots the app writes under: `data`, `config` and `state`. Without `--home` each is
+a single `subsmith` directory under its platform parent with no vendor level; with `--home`
+they are `<home>/data`, `<home>/config` and `<home>/state`. The leaves inside every root are
 fixed in `src/subsmith/paths.py`, so no two can differ only by case or collide with a
 reserved Windows device name.
 
@@ -226,6 +227,14 @@ not a silent change.
 Where: `src/subsmith/pipeline/output.py` (`glossary_audit`),
 `src/subsmith/pipeline/glossary.py`
 
+## home
+
+The global `--home <dir>` flag: replaces the platform config, data and state roots with
+`<dir>/config`, `<dir>/data` and `<dir>/state`, the container layout. A relative path is
+refused because a service has no working directory to resolve it against.
+
+Where: `src/subsmith/paths.py` (`app_paths`), `src/subsmith/cli/__init__.py`
+
 ## hotwords
 
 Glossary terms handed to the recogniser on the second pass, so a name it misheard the first
@@ -367,6 +376,15 @@ dynamic and a mobile one is not.
 
 Where: `models.toml`, `src/subsmith/models.py`, `src/subsmith/onscreen/onnx_engine.py`
 
+## reference
+
+A whole-value `{env:NAME}` or `{file:PATH}` in one of the six connection strings (`base_url`,
+`model`, `api_key` under `[translate]` and `[onscreen.llm]`). It is resolved once at load;
+an unset variable or an unreadable or empty file refuses the load naming what is missing,
+and a brace sequence that is not the whole value stays literal text.
+
+Where: `src/subsmith/settings.py` (`resolve_references`)
+
 ## rendering
 
 The target language text a glossary term is fixed to for the whole job. It is injected into
@@ -420,6 +438,15 @@ The recognized segments the run kept after merging the two passes. It is job sta
 resume and for the QA numbers, never a deliverable.
 
 Where: `src/subsmith/pipeline/output.py`
+
+## settings
+
+`settings.toml`, the one validated file read once into a `Settings` object, and the
+`settings init|check|show` verbs. `init` writes a commented default without replacing an
+existing file, `check` validates and names the offending key and line, `show` prints the
+resolved values with secrets masked until `--reveal`.
+
+Where: `src/subsmith/settings.py`, `src/subsmith/cli/settings.py`
 
 ## SRT
 

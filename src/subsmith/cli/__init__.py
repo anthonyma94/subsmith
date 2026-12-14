@@ -28,7 +28,7 @@ from pathlib import Path
 
 from subsmith.languages import LanguagePair, ProfileError, load_pair
 from subsmith.model_lock import Fetcher
-from subsmith.paths import app_paths, configure_model_cache, resolve_user_path
+from subsmith.paths import AppPaths, PathError, app_paths, configure_model_cache, resolve_user_path
 from subsmith.pipeline.cues import FitError
 from subsmith.pipeline.glossary import GlossaryError
 from subsmith.pipeline.ingest import IngestError, Runner
@@ -136,6 +136,30 @@ def _parse(argv: Sequence[str] | None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _strip_global_flags(arguments: Sequence[str]) -> tuple[list[str], str | None]:
+    """Take `--home` and `--verbose` before the verb, as the lane puts them."""
+    remaining = list(arguments)
+    home: str | None = None
+    index = 0
+    while index < len(remaining):
+        argument = remaining[index]
+        if argument == "--home":
+            if index + 1 >= len(remaining):
+                raise ConfigurationError("--home requires a directory")
+            home = remaining[index + 1]
+            index += 2
+            continue
+        if argument.startswith("--home="):
+            home = argument.split("=", 1)[1]
+            index += 1
+            continue
+        if argument == "--verbose":
+            index += 1
+            continue
+        break
+    return remaining[index:], home
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -148,14 +172,35 @@ def main(
 ) -> int:
     """Run one job. The seams are injectable so the wiring itself is testable.
 
-    `models` before the job path is the model command (`subsmith-cli models status`), so a
-    machine can be provisioned without a job; every other first argument is a job path.
+    `models` and `settings` before the job path are their own commands
+    (`subsmith-cli models status`, `subsmith-cli settings show`), so a machine can be
+    provisioned and a file validated without a job; every other first argument is a path.
     """
     arguments = list(sys.argv[1:] if argv is None else argv)
+    try:
+        arguments, home = _strip_global_flags(arguments)
+    except ConfigurationError as error:
+        print(f"subsmith-cli: {error}", file=sys.stderr)
+        return 2
+    paths: AppPaths | None = None
+    if home is not None:
+        try:
+            paths = app_paths(home=home)
+        except PathError as error:
+            print(f"subsmith-cli: --home: {error}", file=sys.stderr)
+            return 2
+    if arguments[:1] == ["settings"]:
+        from subsmith.cli.settings import main as settings_main
+
+        return settings_main(
+            arguments[1:],
+            paths=paths if paths is not None else app_paths(),
+            environ=environ,
+        )
     if arguments[:1] == ["models"]:
         from subsmith.models_cli import main as models_main
 
-        return models_main(arguments[1:], fetcher=fetcher)
+        return models_main(arguments[1:], fetcher=fetcher, paths=paths)
     parsed = _parse(arguments)
     try:
         job = load_job(parsed.job)
@@ -165,7 +210,7 @@ def main(
         if transcriber is not None:
             engine = transcriber
         else:
-            configure_model_cache(app_paths())
+            configure_model_cache(paths if paths is not None else app_paths())
             engine = FasterWhisperTranscriber(job.model, device=job.device)
         if translator is not None:
             endpoint = translator
