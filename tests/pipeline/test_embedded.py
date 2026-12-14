@@ -1,4 +1,4 @@
-"""The embedded-track path: the container's cues become the delivered cues (IN1.3).
+"""The embedded-track path: the container's cues become the delivered cues.
 
 Named after the rule each test protects: a converted track is read back with its own
 times, a track that is only signs is declined with the coverage named, the shaping pass

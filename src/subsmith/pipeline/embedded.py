@@ -1,4 +1,4 @@
-"""The embedded-track path: the container's own cues become the delivered cues (IN1.3).
+"""The embedded-track path: the container's own cues become the delivered cues.
 
 Ingest converts a matching text track to `source.srt` and says so on its result
 (`IngestResult.skips_recognition`). This module is the other half of that path: it reads
@@ -12,8 +12,7 @@ profile's width, no dash (em, en, horizontal bar or double hyphen), no overlap, 
 without a positive duration. A cue too long for two lines is trimmed rather than split,
 because a split needs a word boundary this path does not carry; extending would move the
 track's end. The fit stage's reading-speed and duration rules therefore do not run here,
-which is also why its assertions are proven against generated cues and not against this
-path.
+which is also why the fit stage's tests use generated cues rather than this path.
 
 The display offset is not applied. ffmpeg writes the converted track relative to the
 container's own start time, which is the timeline an external subtitle is placed on, so
@@ -33,7 +32,7 @@ from subsmith.pipeline.cues import CuePolicy, normalize_text, replace_dashes, wr
 from subsmith.pipeline.types import MAX_DIALOGUE_LINES, Adjustment, Cue, Segment
 
 # The share of the audio's own duration a converted track has to cover before it stands in
-# for the dialogue (IN1.3). A cue count cannot answer "does this track carry the episode":
+# for the dialogue. A cue count cannot answer "does this track carry the episode":
 # ten cues over twenty-four minutes is a signs or forced-narrative track, while twenty
 # over thirty seconds is a conversation. Coverage of the audio's own duration can, and a
 # source track covers at least half of it.
@@ -41,7 +40,7 @@ SOURCE_COVERAGE_FLOOR = 0.5
 
 # One SRT timing line, in the form ffmpeg's muxer writes it. The fraction is accepted at
 # one to three digits because other writers emit `,1` for a tenth of a second, and hours
-# are unbounded (OUT6.6).
+# are unbounded.
 _TIMING = re.compile(
     r"^(?P<start_h>\d+):(?P<start_m>\d{1,2}):(?P<start_s>\d{1,2})[,.](?P<start_f>\d{1,3})"
     r"\s*-->\s*"
@@ -228,7 +227,7 @@ def covered_ms(cues: Sequence[TrackCue]) -> int:
 
 
 def source_is_usable(cues: Sequence[TrackCue], duration_ms: int) -> tuple[bool, str]:
-    """IN1.3's quality half: does this track carry the dialogue, or only a few lines?
+    """Does this track carry the dialogue, or only a few lines?
 
     A declined answer comes with the reason, so the job can record why it stayed on the
     recognition path instead of using a track it has on disk.
@@ -374,7 +373,7 @@ def shape_cues(
     no display time carries that merge in its adjustment log. Two cues that overlap are
     joined when the later one starts at or before the earlier one, and otherwise the
     earlier cue's end is pulled back to the later one's start, so the written file never
-    overlaps (OUT6.2) and no cue loses its whole span.
+    overlaps and no cue loses its whole span.
     """
     ordered = sorted(cues, key=lambda cue: (cue.start_ms, cue.id))
     drafts: list[_Draft] = []

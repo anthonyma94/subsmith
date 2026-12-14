@@ -253,7 +253,7 @@ class FakeMediaRunner:
     With `subtitle_lang` set, the payload also carries one text subtitle track tagged with
     that spelling, and an ffmpeg call that converts a subtitle stream (`-c:s`) writes
     `source_srt` where the real one writes the converted track. That is enough to drive a
-    whole job down the skip-recognition path (IN1.3) with no container at all.
+    whole job down the skip-recognition path with no container at all.
     """
 
     def __init__(

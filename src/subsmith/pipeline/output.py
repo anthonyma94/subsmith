@@ -3,8 +3,8 @@
 `qa.json` carries every field the output contract lists (OUT6.4): the cue count, the
 covered duration, the reading speed, the longest line, overlap count, the furthest
 cue-to-word delta (null when the cues carry no word times, as on the embedded-track path),
-the trim and condense counts, the glossary audit (GL3.4), the energy onset against the
-first cue, and the device and model that actually ran (TR2.5).
+the trim and condense counts, the glossary audit, the energy onset against the first cue,
+and the device and model that actually ran.
 
 Nothing here trusts a stage's account of itself. Every number is recomputed from the
 finished cues and the recognized words, which is the only version a person can check

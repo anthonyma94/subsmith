@@ -377,7 +377,7 @@ def test_a_thirty_second_video_becomes_a_clean_srt_on_cpu(
     assert len(translated["translations"]) == len(result.segments)
 
 
-# --- IN1.3: the no-offset ruling against real ffmpeg ----------------------------------
+# --- the no-offset ruling against real ffmpeg -----------------------------------------
 
 EMBEDDED_CUES = (
     "1\n00:00:00,500 --> 00:00:01,500\n첫 번째 줄\n\n"

@@ -11,7 +11,7 @@ Three decisions live here because they span stages:
 - The second recognition pass runs with the glossary as hotwords (TR2.6), and a segment
   the two passes disagree about keeps the pass-two spelling while the disagreement is
   noted in the QA report (TR2.3).
-- A matching embedded text track replaces recognition (IN1.3). Its own cues are the
+- A matching embedded text track replaces recognition. Its own cues are the
   delivered cues, translated per cue and written with the track's times and no display
   offset, so the recognition pass, the glossary nomination and the fit stage do not run;
   a job on that path reports `probe`, `extract`, `translate` and `write`.
@@ -109,7 +109,7 @@ class RunResult:
     srt_path: Path
     qa_path: Path
     disagreements: tuple[int, ...]
-    # IN1.3: the cues came from the container's own track, so nothing listened to the
+    # The cues came from the container's own track, so nothing listened to the
     # audio. `source_declined` carries the reason no embedded track was used: none matched
     # the source language, the conversion could not be read back, or the track did not
     # carry the dialogue (the coverage floor). It is empty only when a track was used.
@@ -186,9 +186,8 @@ def _run_job(
         write_json(snapshot, payload)
 
     # Probe and extraction are one call because ingest commits them together: probe.json
-    # exists only if the audio beside it passed verification (IN1.4, IN1.6, IN1.7). The
-    # source language goes in so a container that already carries the dialogue as text can
-    # replace recognition (IN1.3).
+    # exists only if the audio beside it passed verification. The source language goes in
+    # so a container that already carries the dialogue as text can replace recognition.
     ingested = ingest(
         job.input_path,
         job_dir,
@@ -333,7 +332,7 @@ def _embedded_job(
     pair: LanguagePair,
     report: Callable[[str], None],
 ) -> RunResult:
-    """Deliver the container's own cues, translated, with the track's own times (IN1.3).
+    """Deliver the container's own cues, translated, with the track's own times.
 
     No recognition runs, so the glossary has no transcript to nominate terms from: the
     file on disk is loaded and passed to the translator as it stands. The cues are written

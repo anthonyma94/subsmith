@@ -259,7 +259,7 @@ def test_a_fixture_with_no_speech_fails_by_name_and_writes_no_srt(
     assert not (job.job_dir / "input.en.srt").exists()
 
 
-# --- IN1.3: the container already carries the dialogue --------------------------------
+# --- the container already carries the dialogue ---------------------------------------
 
 # The converted track of a Korean container: three cues, in their own times, covering
 # 6.06 s of the 10 s the extracted audio runs for.
@@ -329,7 +329,7 @@ def test_a_signs_only_embedded_track_leaves_the_job_on_recognition(
     stages: list[str] = []
     transcriber = FakeTranscriber()
     # One cue over ten seconds of audio: a signs or forced-narrative track, not the
-    # dialogue (IN1.3's "more than a handful of cues", measured as coverage).
+    # dialogue, measured as coverage of the audio's own duration.
     runner = FakeMediaRunner(
         subtitle_lang="kor", source_srt="1\n00:00:01,000 --> 00:00:02,000\n한 줄\n\n"
     )
