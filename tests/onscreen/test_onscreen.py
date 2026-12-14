@@ -1,10 +1,9 @@
 """On-screen text: sampling, classification, grouping, hold and attribution.
 
-Named after the acceptance assertion each test protects: OS10.1 the sample times,
-OS10.2 one card for text on consecutive frames, OS10.3 dialogue captions discarded and
-other text kept, OS10.4 the 2200 ms hold, the 8000 ms cap and the 100 ms stop before a
-collision, OS10.5 engine off, OS10.8 the whole stage on the fake engine, OS10.9
-attribution, OS10.10 a frame with no text.
+Each test is named after the behaviour it protects: the sample times; one card for text
+on consecutive frames; dialogue captions discarded and other text kept; the 2200 ms hold,
+the 8000 ms cap and the 100 ms stop before a collision; engine off; the whole stage on
+the fake engine; attribution; and a frame with no text.
 
 Every test drives the fakes from `tests/onscreen/fakes.py`. No model, no network and no
 ffmpeg binary is touched by any of them.
@@ -37,7 +36,7 @@ DURATION_MS = 12_000
 SPOKEN = Segment(id=1, start_ms=1240, end_ms=2800, text="오늘은 진짜 일찍 왔네요.")
 NOTICE_TEXT = "구독과 좋아요"
 
-# The on-screen stage takes the source profile, which supplies the attribution rule (OS10.9). Every
+# The on-screen stage takes the source profile, which supplies the attribution rule. Every
 # test in this file runs the shipped Korean source profile, so the language is stated once
 # here rather than at seventeen call sites.
 PROFILE = load_pair("ko", "en").source
@@ -61,7 +60,7 @@ def onscreen_json(job_dir: Path) -> list[dict[str, Any]]:
     return payload
 
 
-# --- OS10.1: sample times --------------------------------------------------------------
+# --- sample times ---------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -148,7 +147,7 @@ def test_a_graphic_whose_text_occurs_inside_speech_is_kept(tmp_path: Path) -> No
     assert result.qa.dialogue_discarded == 0
 
 
-# --- OS10.2: grouping ------------------------------------------------------------------
+# --- grouping -------------------------------------------------------------------------
 
 
 def test_identical_text_on_consecutive_frames_is_one_card(tmp_path: Path) -> None:
@@ -265,7 +264,7 @@ def test_same_frame_cards_each_stop_before_a_later_card(tmp_path: Path) -> None:
     ]
 
 
-# --- OS10.9: attribution ----------------------------------------------------------------
+# --- attribution ----------------------------------------------------------------------
 
 
 def test_attribution_cards_are_kept_out_of_the_translated_set(tmp_path: Path) -> None:
@@ -327,7 +326,7 @@ def test_compound_credit_lines_leave_the_translated_set(tmp_path: Path) -> None:
     assert result.qa.attribution == ("Photo Credit: Jane Doe", "Image Source: Unsplash")
 
 
-# --- OS10.5: engine off -----------------------------------------------------------------
+# --- engine off -----------------------------------------------------------------------
 
 
 def test_engine_off_writes_an_empty_list_and_a_qa_note_that_names_the_omission(

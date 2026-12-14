@@ -7,12 +7,12 @@ through a seam, and the job directory it leaves behind is the evidence.
 Two decisions live here because they span stages:
 
 - The container offset is recorded once at probe and applied to the SRT at write time
-  only (IN1.5, FT5.7), so `cues.json` stays on the audio timeline.
-- The second recognition pass runs with the glossary as hotwords (TR2.6), and a segment
+  only, so `cues.json` stays on the audio timeline.
+- The second recognition pass runs with the glossary as hotwords, and a segment
   the two passes disagree about keeps the pass-two spelling while the disagreement is
-  noted in the QA report (TR2.3).
+  noted in the QA report.
 
-A fixture with no recognition is refused by name before anything is written (TR2.4): an
+A fixture with no recognition is refused by name before anything is written: an
 empty SRT is a failure the user cannot see, so it must not be produced.
 """
 
@@ -79,7 +79,7 @@ class RunError(RuntimeError):
 
 
 class EmptyTranscriptError(RunError):
-    """TR2.4: recognition returned nothing, so there is no cue to write."""
+    """Recognition returned nothing, so there is no cue to write."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,7 +116,7 @@ class RunResult:
 def merge_passes(
     pass_one: Sequence[Segment], pass_two: Sequence[Segment]
 ) -> tuple[tuple[Segment, ...], tuple[int, ...]]:
-    """TR2.3: keep agreement, take the glossary pass's spelling on a disagreement.
+    """Keep agreement, take the glossary pass's spelling on a disagreement.
 
     Two passes over the same audio can segment differently. There is no honest way to
     pair those lists, so the first pass is kept as a whole and the mismatch is left
@@ -167,7 +167,7 @@ def _run_job(
         write_json(snapshot, payload)
 
     # Probe and extraction are one call because ingest commits them together: probe.json
-    # exists only if the audio beside it passed verification (IN1.4, IN1.6, IN1.7).
+    # exists only if the audio beside it passed verification.
     ingested = ingest(
         job.input_path,
         job_dir,

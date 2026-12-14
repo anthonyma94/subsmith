@@ -1,4 +1,4 @@
-"""The seam that keeps a model, a GPU and a network out of the test suite (OS10.8).
+"""The seam that keeps a model, a GPU and a network out of the test suite.
 
 `local` recognition is ONNX Runtime and `llm` recognition is an HTTP call; neither can run
 in CI, so both sit behind this protocol and every test uses `FakeEngine` from
@@ -18,7 +18,7 @@ class OcrEngine(Protocol):
 
     @property
     def provider(self) -> str:
-        """The execution provider that actually ran, recorded in QA (OS10.6).
+        """The execution provider that actually ran, recorded in QA.
 
         `cpu` or `cuda` for the local engine, the endpoint name for the vision engine,
         `fake` for the test double.
@@ -28,6 +28,6 @@ class OcrEngine(Protocol):
     def read(self, frame: Frame) -> Sequence[Fragment]:
         """Return every fragment of text in `frame` with its confidence and its box.
 
-        A frame with no text returns an empty sequence and never raises (OS10.10).
+        A frame with no text returns an empty sequence and never raises.
         """
         ...

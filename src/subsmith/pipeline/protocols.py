@@ -15,7 +15,7 @@ from typing import Protocol
 from subsmith.pipeline.glossary import NominatedTerm
 from subsmith.pipeline.types import PASS_ONE, PASS_TWO, FieldError, Segment
 
-# current, total. The worker turns these into JSON-line progress events (WK7.2).
+# current, total. The worker turns these into JSON-line progress events.
 ProgressCallback = Callable[[int, int], None]
 
 
@@ -23,7 +23,7 @@ ProgressCallback = Callable[[int, int], None]
 class TranslationUnit:
     """One cue as the translator sees it: an id and its source text, and nothing else.
 
-    No times are carried (XL4.4). A request that names a timestamp invites the model to
+    No times are carried. A request that names a timestamp invites the model to
     answer with one, and the timing model treats model output as text only.
     """
 
@@ -39,7 +39,7 @@ class TranslationUnit:
 
 @dataclass(frozen=True, slots=True)
 class TranslationRequest:
-    """One chunk of cues plus everything the prompt composer supplies (XL4.1, XL4.2).
+    """One chunk of cues plus everything the prompt composer supplies.
 
     `feedback` carries the validator's error on a retry, which is the only difference
     between the first attempt and the retry that follows it.
@@ -89,7 +89,7 @@ class TranslationRequest:
 
     @property
     def ids(self) -> tuple[int, ...]:
-        """The exact id set the response has to cover (XL4.1, XL4.3)."""
+        """The exact id set the response has to cover."""
         return tuple(unit.id for unit in self.units)
 
 
@@ -98,12 +98,12 @@ class Transcriber(Protocol):
 
     @property
     def device(self) -> str:
-        """The device that actually ran: `cuda` or `cpu` (TR2.5)."""
+        """The device that actually ran: `cuda` or `cpu`."""
         ...
 
     @property
     def model(self) -> str:
-        """The model name that actually ran (TR2.5)."""
+        """The model name that actually ran."""
         ...
 
     def transcribe(
@@ -118,7 +118,7 @@ class Transcriber(Protocol):
         """Recognize `audio_path` once and return segments carrying word times.
 
         `pass_index` labels which pass produced the output: `PASS_ONE` is raw,
-        `PASS_TWO` runs with `hotwords` from the glossary (TR2.3, TR2.6).
+        `PASS_TWO` runs with `hotwords` from the glossary.
         """
         ...
 
@@ -131,7 +131,7 @@ class Translator(Protocol):
 
         The result is whatever the endpoint said, keyed by the string form of the id.
         It is not validated here: the id-set and value checks belong to the validator so
-        that a bad response is retried rather than trusted (XL4.2, XL4.3).
+        that a bad response is retried rather than trusted.
         """
         ...
 
@@ -140,7 +140,7 @@ class TermNominator(Protocol):
     """Candidate extraction for the glossary, behind a seam.
 
     The result is what the endpoint proposed, not what the file accepts. The caller keeps
-    only terms that occur literally in the pass-one text and applies the cap (GL3.1).
+    only terms that occur literally in the pass-one text and applies the cap.
     """
 
     def nominate(

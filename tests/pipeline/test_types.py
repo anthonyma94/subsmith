@@ -1,9 +1,8 @@
 """Invariants of the pipeline data shapes.
 
-Named after the acceptance assertion each test protects: TR2.1 for segment bounds and
-word containment, FT5.1 for cue duration, FT5.7 for the display offset, IN1.1 and IN1.5
-for the probe offsets, IN1.2 for image subtitle tracks, IN1.7 for a file with no audio,
-and WK7.7 for the job description naming a missing field.
+Each test is named after the behaviour it protects: segment bounds and word containment,
+cue duration, the display offset, the probe offsets, image subtitle tracks, a file with
+no audio, and a job description that names a missing field.
 
 Only what a user can observe is asserted here: the text, timing and line layout that
 reach the subtitle file, and the error text that reaches the job report for a file a user
@@ -45,7 +44,7 @@ def make_segment(**overrides: object) -> Segment:
     return Segment(**fields)  # type: ignore[arg-type]
 
 
-# --- Word ------------------------------------------------------------------------------
+# --- Word -----------------------------------------------------------------------------
 
 
 def test_word_from_dict_names_the_missing_field() -> None:
@@ -53,7 +52,7 @@ def test_word_from_dict_names_the_missing_field() -> None:
         Word.from_dict({"text": "x", "start_ms": 0})
 
 
-# --- Segment ---------------------------------------------------------------------------
+# --- Segment --------------------------------------------------------------------------
 
 
 def test_segment_round_trips_through_json() -> None:
@@ -76,7 +75,7 @@ def test_segment_round_trips_through_json() -> None:
 def test_segment_refuses_words_or_a_span_a_cue_could_not_be_trusted_with(
     overrides: dict[str, object], fragment: str
 ) -> None:
-    # TR2.1: a word outside its segment, or out of order, would let a cue edge escape its
+    # A word outside its segment, or out of order, would let a cue edge escape its
     # own block; an inverted span has no duration to write.
     with pytest.raises(FieldError, match=fragment):
         make_segment(**overrides)
@@ -89,7 +88,7 @@ def test_segment_from_dict_rejects_an_unknown_field() -> None:
         Segment.from_dict(data)
 
 
-# --- Cue -------------------------------------------------------------------------------
+# --- Cue ------------------------------------------------------------------------------
 
 
 def make_cue(**overrides: object) -> Cue:
@@ -132,7 +131,7 @@ def test_cue_shift_moves_both_edges_and_leaves_the_stored_cue_alone() -> None:
     cue = make_cue(start_ms=1000, end_ms=2000)
     shifted = cue.shift(400)
     assert (shifted.start_ms, shifted.end_ms) == (1400, 2400)
-    assert (cue.start_ms, cue.end_ms) == (1000, 2000), "FT5.7: stored cues never move"
+    assert (cue.start_ms, cue.end_ms) == (1000, 2000), "stored cues never move"
     assert cue.shift(0) is cue
 
 
@@ -164,7 +163,7 @@ def test_cue_shift_refuses_a_negative_start() -> None:
     ],
 )
 def test_cue_refuses_a_block_it_could_not_draw(overrides: dict[str, object], fragment: str) -> None:
-    # FT5.1 and the screen budget (FT5.9): an empty span, an empty block or a fourth line
+    # The cue budget: an empty span, an empty block or a fourth line
     # is refused here rather than written to the subtitle file.
     with pytest.raises(FieldError, match=fragment):
         make_cue(**overrides)
@@ -180,7 +179,7 @@ def test_cue_round_trips_through_json() -> None:
     assert restored == cue
 
 
-# --- Probe -----------------------------------------------------------------------------
+# --- Probe ----------------------------------------------------------------------------
 
 AUDIO = Stream(index=1, codec_type="audio", codec_name="aac", language="kor", start_time_ms=400)
 VIDEO = Stream(index=0, codec_type="video", codec_name="h264")
@@ -191,8 +190,8 @@ PGS_TRACK = Stream(index=3, codec_type="subtitle", codec_name="hdmv_pgs_subtitle
 @pytest.mark.parametrize(
     ("format_start_ms", "audio_start_ms", "expected_offset_ms"),
     [
-        # The MP4 edit-list case: format and audio stream both report 400 ms. Adding both
-        # would double the offset, so the cue offset is one of them, not their sum.
+        # All streams shifted alike in the container: format and audio both report 400 ms.
+        # The cue offset is the audio start alone, never the sum of the two.
         (400, 400, 400),
         # A remuxed transport stream can report a container offset the audio stream does
         # not share. The extracted wav starts at the audio stream's time, so that wins.
@@ -254,7 +253,7 @@ def test_probe_round_trips_through_json() -> None:
     assert restored == probe
 
 
-# --- JobConfig -------------------------------------------------------------------------
+# --- JobConfig ------------------------------------------------------------------------
 
 JOB: dict[str, object] = {
     "input_path": "/media/show.mkv",

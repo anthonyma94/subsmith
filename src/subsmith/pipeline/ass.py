@@ -2,12 +2,12 @@
 
 The SRT is the portable file; this one carries the difference. One event per cue, with
 the graphics lines first and the dialogue lines after them, exactly as they sit in the
-cue (FT5.11). A cue that is all graphics uses the `ScreenText` style. A cue that mixes the
+cue. A cue that is all graphics uses the `ScreenText` style. A cue that mixes the
 two uses `Dialogue` and wraps only its graphics lines in an inline override, because ASS
 styles apply to an event and the distinction here is per line.
 
 Times are `H:MM:SS.cc`, centiseconds, hours unbounded. Writes are atomic and an existing
-file is kept unless the caller asks for the overwrite, matching the SRT writer (OUT6.3).
+file is kept unless the caller asks for the overwrite, matching the SRT writer.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ class AssError(ValueError):
 
 
 class AssExistsError(AssError):
-    """The target exists and the caller did not pass `overwrite=True` (OUT6.3)."""
+    """The target exists and the caller did not pass `overwrite=True`."""
 
     def __init__(self, path: Path) -> None:
         super().__init__(f"{path} already exists; pass overwrite=True to replace it")
@@ -85,7 +85,7 @@ class AssStyle:
 
 
 # Dialogue is the normal subtitle; ScreenText is smaller, italic, and a different colour,
-# with a translucent plate behind it so it stays readable over the picture (OUT6.9).
+# with a translucent plate behind it so it stays readable over the picture.
 DIALOGUE_STYLE = AssStyle(name="Dialogue")
 SCREEN_TEXT_STYLE = AssStyle(
     name="ScreenText",
@@ -139,7 +139,7 @@ EVENT_FIELDS = (
 
 
 def format_ass_time(ms: int) -> str:
-    """`H:MM:SS.cc`; centiseconds truncate, hours are unbounded (OUT6.6)."""
+    """`H:MM:SS.cc`; centiseconds truncate, hours are unbounded."""
     if isinstance(ms, bool) or not isinstance(ms, int) or ms < 0:
         raise AssError(f"a timestamp is a non-negative int of milliseconds, got {ms!r}")
     hours, remainder = divmod(ms, 3_600_000)

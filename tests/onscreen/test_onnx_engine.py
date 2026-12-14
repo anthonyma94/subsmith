@@ -1,9 +1,10 @@
 """The local engine: the provider decision, the dictionary, the pixels, the QA note.
 
-OS10.6 is the provider: the engine reports the execution provider it actually used and the
-QA block carries it. OS10.7 is the model catalogue and the download, which is
-`tests/test_models.py`; this file never touches the network and needs no model on disk. The
-two `slow` tests read the committed fixture frame only when the Korean pair is installed.
+The provider is the subject: the engine reports the execution provider it actually used
+and the QA block carries it. The model catalogue and the download live in
+`tests/test_models.py`; this file never touches the network and needs no model on disk.
+The two `slow` tests read the committed fixture frame only when the Korean pair is
+installed.
 """
 
 import hashlib
@@ -42,7 +43,7 @@ from subsmith.pipeline.types import Probe
 from tests.onscreen.fakes import FakeEngine, FakeFrameSource, fragment
 from tests.onscreen.fixtures import FIXTURES, load_ppm
 
-# --- helpers ---------------------------------------------------------------------------
+# --- helpers --------------------------------------------------------------------------
 
 
 def probe(duration_ms: int = 3000) -> Probe:
@@ -159,7 +160,7 @@ def engine_with(
     )
 
 
-# --- the recognition character dictionary ----------------------------------------------
+# --- the recognition character dictionary ---------------------------------------------
 
 
 def test_the_character_dictionary_is_read_from_the_recognition_config() -> None:
@@ -198,7 +199,7 @@ def test_a_config_without_a_character_dictionary_is_refused() -> None:
         parse_character_dict("PostProcess:\n  name: CTCLabelDecode\n")
 
 
-# --- detection pixels: resize, threshold, boxes, merge, unclip --------------------------
+# --- detection pixels: resize, threshold, boxes, merge, unclip ------------------------
 
 
 def test_detection_input_is_bgr_chw_and_a_multiple_of_32() -> None:
@@ -266,7 +267,7 @@ def test_boxes_are_scaled_back_to_source_pixels() -> None:
     assert tuple(box.to_box() for box in scaled) == (Box(x=192, y=108, width=192, height=108),)
 
 
-# --- recognition pixels: the crop, its input tensor and the CTC decode ------------------
+# --- recognition pixels: the crop, its input tensor and the CTC decode ----------------
 
 
 def test_recognition_input_is_48_pixels_tall_and_between_minus_one_and_one() -> None:
@@ -315,7 +316,7 @@ def test_ctc_decode_of_blanks_alone_is_empty_text() -> None:
     assert ctc_decode(probabilities, ("구", "독")) == ("", 0.0)
 
 
-# --- OS10.6: which provider ran, and what QA says about it ------------------------------
+# --- which provider ran, and what QA says about it ------------------------------------
 
 
 def test_the_provider_is_cuda_when_the_runtime_lists_it() -> None:
@@ -375,7 +376,7 @@ def test_a_frame_with_no_text_returns_no_fragments_through_the_engine(tmp_path: 
     assert engine.read(rgb_frame()) == ()
 
 
-# --- the language the engine is built for ------------------------------------------------
+# --- the language the engine is built for ---------------------------------------------
 
 
 def test_for_language_opens_the_files_the_catalogue_selected(tmp_path: Path) -> None:
@@ -445,7 +446,7 @@ def test_for_language_refuses_a_language_the_registry_does_not_carry(tmp_path: P
         OnnxOcrEngine.for_language("ja", directory=tmp_path, allow_download=False)
 
 
-# --- the QA block ------------------------------------------------------------------------
+# --- the QA block ---------------------------------------------------------------------
 
 
 def test_run_onscreen_records_the_provider_in_qa(tmp_path: Path) -> None:
@@ -501,7 +502,7 @@ def test_the_onscreen_file_carries_the_card_the_engine_read(tmp_path: Path) -> N
     assert written[0]["text"] == "구독과 좋아요"
 
 
-# --- the committed fixture ---------------------------------------------------------------
+# --- the committed fixture ------------------------------------------------------------
 
 
 def installed_files() -> ModelFiles:

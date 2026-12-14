@@ -1,11 +1,11 @@
 """The local OCR engine: PP-OCRv5 detection plus a recognition model on ONNX Runtime.
 
-The provider rule (OS10.6) is one decision made once, at construction: when the runtime
+The provider rule is one decision made once, at construction: when the runtime
 lists the CUDA provider and both sessions register it, the engine reports `cuda`; otherwise,
 or when a CUDA session raises, it reports `cpu` and the job records that in QA. The same
 code path serves both, and no test needs either.
 
-Model files are never in the repository (OS10.7). The catalogue in `subsmith.models` names
+Model files are never in the repository. The catalogue in `subsmith.models` names
 which detection and recognition pair a language reads, downloads whatever this machine is
 missing when a run asks for it, and verifies every byte; this module opens the files and
 reads one frame at a time. Which language it is reading comes from the caller, never from a
@@ -61,7 +61,7 @@ SessionFactory = Callable[[Path, Sequence[str]], InferenceSession]
 
 
 def plan_provider(available: Sequence[str]) -> tuple[str, list[str]]:
-    """The provider to try and the ordered list to hand the runtime (OS10.6).
+    """The provider to try and the ordered list to hand the runtime.
 
     CUDA first with CPU behind it, so a CUDA session that cannot allocate still runs; CPU
     alone when the runtime never listed CUDA, because attempting a provider that is not
@@ -77,7 +77,7 @@ def registered_provider(det: InferenceSession, rec: InferenceSession) -> str:
 
     A CUDA request is a preference: ONNX Runtime falls back to CPU without raising, so the
     sessions are read back after they load. Only when both registered CUDA is the run a GPU
-    run (OS10.6).
+    run.
     """
     if CUDA_PROVIDER in det.get_providers() and CUDA_PROVIDER in rec.get_providers():
         return "cuda"
@@ -140,7 +140,7 @@ class OnnxOcrEngine:
         available_providers: Sequence[str] | None = None,
         session_factory: SessionFactory | None = None,
     ) -> OnnxOcrEngine:
-        """The engine over one source language's models, fetching what is missing (OS10.7).
+        """The engine over one source language's models, fetching what is missing.
 
         The recognisers come from the language profile, and `server=None` asks the machine:
         an accelerator takes the server sized build where the language lists one, a CPU only

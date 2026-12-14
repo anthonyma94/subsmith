@@ -1,4 +1,4 @@
-"""FT5.10: two speakers share one cue, one line each, the second marked with `»`.
+"""Two speakers share one cue, one line each, the second marked with `»`.
 
 A cue may hold one speaker or two. Every line after the first begins with `»` and a
 space, and those two characters count inside the line's character budget. Two speakers
@@ -137,7 +137,7 @@ def test_a_second_turn_that_overflows_with_the_prefix_stays_a_separate_cue() -> 
 
 
 def test_a_two_speaker_cue_keeps_the_whole_fit_invariants() -> None:
-    # FT5.1 to FT5.9 on the union: no overlap, positive duration, profile widths.
+    # The whole cue rule set on the union: no overlap, positive duration, profile widths.
     sources = [
         segment(1, "Yes.", (word("Yes.", 0, 300),), speaker="Mira"),
         segment(2, "No.", (word("No.", 320, 900),), speaker="Jon"),

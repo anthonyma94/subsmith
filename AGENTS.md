@@ -32,8 +32,8 @@ The shared coding standards are the default; this section records only what is t
 - Ruff is the only formatter and linter. `T20` (print), `PT` (pytest mistakes) and
   `RUF100` (unused noqa) are candidates once the suite is clean under them; enabling a
   rule is its own change.
-- A test is named after the acceptance assertion it protects (`OUT6.1`, `FT5.7`), not
-  the function under test. A changed function is not a test obligation; an assertion is.
+- A test is named after the behaviour it protects, not the function under test. A
+  changed function is not a test obligation; a behaviour a user can see is.
 - Speech and translation stay behind the protocols with the fakes in `tests/fakes.py`:
   no network, no API key and no GPU in the default suite. `slow` and `gpu` mark the
   exceptions.

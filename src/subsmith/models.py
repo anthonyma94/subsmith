@@ -6,7 +6,7 @@ is fetched by hand. A run that needs a model downloads it once, verifies every b
 the generated lock and installs it atomically, and every later run serves it from disk.
 
 The lock is package data beside this module, generated from `models.toml` by
-`subsmith-cli models install`, and it is the only file the app reads (OS10.7). Each table
+`subsmith-cli models install`, and it is the only file the app reads. Each table
 pins one file with its model, variant, role, filename, sha256, size, revision and URL.
 
 `model` names a model rather than a language, `variant` is `mobile` or `server`, and a
@@ -305,7 +305,7 @@ def ocr_files(
     server: bool = False,
     lock: Path | None = None,
 ) -> ModelFiles:
-    """The installed files for the recognisers a language names (OS10.6, OS10.7).
+    """The installed files for the recognisers a language names.
 
     `models` is the profile's list, most preferred first. The machine decides the variant:
     with an accelerator the first recogniser that has a `server` build wins, otherwise the
@@ -382,7 +382,7 @@ def install(
     progress: Progress | None = None,
     force: bool = False,
 ) -> tuple[Path, ...]:
-    """Download what is missing, verify every byte, and move it into place (OS10.7).
+    """Download what is missing, verify every byte, and move it into place.
 
     A file already installed and matching its pin downloads nothing. A file that is empty
     or the wrong size is replaced without a flag, because it can never be the pinned file.
@@ -455,7 +455,7 @@ def ensure_ocr(
     opener: Opener | None = None,
     progress: Progress | None = None,
 ) -> ModelFiles:
-    """The files for a language's recognisers, downloading what is missing (OS10.7).
+    """The files for a language's recognisers, downloading what is missing.
 
     `server=None` asks this machine: an accelerator takes the server sized recogniser where
     the language has one, and a CPU only machine does not. A run never needs a fetch by
@@ -545,7 +545,7 @@ def whisper_status(model: str) -> Path | None:
 
 
 def fetch_whisper(model: str) -> Path:
-    """Download the whisper model into `HF_HOME`, which is `models/hf` (OS10.7)."""
+    """Download the whisper model into `HF_HOME`, which is `models/hf`."""
     from faster_whisper.utils import download_model
 
     configure_model_cache(app_paths())

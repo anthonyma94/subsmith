@@ -3,7 +3,7 @@
 `install` is the one command a person runs. In a checkout it resolves `models.toml` into
 `models.lock` first, so the pins and the bytes a run reads come from the same resolution; in
 an installed app there is no source, so it installs from the lock the wheel carries. A user
-never fetches by hand: the app calls the same code when it needs a model (OS10.7).
+never fetches by hand: the app calls the same code when it needs a model.
 
 Which recognisers a language may use is the language profile's statement, so `--lang` reads
 the profile rather than a list here. `dir` prints the directory an install would write to,

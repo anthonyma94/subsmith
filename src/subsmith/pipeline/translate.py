@@ -6,13 +6,13 @@ never trusts a whole answer: a payload that misses an id, adds one, renumbers on
 carries a non-string value is rejected wholesale, because a partly believable answer is
 how an invented cue reaches an SRT.
 
-The retry is one request with the validator's own words appended (XL4.2). If that fails,
-each id in the rejected chunk is asked for alone (XL4.6); an id that still fails keeps
+The retry is one request with the validator's own words appended. If that fails,
+each id in the rejected chunk is asked for alone; an id that still fails keeps
 its source text and is flagged for QA, and the job moves on to the fit stage.
 
 `translated.json` is rewritten atomically after every chunk, so a network drop or a kill
 costs the chunk in flight, not the job. `TranslationUnit` carries an id and text and
-nothing else, and neither the request nor the answer carries a time (XL4.4).
+nothing else, and neither the request nor the answer carries a time.
 
 The network itself lives next door in `openai_client.py`; this module talks to the
 `Translator` protocol only.
@@ -34,7 +34,8 @@ from pydantic import ConfigDict, RootModel, ValidationError, ValidationInfo, mod
 from subsmith.pipeline.protocols import TranslationRequest, TranslationUnit, Translator
 from subsmith.pipeline.types import FieldError, Segment
 
-# XL4.1: twenty cues per request.
+# One request per chunk of twenty cues: small enough that a chunk which fails validation
+# re-asks only twenty lines, large enough to amortize the cost of the request itself.
 CHUNK_SIZE = 20
 
 # One first attempt and one retry. A third chunk-level attempt would be asking the same
@@ -49,7 +50,7 @@ PREVIOUS_LINE_LIMIT = 3
 
 TRANSLATED_FILENAME = "translated.json"
 
-# The QA flag a line carries when it stayed in the source language (XL4.6).
+# The QA flag a line carries when it stayed in the source language.
 UNTRANSLATED = "untranslated"
 
 CHUNK_OK = "ok"
@@ -66,12 +67,12 @@ class RequestFailed(TranslationError):
 
 
 class ResponseRejected(TranslationError):
-    """The answer reached us but is not the exact id set with string values (XL4.3)."""
+    """The answer reached us but is not the exact id set with string values."""
 
 
 @dataclass(frozen=True, slots=True)
 class Chunk:
-    """A slice of the segment list, ids preserved in input order (XL4.1)."""
+    """A slice of the segment list, ids preserved in input order."""
 
     index: int
     units: tuple[TranslationUnit, ...]
@@ -187,7 +188,7 @@ def validate_translation(payload: object, ids: Sequence[int]) -> dict[int, str]:
 
     Raises `ResponseRejected` with a message a retry can hand back to the model. Nothing
     the endpoint said survives a rejection, which is what keeps an extra or renumbered id
-    out of `translated.json` (XL4.3).
+    out of `translated.json`.
     """
     try:
         answer = _Answer.model_validate(payload, context={"ids": frozenset(ids)})
@@ -284,7 +285,7 @@ def _ask_chunk(
     """Ask for the whole chunk, at most `MAX_ATTEMPTS` times.
 
     A validation failure is retried with its own wording appended, because the model can
-    often fix a missing or extra id when told which one (XL4.2). A transport failure is
+    often fix a missing or extra id when told which one. A transport failure is
     retried without a correction: nothing was wrong with the prompt.
     """
     texts: dict[int, str] = {}
@@ -333,7 +334,7 @@ def translate_segments(
 ) -> TranslationResult:
     """Translate every segment and write `translated.json` after each chunk.
 
-    The file is the resume point (XL4.6): whatever finished before a failure is on disk,
+    The file is the resume point: whatever finished before a failure is on disk,
     and a failed chunk is recorded with its ids rather than dropped.
     """
     chunks = chunk_segments(segments, size=chunk_size)

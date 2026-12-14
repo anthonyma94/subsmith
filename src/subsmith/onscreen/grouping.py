@@ -1,4 +1,4 @@
-"""OS10.2 and OS10.4: identical text on consecutive frames becomes one held card.
+"""Identical text on consecutive frames becomes one held card.
 
 Consecutive means the next sample, not the next sample that happens to carry the text: a
 card that disappears for a second and comes back is two cards, so a blinking caption is

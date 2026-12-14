@@ -14,23 +14,23 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, ClassVar, Literal
 
-# TR2.3: the recorder field. Pass one is raw recognition, pass two is the glossary pass.
+# The recorder field. Pass one is raw recognition, pass two is the glossary pass.
 PASS_ONE = 1
 PASS_TWO = 2
 PASSES: tuple[int, ...] = (PASS_ONE, PASS_TWO)
 
-# What the fit stage may do to a cue, in the order the spec tries them (FT5.1 to FT5.5).
+# What the fit stage may do to a cue, in the order the ladder tries them.
 AdjustmentKind = Literal["merge", "split", "extend", "condense", "trim"]
 ADJUSTMENT_KINDS: tuple[AdjustmentKind, ...] = ("merge", "split", "extend", "condense", "trim")
 
 DEVICES: tuple[str, ...] = ("auto", "cuda", "cpu")
 
-# Subtitle codecs whose text can be read directly. Image tracks are not in this set (IN1.2).
+# Subtitle codecs whose text can be read directly. Image tracks are not in this set.
 TEXT_SUBTITLE_CODECS: frozenset[str] = frozenset(
     {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt"}
 )
 
-# The screen budget (FT5.9): three lines at most, graphics first and dialogue last.
+# The screen budget: three lines at most, graphics first and dialogue last.
 # Dialogue never grows because graphics shrank, and graphics never exceed two lines.
 MAX_DIALOGUE_LINES = 2
 MAX_GRAPHICS_LINES = 2
@@ -95,7 +95,7 @@ def _words(value: object, name: str) -> tuple[Word, ...]:
 class Word:
     """One recognized word with its own boundaries.
 
-    Word times are the source of truth for every cue edge (TR2.2, FT5.4); a segment's
+    Word times are the source of truth for every cue edge; a segment's
     own times are never allowed to set a cue.
     """
 
@@ -133,7 +133,7 @@ class Segment:
 
     `words` must lie inside the segment. A transcriber that gets a word outside its own
     segment must widen the segment to cover the word, because the word time is the
-    accurate one and dropping or clamping it would lose the boundary FT5.4 measures.
+    accurate one and dropping or clamping it would lose the boundary the cue edge needs.
     """
 
     id: int
@@ -142,7 +142,7 @@ class Segment:
     text: str
     words: tuple[Word, ...] = ()
     pass_index: int = PASS_ONE
-    # Who said it, when a turn identity is known (FT5.10). The producer is a later stage;
+    # Who said it, when a turn identity is known. The producer is a later stage;
     # the fit stage only consumes the value, and a segment without one is a valid segment.
     speaker: str | None = None
 
@@ -213,7 +213,7 @@ class Segment:
 
 @dataclass(frozen=True, slots=True)
 class Adjustment:
-    """A fit decision that changed a cue, kept so the QA report can count it (FT5.2)."""
+    """A fit decision that changed a cue, kept so the QA report can count it."""
 
     kind: AdjustmentKind
     cue_id: int
@@ -243,15 +243,15 @@ class Adjustment:
 
 @dataclass(frozen=True, slots=True)
 class Cue:
-    """A final, readable cue: one or more display lines inside one span (FT5.1, FT5.2)."""
+    """A final, readable cue: one or more display lines inside one span."""
 
     id: int
     start_ms: int
     end_ms: int
     lines: tuple[str, ...]
     adjustments: tuple[Adjustment, ...] = ()
-    # How many of `lines` are on-screen graphics. Graphics come first, dialogue last
-    # (FT5.11); 0 means the whole cue is dialogue.
+    # How many of `lines` are on-screen graphics. Graphics come first, dialogue last;
+    # 0 means the whole cue is dialogue.
     graphics_count: int = 0
 
     def __post_init__(self) -> None:
@@ -319,7 +319,7 @@ class Cue:
 
     @property
     def dialogue_lines(self) -> tuple[str, ...]:
-        """The spoken lines, always after the graphics lines (FT5.11)."""
+        """The spoken lines, always after the graphics lines."""
         return self.lines[self.graphics_count :]
 
     @property
@@ -329,7 +329,7 @@ class Cue:
     def shift(self, offset_ms: int) -> Cue:
         """Return a copy moved by the display offset, leaving the stored cue untouched.
 
-        FT5.7: the offset is applied at write time only. A shift that would put a cue
+        The offset is applied at write time only. A shift that would put a cue
         before zero is refused instead of written with a negative time.
         """
         _int(offset_ms, "offset_ms")
@@ -379,7 +379,7 @@ class Cue:
 
 @dataclass(frozen=True, slots=True)
 class Stream:
-    """One stream as ffprobe reported it (IN1.1, IN1.2).
+    """One stream as ffprobe reported it.
 
     `usable` is False for a subtitle stream the pipeline will not read, which in v1 means
     every image-based track (PGS, VobSub). Such a track is still listed.
@@ -433,10 +433,11 @@ class Stream:
 class Probe:
     """The ingest record: what the container holds and where its audio starts.
 
-    Both offsets are kept because IN1.1 asks for both. Only one of them is added to a
-    cue: the recognized audio begins at the audio stream's own start time, so adding
-    `format.start_time` as well would count the same offset twice on the MP4 edit-list
-    case the spec calls out.
+    Both offsets are kept because a container reports both. Only one of them is added to a
+    cue: the recognized audio begins at the audio stream's own start time, so the offset is
+    that start and never the container's. An MP4 edit list is one such case: it can delay
+    the audio stream alone, so the container start it reports and the audio stream's own
+    start differ, and only the audio stream's start belongs in the timing.
     """
 
     container: str
@@ -467,7 +468,7 @@ class Probe:
 
     @property
     def start_offset_ms(self) -> int:
-        """The offset every cue gains at write time (IN1.5, FT5.7)."""
+        """The offset every cue gains at write time."""
         return self.audio_start_time_ms
 
     @property
@@ -476,7 +477,7 @@ class Probe:
 
     @property
     def has_audio(self) -> bool:
-        """IN1.7: a file without this must be refused before any recognition."""
+        """A file without this must be refused before any recognition."""
         return self.audio_stream is not None
 
     @property
@@ -485,7 +486,7 @@ class Probe:
 
     @property
     def usable_subtitle_streams(self) -> tuple[Stream, ...]:
-        """Text subtitle tracks only: the ones the skip-recognition path may use (IN1.3)."""
+        """Text subtitle tracks only: the ones the skip-recognition path may use."""
         return tuple(
             stream
             for stream in self.subtitle_streams
@@ -539,7 +540,7 @@ class Probe:
 class JobConfig:
     """The job description: what to subtitle, into what, with which machine settings.
 
-    This is `job.json` (WK7.7). A missing required field raises `FieldError` naming the
+    This is `job.json`. A missing required field raises `FieldError` naming the
     field, so the worker can exit 2 with the name instead of a traceback.
     """
 

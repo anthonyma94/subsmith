@@ -5,10 +5,10 @@ recognition maths is tested without a model: the detector's resize and normalisa
 probability map turned into boxes, one line's boxes merged, the recognition crop resized to
 48 pixels and the CTC output decoded against the model's own character order.
 
-The constants are the model's own requirements, read from the pinned `inference.yml` files
-(OS10.6): detection resizes the long side to 960 and normalises BGR with the PP-OCR mean
-and standard deviation; the DB post-process thresholds at 0.3 and 0.6 and unclips by 1.5;
-recognition resizes to height 48 with the width capped at 320.
+The constants are the model's own requirements, read from the pinned `inference.yml` files.
+Detection resizes the long side to 960 and normalises BGR with the PP-OCR mean and standard
+deviation; the DB post-process thresholds at 0.3 and 0.6 and unclips by 1.5; recognition
+resizes to height 48 with the width capped at 320.
 """
 
 from __future__ import annotations

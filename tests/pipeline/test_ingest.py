@@ -1,9 +1,9 @@
 """Ingest: probe offsets, refuse files without audio, extract 16 kHz mono PCM.
 
-Named after the acceptance assertion each test protects: IN1.1 container, duration and
-both start offsets, IN1.2 subtitle tracks with codec and language, IN1.4 the shape and
-length of `audio.wav`, IN1.5 the recorded offset, IN1.6 a readable error naming the
-file and the ffprobe failure, IN1.7 a file with no audio refused before extraction.
+Each test is named after the behaviour it protects: the container, its duration and both
+start offsets; subtitle tracks with codec and language; the shape and length of
+`audio.wav`; the recorded offset; a readable error naming the file and the ffprobe
+failure; a file with no audio refused before extraction.
 
 Unit tests drive a fake runner built from ffprobe-shaped JSON. The integration tests
 generate media at run time with `ffmpeg -f lavfi`; no binary media is committed.
@@ -33,7 +33,7 @@ from subsmith.pipeline.ingest import (
 FFMPEG_PREFIX = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
 
 
-# --- ffprobe-shaped payloads -----------------------------------------------------------
+# --- ffprobe-shaped payloads ----------------------------------------------------------
 
 
 def stream(
@@ -144,7 +144,7 @@ def prober(tmp_path: Path) -> tuple[Path, Path]:
     return source, tmp_path / "job"
 
 
-# --- IN1.1 and IN1.5: offsets and stream table -----------------------------------------
+# --- offsets and the stream table -----------------------------------------------------
 
 
 def test_probe_records_format_and_audio_offsets(tmp_path: Path) -> None:
@@ -193,7 +193,7 @@ def test_probe_falls_back_to_the_audio_stream_duration(tmp_path: Path) -> None:
     assert probe.format_start_time_ms == 0
 
 
-# --- IN1.2: subtitle tracks -------------------------------------------------------------
+# --- subtitle tracks ------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -245,7 +245,7 @@ def test_probe_marks_image_subtitle_tracks_unusable(tmp_path: Path) -> None:
     assert [s.index for s in probe.usable_subtitle_streams] == [2]
 
 
-# --- IN1.6 and IN1.7: refusals ----------------------------------------------------------
+# --- refusals -------------------------------------------------------------------------
 
 
 def test_a_file_with_no_audio_stream_is_refused_before_extraction(tmp_path: Path) -> None:
@@ -308,7 +308,7 @@ def test_an_unusable_input_is_refused_naming_the_file(
         assert fragment in message
 
 
-# --- IN1.4: the extraction command and its verification --------------------------------
+# --- the extraction command and its verification --------------------------------------
 
 
 def test_extraction_takes_the_first_audio_stream_and_trims_nothing(tmp_path: Path) -> None:
@@ -388,7 +388,7 @@ def test_extraction_output_that_does_not_match_the_source_is_refused(
     assert not list(job_dir.glob("*.part"))
 
 
-# --- Integration: media generated at run time ------------------------------------------
+# --- Integration: media generated at run time -----------------------------------------
 
 
 def run_ffmpeg(*args: str) -> None:

@@ -2,8 +2,8 @@
 
 The job-facing entry point is `run_onscreen`. It returns the cards and the QA block the
 job merges into `qa.json`: the frames read, the fragments the classifier discarded, the
-attribution texts it set aside, and any note that explains an empty file (OS10.5,
-OS10.9). With `engine = "off"` nothing is read at all and the file is an empty list.
+attribution texts it set aside, and any note that explains an empty file. With
+`engine = "off"` nothing is read at all and the file is an empty list.
 """
 
 from __future__ import annotations
@@ -28,12 +28,12 @@ ENGINES: tuple[EngineName, ...] = ("local", "llm", "off")
 
 ENGINE_OFF_NOTE = (
     "onscreen engine is off: no frame was read, so onscreen.json is an empty list "
-    "and the picture's text is missing from this job (OS10.5)"
+    "and the picture's text is missing from this job"
 )
 
 CPU_PROVIDER_NOTE = (
     "onscreen ran on the CPU execution provider: no CUDA provider loaded, so every frame "
-    "was read on the CPU (OS10.6)"
+    "was read on the CPU"
 )
 
 
@@ -77,12 +77,12 @@ class OnscreenResult:
 
 
 def translated_cards(cards: Sequence[Card]) -> tuple[Card, ...]:
-    """The cards that go to translation: everything except an attribution (OS10.9)."""
+    """The cards that go to translation: everything except an attribution."""
     return tuple(card for card in cards if card.kind != "attribution")
 
 
 def attribution_cards(cards: Sequence[Card]) -> tuple[Card, ...]:
-    """The cards kept on file but kept out of the translated set (OS10.9)."""
+    """The cards kept on file but kept out of the translated set."""
     return tuple(card for card in cards if card.kind == "attribution")
 
 
@@ -114,8 +114,8 @@ def run_onscreen(
     """Read the picture's text into `onscreen.json` and return what it found.
 
     `segments` is speech recognition's output for the same video: it is what a caption
-    fragment is compared against (OS10.3). `profile` is the source language profile, which
-    supplies the attribution rule (OS10.9). `frames` is the seam the real extractor sits
+    fragment is compared against. `profile` is the source language profile, which
+    supplies the attribution rule. `frames` is the seam the real extractor sits
     behind, and `ocr` the engine; both are required for `local` and `llm` and ignored for
     `off`.
     """

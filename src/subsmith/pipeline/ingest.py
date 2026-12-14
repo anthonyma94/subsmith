@@ -1,9 +1,8 @@
 """Ingest: probe a container, refuse silence, extract 16 kHz mono PCM.
 
-This stage turns one local file into the pair every later stage reads: `probe.json`
-(IN1.1, IN1.2, IN1.5) and `audio.wav` (IN1.4). A file that cannot be read, or that
-carries no audio, fails here with a message naming the file and the tool's own error,
-before any recognition is attempted (IN1.6, IN1.7).
+This stage turns one local file into the pair every later stage reads: `probe.json` and
+`audio.wav`. A file that cannot be read, or that carries no audio, fails here with a
+message naming the file and the tool's own error, before any recognition is attempted.
 
 ffprobe and ffmpeg run through `Runner`, so every decision this module makes is
 testable without either binary on disk; `SubprocessRunner` is the only place that
@@ -51,7 +50,7 @@ class ProbeError(IngestError):
 
 
 class NoAudioStreamError(IngestError):
-    """IN1.7: the file carries no audio stream, so there is nothing to recognize."""
+    """The file carries no audio stream, so there is nothing to recognize."""
 
 
 class ExtractionError(IngestError):
@@ -86,7 +85,7 @@ class SubprocessRunner:
 
 @dataclass(frozen=True, slots=True)
 class AudioFile:
-    """What `audio.wav` turned out to be, measured after extraction (IN1.4)."""
+    """What `audio.wav` turned out to be, measured after extraction."""
 
     path: Path
     codec_name: str
@@ -105,7 +104,7 @@ class IngestResult:
 
 
 def probe_argv(source: Path) -> list[str]:
-    """IN1.1: one ffprobe call that reports the format and every stream."""
+    """One ffprobe call that reports the format and every stream."""
     return [
         FFPROBE,
         "-v",
@@ -119,7 +118,7 @@ def probe_argv(source: Path) -> list[str]:
 
 
 def extract_argv(source: Path, audio_index: int, output: Path) -> list[str]:
-    """IN1.4: one pass, the audio stream only, 16 kHz mono s16le, no filters."""
+    """One pass, the audio stream only, 16 kHz mono s16le, no filters."""
     return [
         FFMPEG,
         "-nostdin",
@@ -262,7 +261,7 @@ def _parse_probe(
     device: str,
     model: str,
 ) -> Probe:
-    """IN1.1 and IN1.2: the container, its duration, and the whole stream table."""
+    """The container, its duration, and the whole stream table."""
     fmt = _format_of(payload, source)
     format_name = fmt.get("format_name")
     if not isinstance(format_name, str) or not format_name.strip():
@@ -282,7 +281,7 @@ def _parse_probe(
         codec_type = _token(raw.get("codec_type"), "unknown")
         codec_name = _token(raw.get("codec_name"), "unknown")
         start_ms = _seconds_to_ms(raw.get("start_time"), f"stream {index} start_time", source)
-        # IN1.2: an image-based subtitle track is listed, and marked unusable.
+        # An image-based subtitle track is listed, and marked unusable.
         usable = codec_type != "subtitle" or codec_name in TEXT_SUBTITLE_CODECS
         streams.append(
             Stream(
@@ -345,7 +344,7 @@ def _verify_audio(
     source: Path,
     expected_duration_ms: int | None,
 ) -> AudioFile:
-    """IN1.4: refuse anything ffmpeg wrote that is not 16 kHz mono s16le WAV."""
+    """Refuse anything ffmpeg wrote that is not 16 kHz mono s16le WAV."""
     raw_audio: Mapping[str, Any] | None = None
     for raw in _streams_of(payload, output):
         if isinstance(raw, Mapping) and raw.get("codec_type") == "audio":
@@ -468,8 +467,8 @@ def ingest(
 ) -> IngestResult:
     """Build a job directory: `probe.json` and `audio.wav`, in that trust order.
 
-    Order matters. The file is probed and refused before any extraction (IN1.7), the
-    audio is extracted and verified before `probe.json` is written, and `probe.json`
+    Order matters. The file is probed and refused before any extraction; the audio is
+    extracted and verified before `probe.json` is written, and `probe.json`
     commits the pair: if it exists, the `audio.wav` beside it passed verification.
     `device` and `model` are the recognition settings the caller recorded in
     `job.json`; ingest does not choose them.

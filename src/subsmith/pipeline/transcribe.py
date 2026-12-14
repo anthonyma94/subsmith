@@ -61,7 +61,7 @@ def cuda_device_count() -> int:
 
 
 def resolve_device(requested: str, *, cuda_devices: int | None = None) -> str:
-    """TR2.5: keep an explicit device, and turn `auto` into what the machine has."""
+    """Keep an explicit device, and turn `auto` into what the machine has."""
     if requested not in DEVICES:
         raise ValueError(f"device must be one of {', '.join(DEVICES)}, got {requested!r}")
     if requested != "auto":
@@ -71,7 +71,7 @@ def resolve_device(requested: str, *, cuda_devices: int | None = None) -> str:
 
 
 def _milliseconds(seconds: Any) -> int:
-    """TR2.2: word and segment times are whole milliseconds from the first sample."""
+    """Word and segment times are whole milliseconds from the first sample."""
     return round(float(seconds) * _MILLI)
 
 
@@ -199,7 +199,7 @@ class FasterWhisperTranscriber:
                 f" times: {text!r}"
             )
         if words:
-            # TR2.2: the word is the accurate boundary, so a segment that misses one is
+            # The word is the accurate boundary, so a segment that misses one is
             # widened to cover it rather than having the word clamped or dropped.
             start_ms = min(start_ms, words[0].start_ms)
             end_ms = max(end_ms, words[-1].end_ms)

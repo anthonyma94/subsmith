@@ -1,9 +1,9 @@
 """Glossary: the hidden working file that keeps names consistent across a job.
 
-Generated after the first recognition pass, used as hotwords for the second
-(GL3.1, TR2.6), injected into every translation prompt (GL3.3) and audited against the
-finished cues (GL3.4). It is also loaded and extended rather than replaced, so a re-run
-of the same job inherits the rows already in the file (GL3.2).
+Generated after the first recognition pass, it feeds the second pass as hotwords, is
+injected into every translation prompt, and is audited against the finished cues. It is
+also loaded and extended rather than replaced, so a re-run of the same job inherits the
+rows already in the file.
 
 Candidate extraction is one endpoint call after pass one: it nominates the names, places,
 works, dishes and recurring terms whose English rendering has to stay consistent, with a
@@ -113,12 +113,12 @@ class Glossary:
 
     @property
     def hotwords(self) -> tuple[str, ...]:
-        """Every source term, whether or not it has a target (TR2.6)."""
+        """Every source term, whether or not it has a target."""
         return tuple(entry.source_term for entry in self.entries)
 
     @property
     def pairs(self) -> tuple[tuple[str, str], ...]:
-        """Only rows with a rendering: a context-only row is not an instruction (GL3.3)."""
+        """Only rows with a rendering: a context-only row is not an instruction."""
         return tuple(
             (entry.source_term, entry.target_term) for entry in self.entries if entry.target_term
         )
@@ -152,7 +152,7 @@ def merge_glossary(
     *,
     transcript: str,
 ) -> Glossary:
-    """Append literal terms without touching a row that already exists (GL3.2).
+    """Append literal terms without touching a row that already exists.
 
     A term is normalised to NFC and deduplicated casefolded, so two spellings of one word
     do not become two rows. The literal check is what makes an endpoint answer safe: a term
@@ -187,7 +187,7 @@ def merge_glossary(
 
 
 def write_glossary(path: Path, glossary: Glossary) -> Path:
-    """Write the BOM-prefixed header and one escaped row per term, atomically (GL3.1)."""
+    """Write the BOM-prefixed header and one escaped row per term, atomically."""
     destination = Path(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
     rows = ["\t".join(HEADER)]
@@ -212,7 +212,7 @@ def write_glossary(path: Path, glossary: Glossary) -> Path:
 
 
 def load_glossary(path: Path) -> Glossary:
-    """Read a glossary file, or return an empty one when it does not exist (GL3.6)."""
+    """Read a glossary file, or return an empty one when it does not exist."""
     source = Path(path)
     if not source.is_file():
         return Glossary()

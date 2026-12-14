@@ -1,4 +1,4 @@
-"""`scripts/fetch_models.sh`: a checkout wrapper over the same install the app runs (OS10.7).
+"""`scripts/fetch_models.sh`: a checkout wrapper over the same install the app runs.
 
 The script keeps its contract: it installs the pinned files, refuses a sha256 mismatch,
 serves a verified file from cache without downloading it again, and prints the directory an

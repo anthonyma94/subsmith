@@ -1,4 +1,4 @@
-"""OS10.3: a fragment that repeats what the recogniser heard is not a card.
+"""A fragment that repeats what the recogniser heard is not a card.
 
 Case, spaces and punctuation are dropped on both sides before comparing, because OCR and
 speech recognition disagree about exactly those and almost never about the words. A
@@ -6,7 +6,7 @@ fragment equal to the speech heard in the same second is a dialogue caption and 
 discarded: speech recognition already carries that text. A fragment whose words merely appear inside
 a longer segment is on-screen content of its own, so it stays.
 
-Attribution is the other side of the same question (OS10.9): a card that credits someone.
+Attribution is the other side of the same question: a card that credits someone.
 What counts as a credit is language data, so the rule comes from the source profile and
 this module holds no vocabulary of its own.
 """
@@ -72,7 +72,7 @@ def is_dialogue_caption(
 
 
 def is_attribution(text: str, rules: Attribution | None) -> bool:
-    """True when the card opens with a credit label from the source profile (OS10.9).
+    """True when the card opens with a credit label from the source profile.
 
     A source language with no attribution rule has no credits to set aside, so every card
     is content. The rule itself, and the vocabulary behind it, lives with the profile.

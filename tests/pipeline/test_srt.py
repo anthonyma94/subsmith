@@ -1,9 +1,9 @@
 """SRT output: atomic, sequential, well-formed, and never silently overwritten.
 
-Named after the acceptance assertion each test protects: OUT6.1 a strict reader accepts
-every block, OUT6.2 sequential indices and strictly increasing times, OUT6.3 the existing
-file and its `.bak`, OUT6.6 hours past 99, plus FT5.7 (the display offset applies to the
-written copy only) and the atomic-write promise from the design doc.
+Each test is named after the behaviour it protects: a strict reader accepts every block;
+sequential indices and strictly increasing times; the existing file and its `.bak`; hours
+past 99; the display offset applying to the written copy only; and the atomic write that
+never leaves a half-written file behind.
 
 Every test writes only inside pytest's `tmp_path`.
 """
@@ -69,7 +69,7 @@ def parse_srt(text: str) -> list[tuple[int, str, str, list[str]]]:
         (0, "00:00:00,000"),
         (61_001, "00:01:01,001"),
         (3_600_000, "01:00:00,000"),
-        # OUT6.6: a 100 hour cue is 360,000,000 ms and must not be wrapped or truncated.
+        # A 100 hour cue is 360,000,000 ms and must not be wrapped or truncated.
         (360_000_000, "100:00:00,000"),
         (360_002_345, "100:00:02,345"),
     ],
@@ -87,7 +87,7 @@ def test_render_writes_the_expected_bytes() -> None:
 
 
 def test_indices_are_sequential_from_one_and_times_never_overlap() -> None:
-    # OUT6.2. Cue ids are not the index; the writer numbers blocks itself.
+    # Cue ids are not the index; the writer numbers blocks itself.
     cues = [
         cue(10, 0, 1_000, "first"),
         cue(20, 1_000, 2_000, "second"),
@@ -108,7 +108,7 @@ def test_indices_are_sequential_from_one_and_times_never_overlap() -> None:
 
 
 def test_display_offset_shifts_the_written_copy_only() -> None:
-    # FT5.7: the stored cue keeps its unshifted values.
+    # The stored cue keeps its unshifted values.
     original = cue(1, 1_000, 2_000, "shifted at write")
     text = render_srt([original], offset_ms=500)
     assert original.start_ms == 1_000
@@ -153,7 +153,7 @@ def test_write_keeps_utf8_text_intact(tmp_path: Path) -> None:
 
 
 def test_existing_file_is_not_overwritten_without_the_flag(tmp_path: Path) -> None:
-    # OUT6.3. The refusal comes before anything is written, and no `.bak` appears.
+    # The refusal comes before anything is written, and no `.bak` appears.
     target = tmp_path / "episode.en.srt"
     target.write_text("keep me\n", encoding="utf-8")
     with pytest.raises(SrtExistsError):
@@ -164,7 +164,7 @@ def test_existing_file_is_not_overwritten_without_the_flag(tmp_path: Path) -> No
 
 
 def test_overwrite_keeps_the_previous_file_as_bak(tmp_path: Path) -> None:
-    # OUT6.3. The old bytes survive in `.bak`, the new cue set is in the target.
+    # The old bytes survive in `.bak`, the new cue set is in the target.
     target = tmp_path / "episode.en.srt"
     target.write_text("old bytes\n", encoding="utf-8")
     write_srt([cue(1, 0, 1_000, "new")], target, overwrite=True)
