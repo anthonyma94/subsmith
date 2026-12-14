@@ -166,7 +166,7 @@ def test_probe_json_records_the_device_and_model_that_ran(source: Path, tmp_path
 def test_probe_json_names_the_device_that_was_chosen_not_the_one_requested(
     source: Path, tmp_path: Path
 ) -> None:
-    # TR2.5: the file records what ran. A job asking for `auto` on a machine without CUDA
+    # The file records what ran. A job asking for `auto` on a machine without CUDA
     # must read `cpu`; `auto` in the file would be the request echoed back, not an answer.
     raw = SimpleNamespace(
         start=0.0,
@@ -249,7 +249,7 @@ def test_a_pass_two_disagreement_keeps_the_pass_two_spelling() -> None:
 def test_pass_two_spells_one_glossary_name_the_same_way_in_every_segment(
     source: Path, tmp_path: Path
 ) -> None:
-    # TR2.6: the glossary pass is there so one name reads one way everywhere. Pass one
+    # The glossary pass is there so one name reads one way everywhere. Pass one
     # hears it two ways; pass two, given the term as a hotword, writes it the same in both
     # segments, and the merged transcript carries no trace of either mishearing.
     job = make_job(source, tmp_path)
@@ -331,7 +331,7 @@ def test_the_overwrite_flag_preserves_the_previous_file_as_bak(
 def test_a_silent_fixture_yields_no_segments_and_fails_by_name_before_any_output(
     source: Path, tmp_path: Path
 ) -> None:
-    # TR2.4: recognition returned nothing, so there is no segment and no cue. The job names
+    # Recognition returned nothing, so there is no segment and no cue. The job names
     # the cause and stops before it writes a file a person could mistake for a subtitle.
     job = make_job(source, tmp_path)
     with pytest.raises(EmptyTranscriptError, match=r"input\.mkv"):

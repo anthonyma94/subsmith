@@ -7,11 +7,11 @@ from pass one, `translate_segments` chunks and validates against a canned transl
 fit stage shapes the cues and the writer applies the offset.
 
 Two fixtures, both generated here and never committed. A 30 second mp4 from espeak-ng
-proves a job end to end with the tiny model, and a 10 second silent mp4 proves TR2.4
-against `large-v3`, the job default: speech-free audio must reach the empty-output error
-and write no subtitle. Translation is the only faked stage. The model is loaded from the
-local Hugging Face cache with `local_files_only`, so a run that would have reached the
-network fails instead of passing quietly.
+proves a job end to end with the tiny model, and a 10 second silent mp4 proves the
+empty-output path against `large-v3`, the job default: speech-free audio has to reach
+the empty-output error and write no subtitle. Translation is the only faked stage. The
+model is loaded from the local Hugging Face cache with `local_files_only`, so a run that
+would have reached the network fails instead of passing quietly.
 
 Provisioning, once per machine (the `NOT cached` failure names this too):
 
@@ -51,7 +51,8 @@ FIXTURE_SECONDS = 30
 MODEL_NAME = "tiny"
 MODEL_REPO = "Systran/faster-whisper-tiny"
 
-# The job default, and the model the finding was measured on: it hears words in silence.
+# The job default, and the model the measurement below was taken on: it hears words in
+# silence.
 JOB_MODEL = "large-v3"
 JOB_MODEL_REPO = "Systran/faster-whisper-large-v3"
 SILENT_SECONDS = 10
@@ -433,13 +434,13 @@ def test_a_thirty_second_video_becomes_a_clean_srt_on_cpu(
     assert len(translated["translations"]) == len(result.segments)
 
 
-# --- TR2.4 against the job default, on silence ----------------------------------------
+# --- silence against the job default --------------------------------------------------
 
 
 def test_a_silent_video_yields_no_segments_and_the_empty_output_error(
     silent_video: Path, tmp_path: Path
 ) -> None:
-    # TR2.4: the job default, large-v3, hears words in silence. Measured with no filter,
+    # The job default, large-v3, hears words in silence. Measured with no filter,
     # this fixture came back with one fabricated but word-timed segment (no_speech_prob
     # 0.8152, avg_logprob -0.3088, five words) and run_job wrote an SRT from it, so the
     # empty path has to be proven against the real recognizer, not an injected empty list.
@@ -447,7 +448,7 @@ def test_a_silent_video_yields_no_segments_and_the_empty_output_error(
         weights = cached_weights(JOB_MODEL_REPO)
     except Exception:
         pytest.skip(
-            f"the {JOB_MODEL} weights are not cached; the TR2.4 proof runs the job default."
+            f"the {JOB_MODEL} weights are not cached; this proof runs the job default."
             f" Provision them with: {provision_command(JOB_MODEL_REPO)}"
         )
     job = JobConfig(

@@ -181,7 +181,7 @@ def test_silence_has_no_onset(tmp_path: Path) -> None:
     assert first_speech_onset_ms(path) is None
 
 
-# --- TR2.1, TR2.3: the written segments.json ------------------------------------------
+# --- the written segments.json --------------------------------------------------------
 
 
 def written_records(directory: Path) -> list[dict]:
@@ -190,7 +190,7 @@ def written_records(directory: Path) -> list[dict]:
 
 
 def test_segments_json_validates_against_the_segment_schema(tmp_path: Path) -> None:
-    # TR2.1: the file is the record of what was recognized, so every entry has to satisfy
+    # The file is the record of what was recognized, so every entry has to satisfy
     # the segment schema: an ordered span, and words inside it. `Segment.from_dict` is the
     # schema; a record it refuses would be one a later stage cannot read back.
     write_artifacts(tmp_path, segments=SEGMENTS, cues=())
@@ -199,7 +199,7 @@ def test_segments_json_validates_against_the_segment_schema(tmp_path: Path) -> N
     assert [Segment.from_dict(record) for record in records] == list(SEGMENTS)
     for record in records:
         assert record["start_ms"] <= record["end_ms"]
-        assert record["words"], "a non-empty segment carries its word times (TR2.2)"
+        assert record["words"], "a non-empty segment carries its word times"
         assert all(
             record["start_ms"] <= word["start_ms"] and word["end_ms"] <= record["end_ms"]
             for word in record["words"]
@@ -207,7 +207,7 @@ def test_segments_json_validates_against_the_segment_schema(tmp_path: Path) -> N
 
 
 def test_segments_json_keeps_the_pass_that_produced_each_segment(tmp_path: Path) -> None:
-    # TR2.3: the recorder field is per segment, so a person reading the file can tell a raw
+    # The recorder field is per segment, so a person reading the file can tell a raw
     # pass-one line from a line the glossary pass rewrote.
     segments = (SEGMENTS[0], replace(SEGMENTS[1], pass_index=PASS_TWO))
     write_artifacts(tmp_path, segments=segments, cues=())

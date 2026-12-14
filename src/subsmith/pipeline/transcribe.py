@@ -1,9 +1,9 @@
 """Transcribe: faster-whisper behind the `Transcriber` protocol.
 
-The adapter owns four decisions a real run depends on: which device it resolves to
-(TR2.5), how the recognizer's float seconds become the word times every cue edge derives
-from (TR2.2), what it asks the model for (beam, word timestamps, the glossary as hotwords
-on the second pass, TR2.6), and that speech-free audio produces no segment at all (TR2.4).
+The adapter owns four decisions a real run depends on: which device it resolves to,
+how the recognizer's float seconds become the word times every cue edge derives from,
+what it asks the model for (beam, word timestamps, the glossary as hotwords on the
+second pass), and that speech-free audio produces no segment at all.
 
 Nothing else in the pipeline imports `faster_whisper`: the package is imported on first
 use, only when no model factory was injected, so `make check` needs neither weights nor
@@ -30,7 +30,7 @@ CUDA_COMPUTE_TYPE = "float16"
 DEFAULT_CPU_THREADS = 8
 BEAM_SIZE = 5
 
-# TR2.4: speech-free audio must yield no segment. Measured on `large-v3`, the job default:
+# Speech-free audio has to yield no segment. Measured on `large-v3`, the job default:
 # digital silence, white noise at -50 and -40 dBFS and a 440 Hz tone each came back with
 # one fabricated but word-timed segment whose own confidence was high (avg_logprob -0.31
 # to -0.50), so the recognizer's `no_speech_threshold` cannot be the witness: its skip rule
@@ -157,7 +157,7 @@ class FasterWhisperTranscriber:
             # Off for the raw pass: a repeated line feeds itself back into the next window.
             condition_on_previous_text=False,
             hotwords=", ".join(terms) if terms else None,
-            # TR2.4: voice-activity detection drops non-speech before the decoder runs, so
+            # Voice-activity detection drops non-speech before the decoder runs, so
             # a silent or music-only file cannot come back with a fabricated segment.
             vad_filter=VAD_FILTER,
         )
@@ -191,7 +191,7 @@ class FasterWhisperTranscriber:
         start_ms = _milliseconds(getattr(raw, "start", 0.0))
         end_ms = _milliseconds(getattr(raw, "end", 0.0))
         if text and not words:
-            # TR2.2: a cue edge comes from a word time, so a segment the recognizer timed
+            # A cue edge comes from a word time, so a segment the recognizer timed
             # but did not word-time cannot be carried: the only times it has are the ones
             # the fit stage must not use.
             raise TranscriptionError(

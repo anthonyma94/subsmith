@@ -222,7 +222,7 @@ def test_build_falls_back_to_the_source_text_when_a_translation_is_missing() -> 
 
 
 def test_fit_takes_the_cue_edges_from_the_words_not_the_segment() -> None:
-    # TR2.2, FT5.4: the segment ends 700 ms after its last word; the cue must not carry
+    # The segment ends 700 ms after its last word; the cue must not carry
     # that. A segment that also starts before its first word is the same claim at the
     # other edge, so both are asserted here: the words are the measurement.
     source = segment(1, "You came early.", EARLY_WORDS, end_ms=2800)
@@ -237,7 +237,7 @@ def test_fit_takes_the_cue_edges_from_the_words_not_the_segment() -> None:
 
 
 def test_build_refuses_a_segment_that_carries_no_word_times() -> None:
-    # TR2.2: a cue edge that does not come from a word is the drift FT5.4 measures, so a
+    # A cue edge that does not come from a word is the drift between cues and words, so a
     # segment with a span but no words stops the fit instead of being given one.
     bare = Segment(id=1, start_ms=1200, end_ms=2100, text="You came early.")
     with pytest.raises(FitError, match="no word times"):
