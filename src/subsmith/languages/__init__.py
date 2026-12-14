@@ -1,6 +1,7 @@
 """The languages package: profile models, the shipped profiles and the registry."""
 
 from subsmith.languages.attribution import Attribution, WordAttribution
+from subsmith.languages.marker import MarkerSource, MarkerVerdict, resolve_marker
 from subsmith.languages.profile import (
     Codes,
     CueSettings,
@@ -21,6 +22,8 @@ __all__ = [
     "LanguagePair",
     "LanguageProfile",
     "LanguageRegistry",
+    "MarkerSource",
+    "MarkerVerdict",
     "ProfileError",
     "PromptRules",
     "Tag",
@@ -28,4 +31,5 @@ __all__ = [
     "WordAttribution",
     "load_pair",
     "require_role_fragments",
+    "resolve_marker",
 ]

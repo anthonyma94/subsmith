@@ -16,7 +16,7 @@ PROFILE = LanguageProfile(
     name="English",
     prompt=PromptRules(target_rules=TARGET_RULES),
     cue=CUE_DEFAULTS,
-    codes=Codes(),
+    codes=Codes(aliases=("eng",)),
     attribution=WordAttribution(words=LATIN_CREDIT_WORDS),
     # A CPU only machine takes the dedicated mobile recogniser; an accelerator takes the
     # multilingual server recogniser, which is the larger ch/en/ja build.
