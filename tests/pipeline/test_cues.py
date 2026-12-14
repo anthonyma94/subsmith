@@ -1,11 +1,11 @@
 """Fit: word times plus translated text become readable, non-overlapping cues.
 
-Each test is named after the behaviour it protects: no overlap and a positive duration;
-the line budget or a logged trim; a merge's outer word edges; an untouched cue within
-200 ms of its first and last word; the display offset as a write-time concern, not a fit
-concern; plus the fit chain's own rules (split only inside a real pause, extend only into
-silence, condense only when it keeps digits and glossary terms, trim as the last resort
-that never moves a time).
+Named after the acceptance assertion each test protects: FT5.1 no overlap and a positive
+duration, FT5.2 the line budget or a logged trim, FT5.3 a merge's outer word edges,
+FT5.4 an untouched cue within 200 ms of its first and last word, FT5.7 the display offset
+is a write-time concern, plus the fit chain's own rules (split only inside a real pause,
+extend only into silence, condense only when it keeps digits and glossary terms, trim as
+the last resort that never moves a time).
 
 All fixtures are literal; nothing here reads the network, a model, Qt or ffmpeg.
 """
@@ -19,6 +19,7 @@ import pytest
 from subsmith.pipeline.cues import (
     CueDraft,
     CuePolicy,
+    FitError,
     build_drafts,
     condense,
     extend,
@@ -28,8 +29,8 @@ from subsmith.pipeline.cues import (
 )
 from subsmith.pipeline.types import MAX_DIALOGUE_LINES, Segment, Word
 
-# The English profile's values, expressed only as data: nothing in the module under test
-# knows this is English.
+# The English defaults from the design doc, expressed only as data: nothing in the
+# module under test knows this is English.
 POLICY = CuePolicy(
     max_chars_per_line=42,
     max_cps=21.0,
@@ -214,18 +215,33 @@ def test_wrap_breaks_a_token_that_is_wider_than_the_line() -> None:
 
 
 def test_build_falls_back_to_the_source_text_when_a_translation_is_missing() -> None:
-    # A chunk that failed permanently still produces a cue, in the source language.
+    # XL4.6: a chunk that failed permanently still produces a cue, in the source language.
     source = segment(1, "You came early.", EARLY_WORDS)
     drafts = build_drafts([source], {})
     assert drafts[0].text == "You came early."
 
 
 def test_fit_takes_the_cue_edges_from_the_words_not_the_segment() -> None:
-    # The segment ends 700 ms after its last word; the cue must not carry that.
+    # The segment ends 700 ms after its last word; the cue must not carry
+    # that. A segment that also starts before its first word is the same claim at the
+    # other edge, so both are asserted here: the words are the measurement.
     source = segment(1, "You came early.", EARLY_WORDS, end_ms=2800)
-    result = fit_cues([source], {1: "You came early."}, POLICY)
-    cue = result.cues[0]
-    assert (cue.start_ms, cue.end_ms) == (EARLY_WORDS[0].start_ms, EARLY_WORDS[-1].end_ms)
+    wide = Segment(id=2, start_ms=0, end_ms=9000, text="You came early.", words=EARLY_WORDS)
+    assert (wide.start_ms, wide.end_ms) == (0, 9000)
+    for candidate in (source, wide):
+        cue = fit_cues([candidate], {candidate.id: "You came early."}, POLICY).cues[0]
+        assert (cue.start_ms, cue.end_ms) == (
+            EARLY_WORDS[0].start_ms,
+            EARLY_WORDS[-1].end_ms,
+        )
+
+
+def test_build_refuses_a_segment_that_carries_no_word_times() -> None:
+    # A cue edge that does not come from a word is the drift between cues and words, so a
+    # segment with a span but no words stops the fit instead of being given one.
+    bare = Segment(id=1, start_ms=1200, end_ms=2100, text="You came early.")
+    with pytest.raises(FitError, match="no word times"):
+        fit_cues([bare], {1: "You came early."}, POLICY)
 
 
 def test_build_sorts_by_word_start_and_clamps_an_overlap_by_moving_only_the_end() -> None:
@@ -250,7 +266,7 @@ def test_build_sorts_by_word_start_and_clamps_an_overlap_by_moving_only_the_end(
 
 
 def test_merge_takes_the_earliest_word_start_and_latest_word_end() -> None:
-    # The left draft's end was extended into silence; the merge must use words.
+    # FT5.3. The left draft's end was extended into silence; the merge must use words.
     left = draft(
         7,
         "Yes.",
@@ -381,8 +397,8 @@ def test_condense_accepts_a_shorter_candidate_that_keeps_digits_and_terms() -> N
 @pytest.mark.parametrize(
     "candidate",
     [
-        "It costs forty dollars and Subsmith stays.",  # loses "42"
-        "It costs 42 dollars and the company stays.",  # loses "Subsmith"
+        "It costs forty dollars and Subsmith stays.",  # FT5.6: loses "42"
+        "It costs 42 dollars and the company stays.",  # FT5.6: loses "Subsmith"
         DIGIT_TEXT,  # not shorter
         "   ",  # nothing left to show
     ],
@@ -412,7 +428,7 @@ def test_fit_condenses_before_it_trims() -> None:
 
 
 def test_trim_is_the_last_resort_and_is_logged() -> None:
-    # The line budget is met, the cut is not silent, and no time moved.
+    # FT5.2: the line budget is met, the cut is not silent, and no time moved.
     source = segment(1, LONG_TEXT, LONG_WORDS)
     result = fit_cues([source], {1: LONG_TEXT}, POLICY)
     cue = result.cues[0]
@@ -447,7 +463,7 @@ def test_fit_keeps_the_numbers_when_a_condense_is_rejected() -> None:
 
 
 def test_fit_produces_no_overlap_and_a_positive_duration_for_every_cue() -> None:
-    # One cue is extended, one is split, one is short and merged.
+    # FT5.1. One cue is extended, one is split, one is short and merged.
     sources = [
         segment(1, "Yes.", (word("Yes.", 0, 300),)),
         segment(2, "No.", (word("No.", 320, 900),)),
@@ -466,7 +482,7 @@ def test_fit_produces_no_overlap_and_a_positive_duration_for_every_cue() -> None
 
 
 def test_fit_keeps_untouched_cues_within_200_ms_of_their_words() -> None:
-    # This cue fits on arrival, so it carries no adjustment and must keep word edges.
+    # FT5.4. This cue fits on arrival, so it carries no adjustment and must keep word edges.
     source = segment(1, "You came early.", EARLY_WORDS)
     result = fit_cues([source], {1: "You came early."}, POLICY)
     cue = result.cues[0]

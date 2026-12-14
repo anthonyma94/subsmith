@@ -1,9 +1,9 @@
 """Transcribe: faster-whisper behind the `Transcriber` protocol.
 
-The adapter owns three decisions a real run depends on: which device it resolves to,
+The adapter owns four decisions a real run depends on: which device it resolves to,
 how the recognizer's float seconds become the word times every cue edge derives from,
-and what it asks the model for (beam, word timestamps, and the glossary as hotwords on
-the second pass).
+what it asks the model for (beam, word timestamps, the glossary as hotwords on the
+second pass), and that speech-free audio produces no segment at all.
 
 Nothing else in the pipeline imports `faster_whisper`: the package is imported on first
 use, only when no model factory was injected, so `make check` needs neither weights nor
@@ -30,6 +30,17 @@ CUDA_COMPUTE_TYPE = "float16"
 DEFAULT_CPU_THREADS = 8
 BEAM_SIZE = 5
 
+# Speech-free audio has to yield no segment. Measured on `large-v3`, the job default:
+# digital silence, white noise at -50 and -40 dBFS and a 440 Hz tone each came back with
+# one fabricated but word-timed segment whose own confidence was high (avg_logprob -0.31
+# to -0.50), so the recognizer's `no_speech_threshold` cannot be the witness: its skip rule
+# fires only when the log-probability is poor as well. Silero VAD is a second model that
+# decides before decoding, and it ships inside the package
+# (`faster_whisper/assets/silero_vad_v6.onnx`), so nothing is fetched at run time and the
+# offline suite can rely on it. On speech it changed nothing: three fixtures kept the same
+# segments, text, word times and probabilities with the filter on.
+VAD_FILTER = True
+
 _MILLI = 1000
 
 
@@ -50,7 +61,7 @@ def cuda_device_count() -> int:
 
 
 def resolve_device(requested: str, *, cuda_devices: int | None = None) -> str:
-    """Keep an explicit device, and turn `auto` into what the machine has."""
+    """TR2.5: keep an explicit device, and turn `auto` into what the machine has."""
     if requested not in DEVICES:
         raise ValueError(f"device must be one of {', '.join(DEVICES)}, got {requested!r}")
     if requested != "auto":
@@ -60,7 +71,7 @@ def resolve_device(requested: str, *, cuda_devices: int | None = None) -> str:
 
 
 def _milliseconds(seconds: Any) -> int:
-    """Word and segment times are whole milliseconds from the first sample."""
+    """TR2.2: word and segment times are whole milliseconds from the first sample."""
     return round(float(seconds) * _MILLI)
 
 
@@ -146,6 +157,9 @@ class FasterWhisperTranscriber:
             # Off for the raw pass: a repeated line feeds itself back into the next window.
             condition_on_previous_text=False,
             hotwords=", ".join(terms) if terms else None,
+            # Voice-activity detection drops non-speech before the decoder runs, so
+            # a silent or music-only file cannot come back with a fabricated segment.
+            vad_filter=VAD_FILTER,
         )
         recognized: list[Segment] = []
         for raw in segments:
@@ -176,8 +190,16 @@ class FasterWhisperTranscriber:
             return None
         start_ms = _milliseconds(getattr(raw, "start", 0.0))
         end_ms = _milliseconds(getattr(raw, "end", 0.0))
+        if text and not words:
+            # A cue edge comes from a word time, so a segment the recognizer timed
+            # but did not word-time cannot be carried: the only times it has are the ones
+            # the fit stage must not use.
+            raise TranscriptionError(
+                f"the recognizer returned a segment at {start_ms} ms with text but no word"
+                f" times: {text!r}"
+            )
         if words:
-            # The word is the accurate boundary, so a segment that misses one is
+            # TR2.2: the word is the accurate boundary, so a segment that misses one is
             # widened to cover it rather than having the word clamped or dropped.
             start_ms = min(start_ms, words[0].start_ms)
             end_ms = max(end_ms, words[-1].end_ms)
@@ -205,6 +227,7 @@ __all__ = [
     "CUDA_COMPUTE_TYPE",
     "DEFAULT_CPU_THREADS",
     "DEVICES",
+    "VAD_FILTER",
     "FasterWhisperTranscriber",
     "TranscriptionError",
     "cuda_device_count",
