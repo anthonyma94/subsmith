@@ -293,6 +293,14 @@ def test_the_glossary_gets_the_nominated_terms(source: Path, tmp_path: Path) -> 
     assert read_json(result.qa_path)["glossary_warning"] == ""
 
 
+def test_the_glossary_reaches_the_translator_and_the_qa_audit(source: Path, tmp_path: Path) -> None:
+    nominator = FakeNominator((NominatedTerm("일찍", "early", "term"),))
+    translator = FakeTranslator()
+    result, _ = run(make_job(source, tmp_path), translator=translator, nominator=nominator)
+    assert translator.requests[0].glossary == (("일찍", "early"),)
+    assert read_json(result.qa_path)["glossary_warnings"] == ["cue 1: 일찍 should read early"]
+
+
 def test_a_nominator_failure_leaves_the_job_green_and_notes_it(
     source: Path, tmp_path: Path
 ) -> None:
