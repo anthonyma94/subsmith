@@ -2,9 +2,9 @@
 
 The profiles here are built inline and none of the languages below is shipped, which is the
 invariant under test as much as the verdicts are: the resolver holds no vocabulary of its
-own and answers only from the profile it is handed (LG11.6). The markers are the spellings
-real files carry, from the design's table: `eng`, `en`, `und`, `English SDH`, `pt-br`,
-`enm`, an empty title, and the sidecar forms with stacked qualifiers.
+own and answers only from the profile it is handed. The markers are the spellings real
+files carry: `eng`, `en`, `und`, `English SDH`, `pt-br`, `enm`, an empty title, and the
+sidecar forms with stacked qualifiers.
 """
 
 import pytest

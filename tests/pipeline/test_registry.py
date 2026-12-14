@@ -59,7 +59,7 @@ def test_the_shipped_set_is_every_module_in_the_package() -> None:
 
 @pytest.mark.parametrize("module", profile_package.MODULES)
 def test_every_shipped_module_is_named_for_its_tag(module: ModuleType) -> None:
-    """LG11.1: the file name is the canonical tag, already lowercase, hyphens as underscores."""
+    """The file name is the canonical tag, already lowercase, hyphens as underscores."""
     profile = cast(LanguageProfile, module.PROFILE)
     stem = module.__name__.rsplit(".", 1)[-1]
 

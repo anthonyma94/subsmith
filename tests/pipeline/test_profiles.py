@@ -127,14 +127,14 @@ def test_a_whisper_token_must_be_two_or_three_letters(token: str) -> None:
 def test_whisper_defaults_to_the_language_subtag(
     tag: str, token: str | None, expected: str
 ) -> None:
-    """LG11.4: a profile stores the token only when it differs from the subtag."""
+    """A profile stores the token only when it differs from the subtag."""
     profile = make_profile(tag, codes=Codes(whisper=token))
 
     assert profile.whisper == expected
 
 
 def test_a_profile_cannot_store_an_iso_code() -> None:
-    """LG11.3: the ISO code is the tag's language subtag, derived, never a stored field."""
+    """The ISO code is the tag's language subtag, derived, never a stored field."""
     with pytest.raises(ValidationError, match="iso"):
         Codes(iso="kor")  # type: ignore[call-arg]  # the refusal is the point
 
