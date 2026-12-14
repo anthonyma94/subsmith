@@ -198,14 +198,51 @@ def _token(value: object, fallback: str) -> str:
     return fallback
 
 
-def _language(raw: Mapping[str, Any]) -> str | None:
+def _tags_of(raw: Mapping[str, Any]) -> Mapping[str, Any]:
+    """A stream's tags, or nothing when ffprobe reported no stream tags."""
     tags = raw.get("tags")
-    if not isinstance(tags, Mapping):
-        return None
-    language = tags.get("language")
-    if isinstance(language, str) and language.strip():
-        return _token(language, "und")
+    return tags if isinstance(tags, Mapping) else {}
+
+
+def _tag_text(raw: Mapping[str, Any], key: str) -> str | None:
+    """One stream tag's text, or None when ffprobe did not write it."""
+    value = _tags_of(raw).get(key)
+    if isinstance(value, str) and value.strip():
+        return value.strip()
     return None
+
+
+def _language(raw: Mapping[str, Any]) -> str | None:
+    language = _tag_text(raw, "language")
+    return None if language is None else _token(language, "und")
+
+
+def _language_ietf(raw: Mapping[str, Any]) -> str | None:
+    """The muxer's BCP 47 tag element, when ffprobe reported one.
+
+    ffprobe writes it as the `language_ietf` tag, one token with no spaces. A tag carrying
+    whitespace is not a language tag, so it is read as absent rather than failing the probe.
+    """
+    value = _tag_text(raw, "language_ietf")
+    if value is None or any(character.isspace() for character in value):
+        return None
+    return value
+
+
+def _title(raw: Mapping[str, Any]) -> str | None:
+    """The track's title: free text, which is why it is not read as a code."""
+    return _tag_text(raw, "title")
+
+
+def _flag(raw: Mapping[str, Any], key: str) -> bool:
+    """One ffprobe disposition flag: set when ffprobe wrote a non-zero value for it."""
+    disposition = raw.get("disposition")
+    if not isinstance(disposition, Mapping):
+        return False
+    value = disposition.get(key)
+    if isinstance(value, bool):
+        return value
+    return isinstance(value, int) and value != 0
 
 
 def _probe_payload(source: Path, runner: Runner) -> dict[str, Any]:
@@ -289,8 +326,12 @@ def _parse_probe(
                 codec_type=codec_type,
                 codec_name=codec_name,
                 language=_language(raw),
+                language_ietf=_language_ietf(raw),
+                title=_title(raw),
                 start_time_ms=start_ms or 0,
                 usable=usable,
+                forced=_flag(raw, "forced"),
+                commentary=_flag(raw, "comment"),
             )
         )
 

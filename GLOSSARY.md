@@ -338,9 +338,11 @@ Where: `src/subsmith/pipeline/run.py` (`merge_passes`), `src/subsmith/pipeline/t
 ## probe
 
 The ffprobe reading of the source container: its streams, its duration and its start offset.
-It is stored as `probe.json` beside the extracted audio and exists only when the audio
-passed verification. A file that cannot be read, or that carries no audio, fails here with
-the file named before any recognition is attempted.
+Each stream carries its codec, its language marker (the IETF tag, the `language` element and
+the title) and its `forced` and `commentary` dispositions, so the skip rule reads the record
+instead of probing again. It is stored as `probe.json` beside the extracted audio and exists
+only when the audio passed verification. A file that cannot be read, or that carries no
+audio, fails here with the file named before any recognition is attempted.
 
 Where: `src/subsmith/pipeline/ingest.py`, `src/subsmith/pipeline/types.py` (`Probe`,
 `Stream`)

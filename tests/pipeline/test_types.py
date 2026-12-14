@@ -253,6 +253,45 @@ def test_probe_round_trips_through_json() -> None:
     assert restored == probe
 
 
+def test_a_probe_record_written_before_the_stream_markers_loads_with_empty_markers() -> None:
+    # A job directory outlives an upgrade: `probe.json` written before the marker fields
+    # existed must still load, with no marker rather than a refusal.
+    recorded = {
+        "container": "matroska",
+        "duration_ms": 2400,
+        "format_start_time_ms": 400,
+        "audio_start_time_ms": 400,
+        "streams": [
+            {
+                "index": 1,
+                "codec_type": "audio",
+                "codec_name": "aac",
+                "language": "kor",
+                "start_time_ms": 400,
+                "usable": True,
+            },
+            {
+                "index": 2,
+                "codec_type": "subtitle",
+                "codec_name": "subrip",
+                "language": "kor",
+                "start_time_ms": 0,
+                "usable": True,
+            },
+        ],
+    }
+
+    probe = Probe.from_dict(recorded)
+
+    track = probe.subtitle_streams[0]
+    assert (
+        track.language_ietf,
+        track.title,
+        track.forced,
+        track.commentary,
+    ) == (None, None, False, False)
+
+
 # --- JobConfig ------------------------------------------------------------------------
 
 JOB: dict[str, object] = {
