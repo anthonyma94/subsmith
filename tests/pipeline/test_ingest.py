@@ -353,7 +353,8 @@ def test_a_track_that_converted_to_no_cue_falls_back_to_recognition(tmp_path: Pa
 
 
 def test_a_later_run_that_declines_removes_the_earlier_source_srt(tmp_path: Path) -> None:
-    """A verdict about this run, so a reused job directory cannot keep the file."""
+    """The skip decision belongs to this run, so a reused job directory cannot keep the
+    file the last run converted."""
     alias = REGISTRY.profiles[Tag("ko")].codes.aliases[0]
     source, job_dir = prober(tmp_path)
     converted = FakeRunner(
