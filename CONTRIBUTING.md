@@ -14,7 +14,7 @@ subsmith takes contributions against the repository contract, not against a conv
 
 ## Working rules
 
-- Tests first. The failing test named after the assertion is the start of the work.
+- Tests first. The failing test named after the behaviour is the start of the work.
 - `make check` must exit 0. Exit 1 means the change is wrong. Exit 3 means tooling is
   missing and is not a pass.
 - No network in tests. Speech recognition and translation sit behind protocols with

@@ -61,8 +61,9 @@ class CuePolicy:
     Nothing in this module supplies a language's numbers: a profile loads the four values
     from its own file. The line count is not here: two dialogue lines is a screen rule the
     whole app shares, so it comes from `types.MAX_DIALOGUE_LINES`.
-    `split_gap_ms` and `extend_gap_ms` are timing rules rather than language rules, so they
-    carry the design's numbers as defaults.
+    `split_gap_ms` and `extend_gap_ms` are timing rules rather than language rules, so this
+    module owns their defaults: a 120 ms gap is a pause wide enough to split a cue at, and
+    a 40 ms gap is short enough to extend into without holding the next line on screen.
     """
 
     max_chars_per_line: int

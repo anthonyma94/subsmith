@@ -435,8 +435,9 @@ class Probe:
 
     Both offsets are kept because a container reports both. Only one of them is added to a
     cue: the recognized audio begins at the audio stream's own start time, so adding
-    `format.start_time` as well would count the same offset twice on the MP4 edit-list
-    case the spec calls out.
+    `format.start_time` as well would count the same offset twice. An MP4 edit list is
+    exactly that case: it writes one offset in the container and again at the start of the
+    audio stream, so the two numbers agree and only one belongs in the timing.
     """
 
     container: str

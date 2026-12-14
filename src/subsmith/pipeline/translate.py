@@ -34,7 +34,8 @@ from pydantic import ConfigDict, RootModel, ValidationError, ValidationInfo, mod
 from subsmith.pipeline.protocols import TranslationRequest, TranslationUnit, Translator
 from subsmith.pipeline.types import FieldError, Segment
 
-# Twenty cues per request.
+# One request per chunk of twenty cues: small enough that a chunk which fails validation
+# re-asks only twenty lines, large enough to amortize the cost of the request itself.
 CHUNK_SIZE = 20
 
 # One first attempt and one retry. A third chunk-level attempt would be asking the same

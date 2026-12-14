@@ -42,7 +42,7 @@ packages = ["src/subsmith"]
 
 # The generated lock is data the installed app reads, so a wheel must carry it. It is
 # authored at the repository root as `models.lock` and mapped inside the package here,
-# because a file outside the package is not installed (OS10.7).
+# because a file outside the package is not installed.
 [tool.hatch.build.targets.wheel.force-include]
 "models.lock" = "subsmith/models.lock"
 
@@ -75,7 +75,7 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # `-m slow` on the command line overrides this: the slow suite is opt-in, because it
-# loads a real recognizer and its weights (TR2.7).
+# loads a real recognizer and its weights.
 addopts = "-q -m 'not slow'"
 markers = [
     "slow: needs a real model or ffmpeg run",

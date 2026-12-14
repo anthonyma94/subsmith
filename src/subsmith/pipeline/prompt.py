@@ -1,9 +1,8 @@
 """The translation prompt, composed in one place and in one order.
 
-Design, "Languages as data": base rules, source fragment, target fragment, context,
-glossary, previous lines. The base rules are language-independent; every language rule
-comes from the profiles, including English's no-em-dash rule, which lives in
-`profiles/en.py`.
+The order is base rules, source fragment, target fragment, context, glossary, previous
+lines. The base rules are language-independent; every language rule comes from the
+profiles, including English's no-em-dash rule, which lives in `profiles/en.py`.
 
 An empty optional section is omitted rather than rendered as a blank heading, so a run
 with no context does not spend prompt space on "Scene context: (none)".
@@ -15,7 +14,9 @@ from collections.abc import Sequence
 
 from subsmith.languages.profile import LanguageProfile
 
-# The design asks for the previous three finished lines (translation).
+# The rolling context the translation prompt carries: the previous three finished lines.
+# Three is the window that keeps a continuing exchange's pronouns and names coherent
+# without spending prompt space on dialogue the target line has already moved past.
 PREVIOUS_LINE_LIMIT = 3
 
 BASE_RULES = """\

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install the model weights from a checkout (OS10.7).
+# Install the model weights from a checkout.
 #
 # A wrapper, not an implementation: the source, the lock, the checksums, the platform
 # directory, the download and the atomic install all live in `subsmith.model_lock` and
