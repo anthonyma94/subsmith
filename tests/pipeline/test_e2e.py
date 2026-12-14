@@ -393,6 +393,13 @@ def mux_embedded_fixture(
 
     Offsetting an input with `-itsoffset` is what makes a stream start late without
     rewriting its content, which is the shape the no-offset ruling is about.
+
+    The audio is uncompressed on purpose. An AAC track carries the encoder's priming
+    samples, and ffmpeg 8.0 writes the first packet one frame before the offset, so the
+    audio stream starts 23 ms early and the container's own start moves with it (measured:
+    `-itsoffset 0.4` reports `start_time 0.377` on ffmpeg 8.0.1, `0.400` on 8.1.3). The
+    offsets below are asserted exactly, so the fixture uses a codec with no priming delay
+    and every ffmpeg reports the times it was asked for.
     """
     track = directory / "track.srt"
     track.write_text(EMBEDDED_CUES, encoding="utf-8")
@@ -420,7 +427,7 @@ def mux_embedded_fixture(
         "-pix_fmt",
         "yuv420p",
         "-c:a",
-        "aac",
+        "pcm_s16le",
         "-c:s",
         "srt",
         "-metadata:s:s:0",
