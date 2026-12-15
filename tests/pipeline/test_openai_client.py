@@ -328,7 +328,13 @@ def test_the_first_request_carries_the_translate_table_resolved_from_a_reference
         seen["body"] = json.loads(request.content)
         return httpx2.Response(200, json=answer('{"1": "one"}'))
 
-    client = chat_client_from_settings(settings.translate, client_factory=sdk_factory(handler))
+    sdk = sdk_factory(handler)
+
+    def factory(**kwargs: Any) -> Any:
+        seen["timeout"] = kwargs.get("timeout")
+        return sdk(**kwargs)
+
+    client = chat_client_from_settings(settings.translate, client_factory=factory)
 
     content = client.complete(({"role": "user", "content": "{}"},), response_format=JSON_OBJECT)
 
@@ -336,6 +342,38 @@ def test_the_first_request_carries_the_translate_table_resolved_from_a_reference
     assert seen["url"] == "https://gateway.test/v1/chat/completions"
     assert seen["authorization"] == "Bearer ***"
     assert seen["body"]["model"] == "gateway-model"
+    # The seam copies timeout_s like the other connection strings; dropping it would
+    # silently fall back to the client's own default, so the value is asserted too.
+    assert seen["timeout"] == 30.0
+
+
+def test_a_table_without_a_timeout_sends_the_settings_default_to_the_sdk(tmp_path: Path) -> None:
+    settings_file = tmp_path / "settings.toml"
+    settings_file.write_text(
+        "[translate]\n"
+        'base_url = "https://gateway.test/v1"\n'
+        'model = "gateway-model"\n'
+        'api_key = "***"\n',
+        encoding="utf-8",
+    )
+    settings = load_settings(settings_file, environ={})
+    seen: dict[str, Any] = {}
+
+    def handler(request: Any) -> Any:
+        return httpx2.Response(200, json=answer('{"1": "one"}'))
+
+    sdk = sdk_factory(handler)
+
+    def factory(**kwargs: Any) -> Any:
+        seen["timeout"] = kwargs.get("timeout")
+        return sdk(**kwargs)
+
+    client = chat_client_from_settings(settings.translate, client_factory=factory)
+
+    client.complete(({"role": "user", "content": "{}"},), response_format=JSON_OBJECT)
+
+    assert settings.translate.timeout_s == 120.0
+    assert seen["timeout"] == 120.0
 
 
 def test_a_rejected_key_is_a_request_failure() -> None:
