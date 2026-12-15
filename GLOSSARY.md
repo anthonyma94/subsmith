@@ -397,7 +397,8 @@ measured from the audio, and the offset, device and model come from the probe an
 transcriber. The on-screen block is what the stage returned: the engine, the provider it
 ran on, the sampled frames, the fragments read, the discarded dialogue captions, the card
 count, the attribution texts and any note: that the engine read nothing, that the input has
-no picture, that a sampled second could not be decoded, or that the run went to the CPU.
+no picture, that the container reports no duration to sample a second from, that a sampled
+second could not be decoded, or that the run went to the CPU.
 
 Where: `src/subsmith/pipeline/output.py` (`measure_qa`), `src/subsmith/onscreen/run.py`
 (`OnscreenQa`)
