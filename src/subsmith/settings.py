@@ -198,11 +198,13 @@ def _profile_or_refusal(tag: Tag, *, note: str = "") -> LanguageProfile:
 def _shipped_setting_key(tag: Tag) -> Tag:
     """Refuse a `[language.<key>]` table that names no shipped profile.
 
-    A pair spelling (`ko-en`) lands here too: one table names one target tag, and a
-    source-target pair is never a setting key.
+    One table names one shipped language tag, which may hold both the source and the
+    target rules; a pair spelling (`ko-en`) lands here too, and a source-target pair is
+    never a setting key.
     """
     _profile_or_refusal(
-        tag, note="a language table is keyed by one target tag, never by a source-target pair"
+        tag,
+        note="a language table is keyed by one shipped language tag, never by a source-target pair",
     )
     return tag
 
