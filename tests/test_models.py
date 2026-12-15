@@ -19,6 +19,7 @@ from typing import BinaryIO, cast
 import pytest
 
 import subsmith.models
+from subsmith.languages import REGISTRY, LanguagePair, load_pair
 from subsmith.languages.profiles import LanguageRegistry
 from subsmith.models import (
     ModelError,
@@ -30,7 +31,9 @@ from subsmith.models import (
     ocr_files,
     ocr_models,
     ocr_status,
+    plan_for_pair,
     prefer_server,
+    resolve_for_pair,
     source_path,
 )
 from subsmith.paths import app_paths
@@ -571,6 +574,86 @@ def test_ensure_ocr_asks_the_machine_for_the_bigger_build(tmp_path: Path) -> Non
     assert files.det.variant == "server"
     assert files.rec.model == "multilingual_server"
     assert files.missing() == ()
+
+
+# --- the pair-level resolution a job performs -----------------------------------------
+
+
+def test_a_pair_resolves_the_recognisers_its_source_language_names(tmp_path: Path) -> None:
+    lock = catalogue(
+        tmp_path,
+        recognisers=(
+            ("korean_mobile", "mobile"),
+            ("english_mobile", "mobile"),
+            ("multilingual_server", "server"),
+        ),
+    )
+    korean = load_pair("ko", "en")
+    english = LanguagePair(source=REGISTRY.profile("en"), target=REGISTRY.profile("ko"))
+
+    korean_files = plan_for_pair(korean, directory=tmp_path / "models", server=False, lock=lock)
+    english_files = plan_for_pair(english, directory=tmp_path / "models", server=False, lock=lock)
+
+    assert korean_files.rec.model == "korean_mobile"
+    assert english_files.rec.model == "english_mobile"
+
+
+def test_the_machine_picks_the_variant_a_pair_resolves_to(tmp_path: Path) -> None:
+    lock = catalogue(
+        tmp_path,
+        detectors=("mobile", "server"),
+        recognisers=(("english_mobile", "mobile"), ("multilingual_server", "server")),
+    )
+    english = REGISTRY.profile("en")
+    pair = LanguagePair(source=english, target=english)
+
+    cpu = plan_for_pair(pair, directory=tmp_path / "models", server=False, lock=lock)
+    gpu = plan_for_pair(pair, directory=tmp_path / "models", server=True, lock=lock)
+
+    assert (cpu.rec.model, cpu.rec.variant) == ("english_mobile", "mobile")
+    assert (gpu.rec.model, gpu.rec.variant) == ("multilingual_server", "server")
+
+
+def test_resolving_a_pair_states_each_file_it_installed(tmp_path: Path) -> None:
+    lock = catalogue(tmp_path)
+    target = tmp_path / "models"
+
+    report = resolve_for_pair(load_pair("ko", "en"), directory=target, server=False, lock=lock)
+
+    assert report.files.missing() == ()
+    assert {spec.filename for spec in report.installed} == {"det.onnx", "rec.onnx", "rec.yml"}
+    assert report.variant == "mobile"
+    assert report.lines() == (
+        "installed det.onnx",
+        "installed rec.onnx",
+        "installed rec.yml",
+    )
+
+
+def test_a_second_resolution_installs_nothing_and_says_so(tmp_path: Path) -> None:
+    lock = catalogue(tmp_path)
+    target = tmp_path / "models"
+    resolve_for_pair(load_pair("ko", "en"), directory=target, server=False, lock=lock)
+
+    report = resolve_for_pair(load_pair("ko", "en"), directory=target, server=False, lock=lock)
+
+    assert report.installed == ()
+    assert report.lines() == (
+        "already installed det.onnx",
+        "already installed rec.onnx",
+        "already installed rec.yml",
+    )
+
+
+def test_resolving_a_pair_with_downloads_off_names_the_install_command(tmp_path: Path) -> None:
+    target = tmp_path / "models"
+
+    with pytest.raises(ModelError, match=r"subsmith-cli models install --lang ko"):
+        resolve_for_pair(
+            load_pair("ko", "en"), directory=target, server=False, allow_download=False
+        )
+
+    assert not target.exists()
 
 
 # --- status ---------------------------------------------------------------------------

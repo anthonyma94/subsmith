@@ -43,6 +43,7 @@ from subsmith.languages.profile import CueSettings, LanguageProfile, ProfileErro
 from subsmith.languages.profiles import REGISTRY
 from subsmith.languages.profiles._defaults import CUE_DEFAULTS
 from subsmith.languages.tags import Tag, TagError
+from subsmith.onscreen.run import OnscreenError, resolve_engine
 from subsmith.paths import AppPaths, ensure_layout
 from subsmith.pipeline.types import EngineName
 
@@ -178,9 +179,10 @@ class OnscreenSettings(_Strict):
     @field_validator("engine")
     @classmethod
     def _llm_is_not_in_this_build(cls, value: EngineName) -> EngineName:
-        if value == EngineName.LLM:
-            raise ValueError("onscreen.engine = 'llm' is not in this build")
-        return value
+        try:
+            return resolve_engine(value)
+        except OnscreenError as error:
+            raise ValueError(str(error)) from error
 
 
 def _profile_or_refusal(tag: Tag, *, note: str = "") -> LanguageProfile:

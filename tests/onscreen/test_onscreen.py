@@ -26,11 +26,11 @@ from subsmith.onscreen import (
     sample_times,
     translated_cards,
 )
-from subsmith.onscreen.run import OnscreenResult
+from subsmith.onscreen.run import OnscreenError, OnscreenResult, OnscreenStage
 from subsmith.onscreen.run import run_onscreen as run_lane
-from subsmith.onscreen.types import Box
-from subsmith.pipeline.types import EngineName, Probe, Segment
-from tests.onscreen.fakes import FakeEngine, FakeFrameSource, fragment
+from subsmith.onscreen.types import Box, Frame
+from subsmith.pipeline.types import EngineName, Probe, Segment, Stream
+from tests.onscreen.fakes import FakeEngine, FakeFrameSource, blank_frame, fragment
 
 DURATION_MS = 12_000
 SPOKEN = Segment(id=1, start_ms=1240, end_ms=2800, text="오늘은 진짜 일찍 왔네요.")
@@ -49,8 +49,14 @@ def run_onscreen(
     return run_lane(probe_value, segments, job_dir, profile=PROFILE, **kwargs)
 
 
-def probe(duration_ms: int = DURATION_MS) -> Probe:
-    return Probe(container="matroska,webm", duration_ms=duration_ms)
+def probe(duration_ms: int = DURATION_MS, *, video: bool = True) -> Probe:
+    """The ingest record of a file with a picture, or of an audio-only one."""
+    streams = (
+        (Stream(index=0, codec_type="video", codec_name="h264"),)
+        if video
+        else (Stream(index=0, codec_type="audio", codec_name="aac"),)
+    )
+    return Probe(container="matroska,webm", duration_ms=duration_ms, streams=streams)
 
 
 def onscreen_json(job_dir: Path) -> list[dict[str, Any]]:
@@ -353,3 +359,180 @@ def test_a_frame_with_no_text_produces_no_card_and_no_error(tmp_path: Path) -> N
     assert onscreen_json(tmp_path) == []
     assert result.qa.cards == 0
     assert len(engine.frames) == len(sample_times(DURATION_MS))
+
+
+# --- the QA block and the engines this build runs -------------------------------------
+
+
+def test_the_qa_block_carries_the_provider_the_engine_ran_on(tmp_path: Path) -> None:
+    engine = FakeEngine({0: (fragment(NOTICE_TEXT),)}, provider="cuda")
+
+    result = run_onscreen(
+        probe(), (), tmp_path, engine=EngineName.LOCAL, ocr=engine, frames=FakeFrameSource()
+    )
+
+    assert result.qa.engine == "local"
+    assert result.qa.provider == "cuda"
+    assert result.qa.to_dict()["provider"] == "cuda"
+    assert result.qa.notes == ()
+
+
+def test_a_cpu_run_says_once_that_it_ran_on_the_cpu(tmp_path: Path) -> None:
+    engine = FakeEngine({0: (fragment(NOTICE_TEXT),)}, provider="cpu")
+
+    result = run_onscreen(
+        probe(), (), tmp_path, engine=EngineName.LOCAL, ocr=engine, frames=FakeFrameSource()
+    )
+
+    assert result.qa.provider == "cpu"
+    assert len(result.qa.notes) == 1
+    assert "CPU" in result.qa.notes[0]
+
+
+def test_the_vision_engine_is_refused_before_a_frame_is_read(tmp_path: Path) -> None:
+    engine = FakeEngine({0: (fragment(NOTICE_TEXT),)})
+    frames = FakeFrameSource()
+
+    with pytest.raises(OnscreenError) as refusal:
+        run_onscreen(probe(), (), tmp_path, engine=EngineName.LLM, ocr=engine, frames=frames)
+
+    assert '"llm"' in str(refusal.value)
+    assert "not in this build" in str(refusal.value)
+    assert frames.times == []
+    assert engine.frames == []
+    assert not (tmp_path / ONSCREEN_FILENAME).exists()
+
+
+def test_an_engine_name_this_build_does_not_know_is_refused_by_name(tmp_path: Path) -> None:
+    with pytest.raises(OnscreenError, match="must be one of"):
+        run_onscreen(
+            probe(),
+            (),
+            tmp_path,
+            engine="cloud",  # a settings file can name any string
+            ocr=FakeEngine(),
+            frames=FakeFrameSource(),
+        )
+
+
+def test_a_stage_needs_an_engine_and_frames_only_when_it_reads() -> None:
+    assert OnscreenStage(engine=EngineName.OFF).ocr is None
+    with pytest.raises(OnscreenError, match="needs an OcrEngine and a FrameSource"):
+        OnscreenStage(engine=EngineName.LOCAL)
+    with pytest.raises(OnscreenError, match="not in this build"):
+        OnscreenStage(engine=EngineName.LLM, ocr=FakeEngine(), frames=FakeFrameSource())
+
+
+# --- a picture the stage cannot read ---------------------------------------------------
+
+
+def test_an_input_with_no_picture_reads_nothing_and_says_so(tmp_path: Path) -> None:
+    frames = FakeFrameSource()
+    engine = FakeEngine({0: (fragment(NOTICE_TEXT),)})
+
+    result = run_onscreen(
+        probe(video=False), (), tmp_path, engine=EngineName.LOCAL, ocr=engine, frames=frames
+    )
+
+    assert result.cards == ()
+    assert onscreen_json(tmp_path) == []
+    assert result.qa.frames_sampled == 0
+    assert len(result.qa.notes) == 1
+    assert "no video stream" in result.qa.notes[0]
+    assert frames.times == []
+    assert engine.frames == []
+
+
+def test_a_sample_past_the_end_of_the_picture_is_counted_and_named(tmp_path: Path) -> None:
+    frames = FakeFrameSource(fail_on=(3000,))
+    engine = FakeEngine({0: (fragment(NOTICE_TEXT),)})
+
+    result = run_onscreen(
+        probe(4000), (), tmp_path, engine=EngineName.LOCAL, ocr=engine, frames=frames
+    )
+
+    assert [card.text for card in result.cards] == [NOTICE_TEXT]
+    assert result.qa.frames_sampled == 4
+    note = next(note for note in result.qa.notes if "could be decoded" in note)
+    assert "3000 ms" in note
+    assert "1 of 4" in note
+
+
+def test_a_picture_that_cannot_be_read_at_all_is_refused_by_name(tmp_path: Path) -> None:
+    frames = FakeFrameSource(fail_on=(0, 1000, 2000))
+
+    with pytest.raises(OnscreenError, match="could not be read at any of the 3 sampled"):
+        run_onscreen(
+            probe(3000), (), tmp_path, engine=EngineName.LOCAL, ocr=FakeEngine(), frames=frames
+        )
+
+
+def test_a_picture_with_no_sampled_second_writes_an_empty_list_and_names_the_zero_duration(
+    tmp_path: Path,
+) -> None:
+    # A container header can report 0 ms while its audio runs for seconds: there is a
+    # video stream and no second to sample, which must not be refused as an unreadable
+    # picture.
+    frames = FakeFrameSource()
+    engine = FakeEngine({0: (fragment(NOTICE_TEXT),)})
+
+    result = run_onscreen(
+        probe(0), (), tmp_path, engine=EngineName.LOCAL, ocr=engine, frames=frames
+    )
+
+    assert result.cards == ()
+    assert onscreen_json(tmp_path) == []
+    assert result.qa.frames_sampled == 0
+    assert len(result.qa.notes) == 1
+    assert "duration of 0 ms" in result.qa.notes[0]
+    assert frames.times == []
+    assert engine.frames == []
+
+
+def test_a_frame_stamped_for_another_second_is_refused_and_writes_no_card_file(
+    tmp_path: Path,
+) -> None:
+    class MisstampedFrames:
+        """Answers every request with a frame stamped a second later."""
+
+        def frame_at(self, time_ms: int) -> Frame:
+            return blank_frame(time_ms + 1000)
+
+    with pytest.raises(OnscreenError, match=r"frame source answered 1000 ms for the 0 ms sample"):
+        run_onscreen(
+            probe(3000),
+            (),
+            tmp_path,
+            engine=EngineName.LOCAL,
+            ocr=FakeEngine(),
+            frames=MisstampedFrames(),
+        )
+
+    assert not (tmp_path / ONSCREEN_FILENAME).exists()
+
+
+def test_an_input_whose_only_video_stream_is_cover_art_reads_nothing_and_says_so(
+    tmp_path: Path,
+) -> None:
+    cover_probe = Probe(
+        container="mp3",
+        duration_ms=3000,
+        streams=(
+            Stream(index=0, codec_type="audio", codec_name="mp3"),
+            Stream(index=1, codec_type="video", codec_name="mjpeg", attached_pic=True),
+        ),
+    )
+    frames = FakeFrameSource()
+    engine = FakeEngine({0: (fragment(NOTICE_TEXT),)})
+
+    result = run_onscreen(
+        cover_probe, (), tmp_path, engine=EngineName.LOCAL, ocr=engine, frames=frames
+    )
+
+    assert result.cards == ()
+    assert onscreen_json(tmp_path) == []
+    assert result.qa.frames_sampled == 0
+    assert len(result.qa.notes) == 1
+    assert "no video stream" in result.qa.notes[0]
+    assert frames.times == []
+    assert engine.frames == []

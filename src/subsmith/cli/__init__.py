@@ -28,6 +28,10 @@ from pathlib import Path
 
 from subsmith.languages import LanguagePair, ProfileError, load_pair
 from subsmith.model_lock import Fetcher
+from subsmith.models import ModelError, prefer_server, resolve_for_pair
+from subsmith.onscreen.frames import FfmpegFrameSource
+from subsmith.onscreen.onnx_engine import OnnxOcrEngine
+from subsmith.onscreen.run import OnscreenError, OnscreenStage
 from subsmith.paths import AppPaths, PathError, app_paths, configure_model_cache, resolve_user_path
 from subsmith.pipeline.cues import FitError
 from subsmith.pipeline.glossary import GlossaryError
@@ -43,7 +47,7 @@ from subsmith.pipeline.run import RunError, run_job
 from subsmith.pipeline.srt import SrtError, SrtExistsError
 from subsmith.pipeline.transcribe import FasterWhisperTranscriber, TranscriptionError
 from subsmith.pipeline.translate import TranslationError
-from subsmith.pipeline.types import FieldError, JobConfig
+from subsmith.pipeline.types import EngineName, FieldError, JobConfig
 
 BASE_URL_ENV = "SUBSMITH_TRANSLATE_BASE_URL"
 API_KEY_ENV = "SUBSMITH_TRANSLATE_API_KEY"
@@ -54,6 +58,7 @@ ENDPOINT_ENV = (BASE_URL_ENV, API_KEY_ENV, MODEL_ENV)
 PIPELINE_ERRORS = (
     RunError,
     IngestError,
+    OnscreenError,
     SrtError,
     TranslationError,
     OutputError,
@@ -122,6 +127,32 @@ def build_nominator(pair: LanguagePair, environ: Mapping[str, str]) -> TermNomin
     return OpenAITermNominator(client=build_endpoint(environ), source=pair.source)
 
 
+def build_onscreen(
+    pair: LanguagePair, job: JobConfig, paths: AppPaths | None = None
+) -> OnscreenStage:
+    """The local on-screen stage for one job, after stating what it installed.
+
+    The pair names the models and this machine picks the variant, so nothing here asks the
+    user to choose or fetch a file; each pinned file gets one line saying whether this run
+    wrote it. `paths` is the resolved app layout, so `--home` puts the models where the rest
+    of the run keeps its state. The frame source decodes stills from the job's own video.
+    """
+    layout = paths if paths is not None else app_paths()
+    try:
+        resolved = resolve_for_pair(pair, directory=layout.models)
+        ocr = OnnxOcrEngine.for_language(
+            pair.source.tag, files=resolved.files, server=prefer_server()
+        )
+        stage = OnscreenStage(
+            engine=EngineName.LOCAL, ocr=ocr, frames=FfmpegFrameSource(job.input_path)
+        )
+    except (ModelError, OnscreenError) as error:
+        raise ConfigurationError(str(error)) from error
+    for line in resolved.lines():
+        print(line)
+    return stage
+
+
 def _parse(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="subsmith-cli",
@@ -169,12 +200,17 @@ def main(
     runner: Runner | None = None,
     environ: Mapping[str, str] | None = None,
     fetcher: Fetcher | None = None,
+    onscreen: OnscreenStage | None = None,
 ) -> int:
     """Run one job. The seams are injectable so the wiring itself is testable.
 
     `models` and `settings` before the job path are their own commands
     (`subsmith-cli models status`, `subsmith-cli settings show`), so a machine can be
     provisioned and a file validated without a job; every other first argument is a path.
+    `onscreen` is the on-screen stage; left out, the command builds the local one over the
+    pair's models, which is the engine this build runs by default. That build happens after
+    the translation endpoint is validated, so a run that is going to be refused for a
+    setting pays for no model.
     """
     arguments = list(sys.argv[1:] if argv is None else argv)
     try:
@@ -219,6 +255,9 @@ def main(
             endpoint = OpenAITranslator(client=client, source=pair.source, target=pair.target)
             if nominator is None:
                 nominator = OpenAITermNominator(client=client, source=pair.source)
+        # Last of the wiring, so a run that a setting already refuses pays for no model set.
+        if onscreen is None:
+            onscreen = build_onscreen(pair, job, paths)
         result = run_job(
             job,
             transcriber=engine,
@@ -226,6 +265,7 @@ def main(
             nominator=nominator,
             pair=pair,
             runner=runner,
+            onscreen=onscreen,
             on_stage=lambda stage, status: print(f"{stage}: {status}"),
             source_path=parsed.job,
         )
@@ -257,6 +297,7 @@ __all__ = [
     "ConfigurationError",
     "build_endpoint",
     "build_nominator",
+    "build_onscreen",
     "build_translator",
     "load_job",
     "main",

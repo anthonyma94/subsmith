@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import BinaryIO
 from urllib.request import urlopen
 
+from subsmith.languages.profile import LanguagePair
 from subsmith.paths import app_paths, configure_model_cache
 
 LOCK_FILENAME = "models.lock"
@@ -464,9 +465,30 @@ def ensure_ocr(
     """
     advanced = prefer_server() if server is None else server
     files = ocr_files(models, directory, server=advanced, lock=lock)
+    _install_missing(
+        files,
+        language=language,
+        allow_download=allow_download,
+        opener=opener,
+        progress=progress,
+    )
+    return files
+
+
+def _install_missing(
+    files: ModelFiles,
+    *,
+    language: str,
+    allow_download: bool,
+    opener: Opener | None,
+    progress: Progress | None,
+) -> tuple[ModelSpec, ...]:
+    """Install what `files` is missing or has damaged, and return the specs it replaced."""
+    installed: list[ModelSpec] = []
     missing = files.missing()
     if missing and allow_download:
         install(missing, files.directory, opener=opener, progress=progress)
+        installed.extend(missing)
         missing = files.missing()
     if missing:
         names = ", ".join(spec.filename for spec in missing)
@@ -482,6 +504,7 @@ def ensure_ocr(
     )
     if damaged and allow_download:
         install(damaged, files.directory, opener=opener, progress=progress, force=True)
+        installed.extend(spec for spec in damaged if spec not in installed)
         damaged = tuple(
             spec for spec in files.specs if not spec.matches(files.directory / spec.filename)
         )
@@ -491,7 +514,76 @@ def ensure_ocr(
             f"the pinned models in {files.directory} do not match the lock: {names}; "
             f"run `subsmith-cli models install --lang {language}` or allow the download"
         )
-    return files
+    return tuple(installed)
+
+
+@dataclass(frozen=True, slots=True)
+class ModelInstall:
+    """The pinned files a language pair resolves to, and which of them this run wrote.
+
+    `installed` is empty when every file was already in place, which is the normal state of
+    a second run. `lines()` is the report the caller prints, one line per file, so what a
+    run installed is stated rather than implied.
+    """
+
+    files: ModelFiles
+    installed: tuple[ModelSpec, ...] = ()
+
+    @property
+    def variant(self) -> str:
+        """The recogniser build this machine carries: `mobile` or `server`."""
+        return self.files.rec.variant
+
+    def lines(self) -> tuple[str, ...]:
+        written = {spec.filename for spec in self.installed}
+        return tuple(
+            f"{'installed' if spec.filename in written else 'already installed'} {spec.filename}"
+            for spec in self.files.specs
+        )
+
+
+def plan_for_pair(
+    pair: LanguagePair,
+    *,
+    directory: Path | None = None,
+    server: bool | None = None,
+    lock: Path | None = None,
+) -> ModelFiles:
+    """The on-screen files a job for `pair` reads, resolved but not downloaded.
+
+    The source language names the recognisers and the target names none, because
+    translation reads no picture; the machine decides the variant, exactly as
+    `ensure_ocr` does. Nothing here asks a user which file to get.
+    """
+    advanced = prefer_server() if server is None else server
+    return ocr_files(pair.source.onscreen.recognisers, directory, server=advanced, lock=lock)
+
+
+def resolve_for_pair(
+    pair: LanguagePair,
+    *,
+    directory: Path | None = None,
+    server: bool | None = None,
+    allow_download: bool = True,
+    lock: Path | None = None,
+    opener: Opener | None = None,
+    progress: Progress | None = None,
+) -> ModelInstall:
+    """Resolve a job's on-screen models from its pair and this machine, then install them.
+
+    This is the whole provisioning rule the app runs before the stage that needs a model:
+    the pair decides which files, the machine decides the variant, and the result says in
+    words which files were written.
+    """
+    files = plan_for_pair(pair, directory=directory, server=server, lock=lock)
+    installed = _install_missing(
+        files,
+        language=str(pair.source.tag),
+        allow_download=allow_download,
+        opener=opener,
+        progress=progress,
+    )
+    return ModelInstall(files=files, installed=installed)
 
 
 @dataclass(frozen=True, slots=True)
@@ -564,6 +656,7 @@ __all__ = [
     "FileStatus",
     "ModelError",
     "ModelFiles",
+    "ModelInstall",
     "ModelSpec",
     "Opener",
     "Progress",
@@ -575,6 +668,8 @@ __all__ = [
     "ocr_files",
     "ocr_models",
     "ocr_status",
+    "plan_for_pair",
     "prefer_server",
+    "resolve_for_pair",
     "whisper_status",
 ]

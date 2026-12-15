@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from subsmith.languages.profile import CueSettings, LanguagePair
+from subsmith.onscreen.run import OnscreenResult, OnscreenStage, resolve_engine, run_onscreen
 from subsmith.paths import JobLock, JobLockedError
 from subsmith.pipeline.cues import CondenseHook, CuePolicy, FitResult, fit_cues
 from subsmith.pipeline.glossary import (
@@ -66,6 +67,7 @@ STAGES: tuple[str, ...] = (
     "transcribe",
     "glossary",
     "transcribe",
+    "onscreen",
     "translate",
     "fit",
     "write",
@@ -96,11 +98,12 @@ class RunResult:
     srt_path: Path
     qa_path: Path
     disagreements: tuple[int, ...]
+    onscreen: OnscreenResult | None = None
 
     @property
     def paths(self) -> dict[str, Path]:
         """Every artifact of the job, by name, for a caller that wants to list them."""
-        return {
+        paths = {
             "job": self.job.job_dir / JOB_FILENAME,
             "probe": self.job.job_dir / "probe.json",
             "audio": self.audio.path,
@@ -111,6 +114,9 @@ class RunResult:
             "qa": self.qa_path,
             "srt": self.srt_path,
         }
+        if self.onscreen is not None:
+            paths["onscreen"] = self.onscreen.path
+        return paths
 
 
 def merge_passes(
@@ -154,6 +160,7 @@ def _run_job(
     runner: Runner | None = None,
     condenser: CondenseHook | None = None,
     on_stage: StageCallback | None = None,
+    onscreen: OnscreenStage | None = None,
     source_path: Path | None = None,
 ) -> RunResult:
     """Run the whole chain for one job description and return what it wrote."""
@@ -217,6 +224,21 @@ def _run_job(
     segments, disagreements = merge_passes(first_pass, second_pass)
     report("transcribe")
 
+    # The picture's text is read once the speech that classifies it exists, and before
+    # translation, which is where the cards it keeps would go next.
+    onscreen_result: OnscreenResult | None = None
+    if onscreen is not None:
+        onscreen_result = run_onscreen(
+            ingested.probe,
+            segments,
+            job_dir,
+            profile=pair.source,
+            engine=onscreen.engine,
+            ocr=onscreen.ocr,
+            frames=onscreen.frames,
+        )
+        report("onscreen")
+
     translation = translate_segments(
         segments,
         translator,
@@ -264,6 +286,8 @@ def _run_job(
         offset_ms=ingested.probe.start_offset_ms,
         glossary_warning=glossary_warning,
     )
+    if onscreen_result is not None:
+        qa["onscreen"] = onscreen_result.qa.to_dict()
     qa_path = write_json(job_dir / QA_FILENAME, qa)
 
     return RunResult(
@@ -277,6 +301,7 @@ def _run_job(
         srt_path=srt_path,
         qa_path=qa_path,
         disagreements=disagreements,
+        onscreen=onscreen_result,
     )
 
 
@@ -291,6 +316,7 @@ def run_job(
     runner: Runner | None = None,
     condenser: CondenseHook | None = None,
     on_stage: StageCallback | None = None,
+    onscreen: OnscreenStage | None = None,
     source_path: Path | None = None,
 ) -> RunResult:
     """Run one job under its directory's lock, refusing a second live run.
@@ -298,7 +324,13 @@ def run_job(
     `cue` is the four numbers the fit stage fits against: the caller passes the target
     language's table from the in-memory settings (`settings.cue_for(job.target_lang)`),
     and the target profile's own numbers stand in when it passes none.
+    
+    An engine this build does not run is refused here, before the job directory exists and
+    before a frame is decoded, so a refused setting costs nothing and sends no picture
+    anywhere.
     """
+    if onscreen is not None:
+        resolve_engine(onscreen.engine)
     if job.source_lang != pair.source.tag or job.target_lang != pair.target.tag:
         raise RunError(
             f"the job asks for {job.source_lang}->{job.target_lang}, but this pair is"
@@ -318,6 +350,7 @@ def run_job(
                 runner=runner,
                 condenser=condenser,
                 on_stage=on_stage,
+                onscreen=onscreen,
                 source_path=source_path,
             )
     except JobLockedError as error:

@@ -13,12 +13,16 @@ from pathlib import Path
 
 import pytest
 
+import subsmith.cli
 from subsmith.cli import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, build_translator, load_job, main
 from subsmith.languages import load_pair
+from subsmith.models import ModelFiles, ModelInstall, ModelSpec
+from subsmith.onscreen import OnscreenStage
 from subsmith.pipeline.glossary import NominatedTerm
 from subsmith.pipeline.openai_client import OpenAIChatClient, OpenAITranslator
-from subsmith.pipeline.types import JobConfig
+from subsmith.pipeline.types import EngineName, JobConfig
 from tests.fakes import FakeMediaRunner, FakeNominator, FakeTranscriber, FakeTranslator
+from tests.onscreen.fakes import FakeEngine, FakeFrameSource, fragment
 
 
 def write_job(tmp_path: Path, **overrides: object) -> tuple[Path, JobConfig]:
@@ -44,6 +48,9 @@ def run_main(
 ) -> tuple[int, str, str]:
     translator = kwargs.pop("translator", FakeTranslator())
     nominator = kwargs.pop("nominator", None)
+    # The command builds the local on-screen stage by default, which needs models; a test
+    # that is not about the picture asks for the engine that reads nothing.
+    kwargs.setdefault("onscreen", OnscreenStage(engine=EngineName.OFF))
     code = main(
         [str(path)],
         transcriber=FakeTranscriber(),
@@ -117,10 +124,76 @@ def test_the_stage_lines_name_every_stage_in_order(
         "transcribe",
         "glossary",
         "transcribe",
+        "onscreen",
         "translate",
         "fit",
         "write",
     ]
+
+
+def test_the_report_carries_the_provider_the_onscreen_engine_ran_on(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path, job = write_job(tmp_path)
+    stage = OnscreenStage(
+        engine=EngineName.LOCAL,
+        ocr=FakeEngine({2000: (fragment("구독과 좋아요"),)}, provider="cuda"),
+        frames=FakeFrameSource(),
+    )
+
+    code, out, err = run_main(path, capsys, onscreen=stage)
+
+    assert code == 0, err
+    assert "onscreen: ok" in out
+    report = json.loads((job.job_dir / "qa.json").read_text(encoding="utf-8"))
+    assert report["onscreen"]["provider"] == "cuda"
+    assert report["onscreen"]["cards"] == 1
+
+
+def test_the_command_states_what_it_installed(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    det, rec, config = (
+        ModelSpec(
+            sha256="0" * 64,
+            size=10,
+            filename=name,
+            url=f"https://example.invalid/{name}",
+            model=model,
+            variant="mobile",
+            role=role,
+        )
+        for name, model, role in (
+            ("det.onnx", "ppocrv5_mobile_det", "det"),
+            ("rec.onnx", "korean_mobile", "rec"),
+            ("rec.yml", "korean_mobile", "rec-config"),
+        )
+    )
+    files = ModelFiles(
+        directory=tmp_path / "models",
+        det=det,
+        rec=rec,
+        config=config,
+    )
+    monkeypatch.setattr(
+        subsmith.cli, "resolve_for_pair", lambda pair, **kw: ModelInstall(files, (rec,))
+    )
+    monkeypatch.setattr(
+        subsmith.cli.OnnxOcrEngine,
+        "for_language",
+        staticmethod(lambda *args, **kwargs: FakeEngine()),
+    )
+    _, job = write_job(tmp_path)
+
+    stage = subsmith.cli.build_onscreen(load_pair("ko", "en"), job)
+
+    out = capsys.readouterr().out
+    assert "already installed det.onnx" in out
+    assert "installed rec.onnx" in out
+    assert "already installed rec.yml" in out
+    assert stage.engine == EngineName.LOCAL
 
 
 # --- Exit 2: the command cannot use the job description -------------------------------
@@ -202,6 +275,66 @@ def test_a_job_with_no_endpoint_configured_exits_two_naming_the_variables(
     assert not (job.job_dir / "input.en.srt").exists()
 
 
+def test_a_missing_endpoint_is_refused_before_the_model_set_is_resolved(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in (BASE_URL_ENV, API_KEY_ENV, MODEL_ENV):
+        monkeypatch.delenv(name, raising=False)
+    calls: list[str] = []
+
+    def endpoint(environ: object) -> OpenAIChatClient:
+        calls.append("endpoint")
+        raise subsmith.cli.ConfigurationError("the translation endpoint is not configured")
+
+    def stage(pair: object, job: object, paths: object = None) -> OnscreenStage:
+        calls.append("onscreen")
+        return OnscreenStage(engine=EngineName.OFF)
+
+    monkeypatch.setattr(subsmith.cli, "build_endpoint", endpoint)
+    monkeypatch.setattr(subsmith.cli, "build_onscreen", stage)
+    path, job = write_job(tmp_path)
+
+    code = main(
+        [str(path)],
+        transcriber=FakeTranscriber(),
+        translator=None,
+        runner=FakeMediaRunner(),
+    )
+
+    err = capsys.readouterr().err
+    assert code == 2
+    assert "translation endpoint is not configured" in err
+    assert calls == ["endpoint"]
+    assert not (job.job_dir / "input.en.srt").exists()
+
+
+def test_the_command_builds_the_stage_itself_when_none_is_given(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built: list[str] = []
+
+    def stage(pair: object, job: object, paths: object = None) -> OnscreenStage:
+        built.append("onscreen")
+        return OnscreenStage(engine=EngineName.OFF)
+
+    monkeypatch.setattr(subsmith.cli, "build_onscreen", stage)
+    path, job = write_job(tmp_path)
+
+    code = main(
+        [str(path)],
+        transcriber=FakeTranscriber(),
+        translator=FakeTranslator(),
+        runner=FakeMediaRunner(),
+    )
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert built == ["onscreen"]
+    assert "onscreen: ok" in out
+    report = json.loads((job.job_dir / "qa.json").read_text(encoding="utf-8"))
+    assert report["onscreen"]["engine"] == "off"
+
+
 # --- Exit 1: the pipeline refused the input -------------------------------------------
 
 
@@ -214,6 +347,7 @@ def test_a_fixture_with_no_speech_exits_one_with_the_reason(
         transcriber=FakeTranscriber(segments=()),
         translator=FakeTranslator(),
         runner=FakeMediaRunner(),
+        onscreen=OnscreenStage(engine=EngineName.OFF),
     )
     err = capsys.readouterr().err
     assert code == 1
@@ -239,6 +373,7 @@ def test_overwrite_is_not_persisted_into_the_snapshot(tmp_path: Path) -> None:
         transcriber=FakeTranscriber(),
         translator=FakeTranslator(),
         runner=FakeMediaRunner(),
+        onscreen=OnscreenStage(engine=EngineName.OFF),
     )
     assert code == 0
     snapshot = json.loads((job.job_dir / "job.json").read_text(encoding="utf-8"))
@@ -268,6 +403,7 @@ def test_a_source_job_inside_its_job_dir_is_not_rewritten(tmp_path: Path) -> Non
         transcriber=FakeTranscriber(),
         translator=FakeTranslator(),
         runner=FakeMediaRunner(),
+        onscreen=OnscreenStage(engine=EngineName.OFF),
     )
     assert first == 0
     assert path.read_text(encoding="utf-8") == original
@@ -276,5 +412,6 @@ def test_a_source_job_inside_its_job_dir_is_not_rewritten(tmp_path: Path) -> Non
         transcriber=FakeTranscriber(),
         translator=FakeTranslator(),
         runner=FakeMediaRunner(),
+        onscreen=OnscreenStage(engine=EngineName.OFF),
     )
     assert second == 1

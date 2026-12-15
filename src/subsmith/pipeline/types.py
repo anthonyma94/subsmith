@@ -399,6 +399,9 @@ class Stream:
     `language` code, the track title, and the two dispositions that mean the track is not
     the whole dialogue (a forced track carries only foreign lines, a commentary carries the
     talk over the film). An untracked stream carries none of them.
+
+    `attached_pic` is the disposition ffprobe sets on the cover picture an mp3 or m4a
+    carries as a video stream: it is album art, not a picture the on-screen stage reads.
     """
 
     index: int
@@ -411,6 +414,7 @@ class Stream:
     title: str | None = None
     forced: bool = False
     commentary: bool = False
+    attached_pic: bool = False
 
     def __post_init__(self) -> None:
         _ms(self.index, "stream.index")
@@ -423,7 +427,7 @@ class Stream:
         if self.title is not None:
             _text(self.title, "stream.title")
         _int(self.start_time_ms, "stream.start_time_ms")
-        for name in ("usable", "forced", "commentary"):
+        for name in ("usable", "forced", "commentary", "attached_pic"):
             flag = getattr(self, name)
             if not isinstance(flag, bool):
                 raise FieldError(f"stream.{name} must be a bool, got {type(flag).__name__}")
@@ -440,6 +444,7 @@ class Stream:
             "usable": self.usable,
             "forced": self.forced,
             "commentary": self.commentary,
+            "attached_pic": self.attached_pic,
         }
 
     @classmethod
@@ -457,6 +462,7 @@ class Stream:
                 "usable",
                 "forced",
                 "commentary",
+                "attached_pic",
             ),
             where,
         )
@@ -471,6 +477,7 @@ class Stream:
             title=data.get("title"),
             forced=data.get("forced", False),
             commentary=data.get("commentary", False),
+            attached_pic=data.get("attached_pic", False),
         )
 
 
@@ -524,6 +531,19 @@ class Probe:
     def has_audio(self) -> bool:
         """A file without this must be refused before any recognition."""
         return self.audio_stream is not None
+
+    @property
+    def video_streams(self) -> tuple[Stream, ...]:
+        """The picture streams, which the on-screen stage needs and a job does not.
+
+        An attached picture is not one: an mp3 or m4a carries its album art as a video
+        stream flagged `attached_pic`, and sampling it would read a card from a cover.
+        """
+        return tuple(
+            stream
+            for stream in self.streams
+            if stream.codec_type == "video" and not stream.attached_pic
+        )
 
     @property
     def subtitle_streams(self) -> tuple[Stream, ...]:

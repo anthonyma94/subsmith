@@ -8,8 +8,9 @@ assert what the stage asked the engine, not only what came back.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 
+from subsmith.onscreen.frames import FrameError
 from subsmith.onscreen.types import Box, Fragment, Frame
 
 FRAME_WIDTH = 16
@@ -35,13 +36,21 @@ def fragment(
 
 
 class FakeFrameSource:
-    """Hands out a blank frame at every requested time, and records the requests."""
+    """Hands out a blank frame at every requested time, and records the requests.
 
-    def __init__(self) -> None:
+    `fail_on` names the times no frame can be read at, which is what a picture that ends
+    before its container looks like: those samples raise the frame error the real source
+    raises, and every other sample still answers.
+    """
+
+    def __init__(self, fail_on: Iterable[int] = ()) -> None:
         self.times: list[int] = []
+        self.fail_on = frozenset(fail_on)
 
     def frame_at(self, time_ms: int) -> Frame:
         self.times.append(time_ms)
+        if time_ms in self.fail_on:
+            raise FrameError(f"ffmpeg decoded no frame at {time_ms} ms")
         return blank_frame(time_ms)
 
 
