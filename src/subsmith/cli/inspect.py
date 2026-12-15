@@ -204,10 +204,13 @@ def _work_dirs(directory: Path) -> list[tuple[str | None, Path]]:
     """The working directories holding translated, cues and qa: root or one per target."""
     if any((directory / name).exists() for name in WORK_NAMES):
         return [(None, directory)]
-    children = sorted(
-        (child for child in directory.iterdir() if child.is_dir()),
-        key=lambda path: path.name,
-    )
+    try:
+        children = sorted(
+            (child for child in directory.iterdir() if child.is_dir()),
+            key=lambda path: path.name,
+        )
+    except OSError as error:
+        raise OSError(str(error)) from error
     targets: list[tuple[str | None, Path]] = [
         (child.name, child)
         for child in children
@@ -287,10 +290,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     except SystemExit as exit_request:  # argparse already printed the usage problem
         return int(exit_request.code or 0)
     directory = options.job_dir
-    if not directory.is_dir():
-        print(f"subsmith-cli: {directory} is not a directory", file=sys.stderr)
+    try:
+        if not directory.is_dir():
+            print(f"subsmith-cli: {directory} is not a directory", file=sys.stderr)
+            return 2
+        report = inspect_job(directory)
+    except OSError as error:
+        print(f"subsmith-cli: cannot inspect job directory {directory}: {error}", file=sys.stderr)
         return 2
-    report = inspect_job(directory)
     if options.json:
         print(json.dumps(document(report), ensure_ascii=False))
     else:

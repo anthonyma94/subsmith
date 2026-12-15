@@ -47,7 +47,15 @@ def _targets(
     options: argparse.Namespace, settings_tags: Sequence[Tag], registry: LanguageRegistry
 ) -> list[LanguageProfile]:
     tags = list(options.target) or [str(tag) for tag in settings_tags]
-    return [registry.profile(tag) for tag in tags]
+    profiles: list[LanguageProfile] = []
+    for tag in tags:
+        profile = registry.profile(tag)
+        if not profile.prompt.target_rules.strip():
+            raise ProfileError(
+                f"{profile.tag} has no prompt.target_rules, so it cannot be the target"
+            )
+        profiles.append(profile)
+    return profiles
 
 
 def _report(probe: Probe, decision: Decision, targets: Sequence[LanguageProfile]) -> str:

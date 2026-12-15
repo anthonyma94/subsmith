@@ -21,7 +21,13 @@ from typing import Any
 import pytest
 
 from subsmith.cli import main
+from subsmith.languages import LanguageRegistry
+from subsmith.languages.profile import Codes, LanguageProfile, OnscreenOcr, PromptRules
+from subsmith.languages.profiles import REGISTRY
+from subsmith.languages.profiles._defaults import CUE_DEFAULTS
+from subsmith.languages.tags import Tag
 from subsmith.onscreen import OnscreenStage
+from subsmith.pipeline.ingest import CommandResult
 from subsmith.pipeline.types import EngineName
 from tests.fakes import FakeMediaRunner, FakeTranscriber, FakeTranslator
 
@@ -67,6 +73,47 @@ def write_video(tmp_path: Path, name: str = "input.mkv") -> Path:
     return path
 
 
+class VideoOnlyRunner:
+    """A media runner whose ffprobe answer has a picture stream and no audio."""
+
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+
+    def run(self, argv: Sequence[str]) -> CommandResult:
+        self.calls.append(list(argv))
+        payload = {
+            "streams": [
+                {
+                    "index": 0,
+                    "codec_type": "video",
+                    "codec_name": "h264",
+                    "start_time": "0.000000",
+                    "width": 320,
+                    "height": 240,
+                }
+            ],
+            "format": {
+                "format_name": "matroska,webm",
+                "start_time": "0.000000",
+                "duration": "10.000000",
+            },
+        }
+        return CommandResult(0, json.dumps(payload), "")
+
+
+def german_profile() -> LanguageProfile:
+    """A second runnable target, since the shipped build pairs Korean only with English."""
+    return LanguageProfile(
+        tag=Tag("de"),
+        name="German",
+        prompt=PromptRules(target_rules="Write German subtitles plainly."),
+        cue=CUE_DEFAULTS,
+        codes=Codes(whisper="de"),
+        attribution=None,
+        onscreen=OnscreenOcr(recognisers=()),
+    )
+
+
 def invoke(
     arguments: Sequence[str], capsys: pytest.CaptureFixture[str], **kwargs: object
 ) -> tuple[int, str, str]:
@@ -75,7 +122,7 @@ def invoke(
     return code, captured.out, captured.err
 
 
-# --- CLI12.10: `probe` prints the inventory and the verdict, with no job ------------------
+# --- probe: stream inventory and skip verdict without a job ------------------------------
 
 
 def test_probe_prints_the_stream_inventory_and_the_skip_verdict_for_a_video(
@@ -153,7 +200,7 @@ def run_a_job(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> tuple[Path,
     return home, video, job_dir
 
 
-# --- CLI12.11: `inspect <job-dir>` -------------------------------------------------------
+# --- inspect: artifact statuses and QA fields for a job directory ------------------------
 
 
 def test_inspect_reports_each_artifact_and_the_qa_fields_without_running_a_stage(
@@ -236,7 +283,24 @@ def test_inspect_refuses_a_path_that_is_not_a_directory(
     assert "absent" in err
 
 
-# --- CLI12.12: `status` reads the watch state and reports freshness --------------------
+def test_inspect_exits_two_with_one_line_when_the_job_directory_is_unreadable(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    directory = tmp_path / "locked"
+    directory.mkdir()
+    directory.chmod(0o000)
+    try:
+        code, _, err = invoke(["--home", str(home), "inspect", str(directory)], capsys)
+    finally:
+        directory.chmod(0o755)
+
+    assert code == 2
+    assert "locked" in err
+    assert len([line for line in err.splitlines() if line.strip()]) == 1
+
+
+# --- status: watch-state freshness, queue depth and verdict counts -----------------------
 
 
 def write_watch_state(
@@ -311,6 +375,24 @@ def test_status_exits_one_when_no_watch_state_exists(
     assert "never reconciled" in err
 
 
+def test_status_exits_one_naming_the_directory_when_watch_state_cannot_be_listed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path, interval=10)
+    write_watch_state(home, "/media/tv", datetime.now(UTC) - timedelta(seconds=5))
+    state_dir = home / "state" / "watch"
+    state_dir.chmod(0o000)
+    try:
+        code, _, err = invoke(["--home", str(home), "status"], capsys)
+    finally:
+        state_dir.chmod(0o755)
+
+    assert code == 1
+    assert str(state_dir) in err
+    assert "never reconciled" not in err
+    assert len([line for line in err.splitlines() if line.strip()]) == 1
+
+
 def test_status_treats_exactly_two_intervals_as_fresh_and_more_as_stale(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -350,7 +432,7 @@ def test_status_json_emits_one_object_per_root(
     assert roots["/media/movies"]["age_s"] >= 29
 
 
-# --- CLI12.13: `languages` --------------------------------------------------------------
+# --- languages: runnable pairs and target-role refusals ----------------------------------
 
 
 def test_languages_lists_the_source_target_pairs_this_build_can_run(
@@ -364,10 +446,15 @@ def test_languages_lists_the_source_target_pairs_this_build_can_run(
 
 
 def test_languages_filters_to_one_usable_target(capsys: pytest.CaptureFixture[str]) -> None:
-    code, out, err = invoke(["languages", "en"], capsys)
+    registry = LanguageRegistry.from_profiles(
+        [REGISTRY.profile("ko"), REGISTRY.profile("en"), german_profile()]
+    )
+
+    code, out, err = invoke(["languages", "en"], capsys, registry=registry)
 
     assert code == 0, err
     assert "ko -> en" in out
+    assert "ko -> de" not in out
 
 
 def test_languages_refuses_a_profile_that_cannot_be_a_target_naming_the_tag(
@@ -399,7 +486,7 @@ def test_languages_json_emits_one_object_per_pair(capsys: pytest.CaptureFixture[
     assert {"source": "ko", "target": "en"} in pairs
 
 
-# --- CLI12.15: no Qt import on the CLI import path --------------------------------------
+# --- CLI import path: no Qt toolkit loaded -----------------------------------------------
 
 QT_BLOCKER = """\
 import importlib
@@ -473,28 +560,60 @@ def test_probe_refuses_an_unknown_target_with_exit_two(
     assert "zz" in err
 
 
+def test_probe_refuses_a_source_only_profile_as_target_with_exit_two(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+
+    code, _, err = invoke(
+        ["--home", str(home), "probe", str(video), "--target", "ko"],
+        capsys,
+        runner=FakeMediaRunner(),
+    )
+
+    assert code == 2
+    assert "ko" in err
+    assert "target_rules" in err
+
+
+def test_probe_exits_one_when_the_input_file_is_missing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    missing = tmp_path / "missing.mkv"
+
+    code, _, err = invoke(
+        ["--home", str(home), "probe", str(missing)], capsys, runner=FakeMediaRunner()
+    )
+
+    assert code == 1
+    assert "missing.mkv" in err
+    assert len([line for line in err.splitlines() if line.strip()]) == 1
+
+
+def test_probe_exits_one_when_the_input_has_no_audio_stream(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+
+    code, _, err = invoke(
+        ["--home", str(home), "probe", str(video)], capsys, runner=VideoOnlyRunner()
+    )
+
+    assert code == 1
+    assert "no audio" in err
+    assert len([line for line in err.splitlines() if line.strip()]) == 1
+
+
 def test_inspect_reports_each_target_of_a_multi_target_job(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from subsmith.languages import LanguageRegistry
-    from subsmith.languages.profile import Codes, LanguageProfile, OnscreenOcr, PromptRules
-    from subsmith.languages.profiles import REGISTRY
-    from subsmith.languages.profiles._defaults import CUE_DEFAULTS
-    from subsmith.languages.tags import Tag
-
     home = write_home(tmp_path)
     video = write_video(tmp_path)
-    german = LanguageProfile(
-        tag=Tag("de"),
-        name="German",
-        prompt=PromptRules(target_rules="Write German subtitles plainly."),
-        cue=CUE_DEFAULTS,
-        codes=Codes(whisper="de"),
-        attribution=None,
-        onscreen=OnscreenOcr(recognisers=()),
-    )
     registry = LanguageRegistry.from_profiles(
-        [REGISTRY.profile("ko"), REGISTRY.profile("en"), german]
+        [REGISTRY.profile("ko"), REGISTRY.profile("en"), german_profile()]
     )
     code = main(
         [

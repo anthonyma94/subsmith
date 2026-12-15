@@ -145,7 +145,15 @@ def main(
     interval_s = settings.watch.reconcile_interval_s
     current = datetime.now(UTC) if now is None else now
     state_dir = paths.state / WATCH_STATE_DIR
-    files = sorted(state_dir.glob("*.json")) if state_dir.is_dir() else []
+    try:
+        files = sorted(path for path in state_dir.iterdir() if path.name.endswith(".json"))
+    except FileNotFoundError:
+        files = []
+    except OSError as error:
+        print(f"subsmith-cli: cannot list watch state {state_dir}: {error}", file=sys.stderr)
+        if options.json:
+            print(json.dumps({"state_dir": str(state_dir), "roots": [], "fresh": False}))
+        return 1
     if not files:
         message = f"no watch state under {state_dir}: the loop has never reconciled"
         print(f"subsmith-cli: {message}", file=sys.stderr)

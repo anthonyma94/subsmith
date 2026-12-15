@@ -256,8 +256,8 @@ of the job (`job.json`, `probe.json`, `audio.wav`, `segments.json`, `glossary.ts
 target's `translated.json`, `cues.json` and `qa.json`) as valid, missing or invalid, then
 prints every field of each target's `qa.json`. Valid means the file parses back through the
 type or loader the pipeline writes it with, and an optional `onscreen.json` is checked when
-present. A path that is not a directory exits 2; a missing or invalid artifact is a reported
-finding with exit 0.
+present. A path that is not a directory, or a directory that cannot be listed, exits 2 with
+one error line; a missing or invalid artifact is a reported finding with exit 0.
 
 Where: `src/subsmith/cli/inspect.py` (`inspect_job`, `Check`)
 
@@ -425,6 +425,8 @@ track muxed without that tag records a null IETF field and the marker falls back
 A file that cannot be read, or that carries no audio, fails here with the file named before
 any recognition is attempted. The `probe` verb prints this reading's stream inventory and
 the skip rule's verdict for each target, creating no job directory and extracting no audio.
+Each requested target must carry `prompt.target_rules`; a profile that cannot be a target
+exits 2 with its tag in the message.
 
 Where: `src/subsmith/pipeline/ingest.py`, `src/subsmith/pipeline/types.py` (`Probe`,
 `Stream`), `src/subsmith/cli/probe.py`
@@ -587,8 +589,9 @@ Where: `src/subsmith/pipeline/srt.py`
 The CLI verb that reads the watch state files under `<home>/state/watch` and reports each
 root's last reconcile age, queue depth and per-verdict counts. Queue depth is the count of
 records still `queued`, and it exits 0 only while every root's last reconcile is within two
-`watch.reconcile_interval_s` intervals. A stale root exits 1 with its age; no state file
-exits 1 because the loop has never reconciled.
+`watch.reconcile_interval_s` intervals. A stale root exits 1 with its age; a readable
+directory with no state file exits 1 because the loop has never reconciled, and a state
+directory that cannot be listed exits 1 naming the directory and the error.
 
 Where: `src/subsmith/cli/status.py` (`read_state`, `main`)
 
