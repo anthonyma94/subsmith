@@ -13,11 +13,32 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
+      # These five packages pull ffmpeg's dependency tree: 88 new packages and 8
+      # upgrades, about 97 MB from Canonical's mirror. A 12 minute cap turned a
+      # mirror slowing to under 1 Mbit/s into a failed run, so the cap sits above
+      # the slow case and each attempt resumes the partial download.
       - name: install media, speech and Qt runtime libraries
-        timeout-minutes: 12
+        timeout-minutes: 25
+        env:
+          DEBIAN_FRONTEND: noninteractive
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg espeak-ng libegl1 libgl1 libxkbcommon0
+          apt_opts=(-o Acquire::Retries=5 -o Acquire::http::Timeout=30)
+          sudo apt-get update "${apt_opts[@]}"
+          installed=0
+          for attempt in 1 2 3; do
+            if sudo apt-get install -y --no-install-recommends "${apt_opts[@]}" \
+                ffmpeg espeak-ng libegl1 libgl1 libxkbcommon0; then
+              installed=1
+              break
+            fi
+            echo "apt-get install failed on attempt $attempt" >&2
+            sleep 10
+          done
+          if [ "$installed" -ne 1 ]; then
+            echo "apt-get install failed on all 3 attempts" >&2
+            exit 1
+          fi
+          dpkg-query -W ffmpeg espeak-ng libegl1 libgl1 libxkbcommon0
       - name: install dev tools and the project
         run: |
           uv venv --python 3.14
