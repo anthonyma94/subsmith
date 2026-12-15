@@ -85,6 +85,7 @@ def run(
     segments: Sequence[Segment] | None = None,
     nominator: FakeNominator | None = None,
     onscreen: OnscreenStage | None = None,
+    media: FakeMediaRunner | None = None,
 ) -> tuple[RunResult, list[str]]:
     stages: list[str] = []
     transcriber = FakeTranscriber() if segments is None else FakeTranscriber(segments)
@@ -94,7 +95,7 @@ def run(
         translator=translator or FakeTranslator(),
         nominator=nominator,
         pair=load_pair("ko", "en"),
-        runner=FakeMediaRunner(),
+        runner=media if media is not None else FakeMediaRunner(),
         on_stage=lambda stage, status: stages.append(stage),
         onscreen=onscreen,
     )
@@ -214,6 +215,56 @@ def test_a_job_refuses_the_vision_engine_before_it_makes_a_job_directory(
         )
 
     assert not job.job_dir.exists()
+
+
+def test_a_job_given_no_stage_writes_neither_the_file_nor_the_block(
+    source: Path, tmp_path: Path
+) -> None:
+    result, stages = run(make_job(source, tmp_path))
+
+    assert result.srt_path.is_file()
+    assert not (result.job.job_dir / "onscreen.json").exists()
+    assert "onscreen" not in read_json(result.qa_path)
+    assert "onscreen" not in stages
+
+
+def test_a_job_whose_input_has_no_picture_still_writes_its_subtitle(
+    source: Path, tmp_path: Path
+) -> None:
+    result, _ = run(
+        make_job(source, tmp_path),
+        onscreen=onscreen_stage(),
+        media=FakeMediaRunner(video=False),
+    )
+
+    assert result.srt_path.is_file()
+    block = read_json(result.qa_path)["onscreen"]
+    assert block["frames_sampled"] == 0
+    assert block["cards"] == 0
+    assert any("no video stream" in note for note in block["notes"])
+    assert read_json(result.job.job_dir / "onscreen.json") == []
+
+
+def test_a_job_whose_picture_ends_before_the_container_still_writes_its_subtitle(
+    source: Path, tmp_path: Path
+) -> None:
+    stage = OnscreenStage(
+        engine=EngineName.LOCAL,
+        ocr=FakeEngine({0: (fragment("구독과 좋아요"),)}),
+        frames=FakeFrameSource(fail_on=(3000,)),
+    )
+
+    result, _ = run(
+        make_job(source, tmp_path),
+        onscreen=stage,
+        media=FakeMediaRunner(duration="3.050000"),
+    )
+
+    assert result.srt_path.is_file()
+    block = read_json(result.qa_path)["onscreen"]
+    assert block["frames_sampled"] == 4
+    assert block["cards"] == 1
+    assert any("3000 ms" in note for note in block["notes"])
 
 
 def test_the_job_description_is_snapshotted_into_the_job_directory(

@@ -3,7 +3,9 @@
 The job-facing entry point is `run_onscreen`. It returns the cards and the QA block the
 job merges into `qa.json`: the frames read, the fragments the classifier discarded, the
 attribution texts it set aside, and any note that explains an empty file. With
-`engine = "off"` nothing is read at all and the file is an empty list.
+`engine = "off"` nothing is read at all and the file is an empty list; an input with no
+video stream reads nothing and says so, and a sampled second whose frame cannot be decoded
+is counted in the notes rather than failing the job.
 """
 
 from __future__ import annotations
@@ -34,6 +36,21 @@ CPU_PROVIDER_NOTE = (
     "onscreen ran on the CPU execution provider: no CUDA provider loaded, so every frame "
     "was read on the CPU"
 )
+
+NO_PICTURE_NOTE = (
+    "the input has no video stream: no frame was read, so onscreen.json is an empty list "
+    "and the picture's text is missing from this job"
+)
+
+
+def _missed_note(missed: Sequence[int], total: int) -> str:
+    """One sentence naming the sampled seconds whose frame could not be decoded."""
+    times = ", ".join(str(time_ms) for time_ms in missed)
+    return (
+        f"no frame could be decoded at {len(missed)} of {total} sampled seconds "
+        f"({times} ms); those seconds are missing from onscreen.json"
+    )
+
 
 # `llm` stays in the schema so a settings file written today survives a later build. This
 # build sends no picture anywhere, so the value is refused wherever it is read, in the
@@ -177,12 +194,36 @@ def run_onscreen(
     if ocr is None or frames is None:
         raise OnscreenError(f"engine {engine!r} needs an OcrEngine and a FrameSource")
 
+    # A file with no picture has nothing to sample: ingest accepts such an input on
+    # purpose, so the stage says it read nothing and the job keeps its subtitle.
+    if not probe.video_streams:
+        path = _write_onscreen(directory, cards)
+        qa = OnscreenQa(
+            engine=engine,
+            provider=ocr.provider,
+            frames_sampled=0,
+            fragments_read=0,
+            dialogue_discarded=0,
+            cards=0,
+            notes=(NO_PICTURE_NOTE,),
+        )
+        return OnscreenResult(cards=cards, qa=qa, path=path)
+
     times = sample_times(probe.duration_ms)
     reads: list[FrameRead] = []
+    missed: list[int] = []
+    first_failure: str = ""
     fragments_read = 0
     discarded = 0
     for index, time_ms in enumerate(times):
-        frame = frames.frame_at(time_ms)
+        try:
+            frame = frames.frame_at(time_ms)
+        except OnscreenError as error:
+            # A sample past the end of the picture is a hole, not a failed job: the times
+            # are counted in the block's notes so a gap is stated rather than silent.
+            missed.append(time_ms)
+            first_failure = first_failure or str(error)
+            continue
         if frame.time_ms != time_ms:
             raise OnscreenError(
                 f"frame source answered {frame.time_ms} ms for the {time_ms} ms sample"
@@ -197,11 +238,19 @@ def run_onscreen(
                 kept.append(fragment)
         reads.append(FrameRead(index=index, time_ms=time_ms, fragments=tuple(kept)))
 
+    if len(missed) == len(times):
+        raise OnscreenError(
+            f"the picture could not be read at any of the {len(times)} sampled seconds "
+            f"({', '.join(str(time_ms) for time_ms in times)} ms): {first_failure}"
+        )
+
     cards = group_cards(reads, profile.attribution)
     path = _write_onscreen(directory, cards)
-    notes: tuple[str, ...] = ()
+    notes: list[str] = []
+    if missed:
+        notes.append(_missed_note(missed, len(times)))
     if engine == EngineName.LOCAL and ocr.provider == "cpu":
-        notes = (CPU_PROVIDER_NOTE,)
+        notes.append(CPU_PROVIDER_NOTE)
     qa = OnscreenQa(
         engine=engine,
         provider=ocr.provider,
@@ -210,6 +259,6 @@ def run_onscreen(
         dialogue_discarded=discarded,
         cards=len(cards),
         attribution=tuple(card.text for card in attribution_cards(cards)),
-        notes=notes,
+        notes=tuple(notes),
     )
     return OnscreenResult(cards=cards, qa=qa, path=path)

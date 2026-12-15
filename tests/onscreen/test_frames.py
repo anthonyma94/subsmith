@@ -98,3 +98,15 @@ def test_a_failed_ffmpeg_reports_its_own_error(
 
     with pytest.raises(FrameError, match="Invalid data found"):
         SubprocessCapture().capture(frame_argv(tmp_path / "input.mkv", 0))
+
+
+def test_a_capture_that_cannot_start_reports_a_frame_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def missing(argv: Sequence[str], **kwargs: object) -> SimpleNamespace:
+        raise FileNotFoundError(2, "No such file or directory", argv[0])
+
+    monkeypatch.setattr(subprocess, "run", missing)
+
+    with pytest.raises(FrameError, match="could not be started"):
+        SubprocessCapture().capture(frame_argv(tmp_path / "input.mkv", 0))

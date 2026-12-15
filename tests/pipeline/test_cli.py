@@ -275,6 +275,66 @@ def test_a_job_with_no_endpoint_configured_exits_two_naming_the_variables(
     assert not (job.job_dir / "input.en.srt").exists()
 
 
+def test_a_missing_endpoint_is_refused_before_the_model_set_is_resolved(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in (BASE_URL_ENV, API_KEY_ENV, MODEL_ENV):
+        monkeypatch.delenv(name, raising=False)
+    calls: list[str] = []
+
+    def endpoint(environ: object) -> OpenAIChatClient:
+        calls.append("endpoint")
+        raise subsmith.cli.ConfigurationError("the translation endpoint is not configured")
+
+    def stage(pair: object, job: object, paths: object = None) -> OnscreenStage:
+        calls.append("onscreen")
+        return OnscreenStage(engine=EngineName.OFF)
+
+    monkeypatch.setattr(subsmith.cli, "build_endpoint", endpoint)
+    monkeypatch.setattr(subsmith.cli, "build_onscreen", stage)
+    path, job = write_job(tmp_path)
+
+    code = main(
+        [str(path)],
+        transcriber=FakeTranscriber(),
+        translator=None,
+        runner=FakeMediaRunner(),
+    )
+
+    err = capsys.readouterr().err
+    assert code == 2
+    assert "translation endpoint is not configured" in err
+    assert calls == ["endpoint"]
+    assert not (job.job_dir / "input.en.srt").exists()
+
+
+def test_the_command_builds_the_stage_itself_when_none_is_given(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built: list[str] = []
+
+    def stage(pair: object, job: object, paths: object = None) -> OnscreenStage:
+        built.append("onscreen")
+        return OnscreenStage(engine=EngineName.OFF)
+
+    monkeypatch.setattr(subsmith.cli, "build_onscreen", stage)
+    path, job = write_job(tmp_path)
+
+    code = main(
+        [str(path)],
+        transcriber=FakeTranscriber(),
+        translator=FakeTranslator(),
+        runner=FakeMediaRunner(),
+    )
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert built == ["onscreen"]
+    assert "onscreen: ok" in out
+    report = json.loads((job.job_dir / "qa.json").read_text(encoding="utf-8"))
+    assert report["onscreen"]["engine"] == "off"
+
+
 # --- Exit 1: the pipeline refused the input -------------------------------------------
 
 

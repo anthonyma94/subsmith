@@ -208,7 +208,9 @@ def main(
     (`subsmith-cli models status`, `subsmith-cli settings show`), so a machine can be
     provisioned and a file validated without a job; every other first argument is a path.
     `onscreen` is the on-screen stage; left out, the command builds the local one over the
-    pair's models, which is the engine this build runs by default.
+    pair's models, which is the engine this build runs by default. That build happens after
+    the translation endpoint is validated, so a run that is going to be refused for a
+    setting pays for no model.
     """
     arguments = list(sys.argv[1:] if argv is None else argv)
     try:
@@ -241,8 +243,6 @@ def main(
         if parsed.overwrite and not job.overwrite:
             job = replace(job, overwrite=True)
         pair = load_pair(job.source_lang, job.target_lang)
-        if onscreen is None:
-            onscreen = build_onscreen(pair, job, paths)
         if transcriber is not None:
             engine = transcriber
         else:
@@ -255,6 +255,9 @@ def main(
             endpoint = OpenAITranslator(client=client, source=pair.source, target=pair.target)
             if nominator is None:
                 nominator = OpenAITermNominator(client=client, source=pair.source)
+        # Last of the wiring, so a run that a setting already refuses pays for no model set.
+        if onscreen is None:
+            onscreen = build_onscreen(pair, job, paths)
         result = run_job(
             job,
             transcriber=engine,

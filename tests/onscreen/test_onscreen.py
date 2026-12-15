@@ -421,3 +421,47 @@ def test_a_stage_needs_an_engine_and_frames_only_when_it_reads() -> None:
         OnscreenStage(engine=EngineName.LOCAL)
     with pytest.raises(OnscreenError, match="not in this build"):
         OnscreenStage(engine=EngineName.LLM, ocr=FakeEngine(), frames=FakeFrameSource())
+
+
+# --- a picture the stage cannot read ---------------------------------------------------
+
+
+def test_an_input_with_no_picture_reads_nothing_and_says_so(tmp_path: Path) -> None:
+    frames = FakeFrameSource()
+    engine = FakeEngine({0: (fragment(NOTICE_TEXT),)})
+
+    result = run_onscreen(
+        probe(video=False), (), tmp_path, engine=EngineName.LOCAL, ocr=engine, frames=frames
+    )
+
+    assert result.cards == ()
+    assert onscreen_json(tmp_path) == []
+    assert result.qa.frames_sampled == 0
+    assert len(result.qa.notes) == 1
+    assert "no video stream" in result.qa.notes[0]
+    assert frames.times == []
+    assert engine.frames == []
+
+
+def test_a_sample_past_the_end_of_the_picture_is_counted_and_named(tmp_path: Path) -> None:
+    frames = FakeFrameSource(fail_on=(3000,))
+    engine = FakeEngine({0: (fragment(NOTICE_TEXT),)})
+
+    result = run_onscreen(
+        probe(4000), (), tmp_path, engine=EngineName.LOCAL, ocr=engine, frames=frames
+    )
+
+    assert [card.text for card in result.cards] == [NOTICE_TEXT]
+    assert result.qa.frames_sampled == 4
+    note = next(note for note in result.qa.notes if "could be decoded" in note)
+    assert "3000 ms" in note
+    assert "1 of 4" in note
+
+
+def test_a_picture_that_cannot_be_read_at_all_is_refused_by_name(tmp_path: Path) -> None:
+    frames = FakeFrameSource(fail_on=(0, 1000, 2000))
+
+    with pytest.raises(OnscreenError, match="could not be read at any of the 3 sampled"):
+        run_onscreen(
+            probe(3000), (), tmp_path, engine=EngineName.LOCAL, ocr=FakeEngine(), frames=frames
+        )

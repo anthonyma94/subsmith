@@ -526,6 +526,11 @@ class Probe:
         return self.audio_stream is not None
 
     @property
+    def video_streams(self) -> tuple[Stream, ...]:
+        """The picture streams, which the on-screen stage needs and a job does not."""
+        return tuple(stream for stream in self.streams if stream.codec_type == "video")
+
+    @property
     def subtitle_streams(self) -> tuple[Stream, ...]:
         return tuple(stream for stream in self.streams if stream.codec_type == "subtitle")
 

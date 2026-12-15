@@ -47,7 +47,10 @@ class SubprocessCapture:
     """The real capture: the only code in this module that starts a process."""
 
     def capture(self, argv: Sequence[str]) -> bytes:
-        completed = subprocess.run(list(argv), capture_output=True, check=False)
+        try:
+            completed = subprocess.run(list(argv), capture_output=True, check=False)
+        except OSError as error:
+            raise FrameError(f"ffmpeg could not be started: {error}") from error
         if completed.returncode != 0:
             detail = completed.stderr.decode("utf-8", "replace").strip()[:_DETAIL_LIMIT]
             raise FrameError(f"ffmpeg could not read a frame: {detail or 'no error text'}")

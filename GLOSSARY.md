@@ -256,7 +256,8 @@ Where: `src/subsmith/pipeline/run.py`, `src/subsmith/pipeline/types.py` (`JobCon
 ## job directory
 
 The directory one job writes into: `job.json`, `probe.json`, `audio.wav`, `segments.json`,
-`glossary.tsv`, `translated.json`, `cues.json`, `qa.json` and the deliverable. Its name is a
+`glossary.tsv`, `onscreen.json` (only when the job ran the on-screen stage), `translated.json`,
+`cues.json`, `qa.json` and the deliverable. Its name is a
 generated 32 character hex id, never a user string, so no user text can collide with
 another job or hit a reserved name. It carries a `.lock` file held for the run, so a second
 run on the same directory refuses instead of interleaving writes.
@@ -331,10 +332,13 @@ Where: `src/subsmith/pipeline/glossary.py`
 ## onscreen.json
 
 The file the on-screen stage writes: the cards read from the picture, in time order. An
-empty list is written when the engine is off, and the stage returns a note saying the
-picture's text is missing from the job. A job runs the stage when it is given one, between
-the glossary pass's merge and translation, and merges the stage's QA block into `qa.json`;
-a job with no stage writes neither the file nor the block.
+empty list is written when the engine is off or when the input has no video stream, and the
+stage returns a note saying the picture's text is missing from the job and why. A sampled
+second whose frame could not be decoded, which is what a picture that ends before its
+container produces, is skipped rather than fatal: the block names those seconds in its notes.
+A job runs the stage when it is given one, between the glossary pass's merge and translation,
+and merges the stage's QA block into `qa.json`; a job with no stage writes neither the file
+nor the block.
 
 Where: `src/subsmith/onscreen/run.py`, `src/subsmith/onscreen/types.py`
 
@@ -387,7 +391,8 @@ translate stage recorded, the disagreements are what the pass merge recorded, th
 measured from the audio, and the offset, device and model come from the probe and the
 transcriber. The on-screen block is what the stage returned: the engine, the provider it
 ran on, the sampled frames, the fragments read, the discarded dialogue captions, the card
-count, the attribution texts and any note.
+count, the attribution texts and any note: that the engine read nothing, that the input has
+no picture, that a sampled second could not be decoded, or that the run went to the CPU.
 
 Where: `src/subsmith/pipeline/output.py` (`measure_qa`), `src/subsmith/onscreen/run.py`
 (`OnscreenQa`)
