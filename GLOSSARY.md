@@ -486,6 +486,28 @@ and a file that spells a table or key twice in two cases is refused naming both 
 
 Where: `src/subsmith/settings.py`, `src/subsmith/cli/settings.py`
 
+## sidecar
+
+A subtitle file beside the video that holds one language, named with the video's own stem, a
+marker and a `.srt` or `.ass` extension, in the video's folder or in a `Subs` or `Subtitles`
+folder beside it. Only the first dot-separated word after the stem is the marker, and any
+word after it must be a qualifier, so a sidecar for another cut of the same title is not
+read as this file's.
+
+Where: `src/subsmith/watch/skip.py` (`_marker_of`, `SIDECAR_SUFFIXES`, `SIDECAR_FOLDERS`)
+
+## skip rule
+
+The answer to whether a requested target language already exists for a video, read per
+target in cost order from a sidecar, a sidecar in a subtitle folder, then an embedded
+subtitle track whose marker resolves to the target, with forced and commentary tracks
+refused. A found target is not generated again, the `missing` list names the rest, and a
+skip line carries the raw marker read and the tag it resolved to; `force` names every target
+as missing while keeping that evidence. A marker that names the language without the region
+a target requires is a near miss, kept in `near_misses` and not a skip.
+
+Where: `src/subsmith/watch/skip.py` (`decide`, `Decision`)
+
 ## SRT
 
 The file a person actually keeps: sequential numbering from one, times in `HH:MM:SS,mmm`
