@@ -200,9 +200,22 @@ def _check(path: Path, validator: Callable[[Path], str]) -> Check:
     return Check(name=path.name, status="valid", detail=detail)
 
 
+def _work_names(directory: Path) -> list[str]:
+    """Work artifact names present in `directory`; an unreadable directory raises OSError.
+
+    Listing the entries instead of testing each name with `Path.exists()` keeps a
+    target subdirectory that cannot be listed from looking like one with no artifacts.
+    """
+    try:
+        entries = {entry.name for entry in directory.iterdir()}
+    except OSError as error:
+        raise OSError(str(error)) from error
+    return [name for name in WORK_NAMES if name in entries]
+
+
 def _work_dirs(directory: Path) -> list[tuple[str | None, Path]]:
     """The working directories holding translated, cues and qa: root or one per target."""
-    if any((directory / name).exists() for name in WORK_NAMES):
+    if _work_names(directory):
         return [(None, directory)]
     try:
         children = sorted(
@@ -212,9 +225,7 @@ def _work_dirs(directory: Path) -> list[tuple[str | None, Path]]:
     except OSError as error:
         raise OSError(str(error)) from error
     targets: list[tuple[str | None, Path]] = [
-        (child.name, child)
-        for child in children
-        if any((child / name).exists() for name in WORK_NAMES)
+        (child.name, child) for child in children if _work_names(child)
     ]
     return targets or [(None, directory)]
 

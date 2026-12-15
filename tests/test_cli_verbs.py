@@ -607,9 +607,8 @@ def test_probe_exits_one_when_the_input_has_no_audio_stream(
     assert len([line for line in err.splitlines() if line.strip()]) == 1
 
 
-def test_inspect_reports_each_target_of_a_multi_target_job(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def run_two_target_job(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> tuple[Path, Path]:
+    """Run one job with en and de targets; return the home and its job directory."""
     home = write_home(tmp_path)
     video = write_video(tmp_path)
     registry = LanguageRegistry.from_profiles(
@@ -634,8 +633,16 @@ def test_inspect_reports_each_target_of_a_multi_target_job(
         onscreen=OnscreenStage(engine=EngineName.OFF),
         registry=registry,
     )
-    assert code == 0, capsys.readouterr().err
+    captured = capsys.readouterr()
+    assert code == 0, captured.err
     job_dir = next(path for path in (tmp_path / "jobs").iterdir() if path.is_dir())
+    return home, job_dir
+
+
+def test_inspect_reports_each_target_of_a_multi_target_job(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home, job_dir = run_two_target_job(tmp_path, capsys)
 
     code, out, err = invoke(["--home", str(home), "inspect", str(job_dir)], capsys)
 
@@ -645,6 +652,23 @@ def test_inspect_reports_each_target_of_a_multi_target_job(
     assert "de/qa.json: valid" in out
     assert "de/qa.cue_count:" in out
     assert "en/qa.cue_count:" in out
+
+
+def test_inspect_exits_two_with_one_line_naming_an_unreadable_target_directory(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home, job_dir = run_two_target_job(tmp_path, capsys)
+    de_dir = job_dir / "de"
+    de_dir.chmod(0o000)
+    try:
+        code, out, err = invoke(["--home", str(home), "inspect", str(job_dir)], capsys)
+    finally:
+        de_dir.chmod(0o755)
+
+    assert code == 2
+    assert str(de_dir) in err
+    assert out == ""
+    assert len([line for line in err.splitlines() if line.strip()]) == 1
 
 
 def test_status_reports_a_corrupt_state_file_and_exits_one(
