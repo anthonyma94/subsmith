@@ -34,7 +34,7 @@ from subsmith.models import ModelFiles, ModelInstall, ModelSpec
 from subsmith.onscreen import OnscreenStage
 from subsmith.pipeline.glossary import NominatedTerm
 from subsmith.pipeline.translate import ProviderRefusal
-from subsmith.pipeline.types import EngineName, JobConfig
+from subsmith.pipeline.types import PASS_ONE, PASS_TWO, EngineName, JobConfig
 from tests.fakes import FakeMediaRunner, FakeNominator, FakeTranscriber, FakeTranslator
 from tests.onscreen.fakes import FakeEngine, FakeFrameSource, fragment
 
@@ -65,13 +65,17 @@ engine = "off"
 """
 
 
-def write_home(tmp_path: Path, *, format: str = "both", job_root: Path | None = None) -> Path:
+def write_home(
+    tmp_path: Path, *, format: str = "both", job_root: Path | None = None, engine: str = "off"
+) -> Path:
     """A `--home` layout with a complete settings file, and the job root inside the tree."""
     home = tmp_path / "home"
     root = tmp_path / "jobs" if job_root is None else job_root
     text = SETTINGS.format(job_root=root)
     if format != "both":
         text = text.replace('format = "both"', f'format = "{format}"')
+    if engine != "off":
+        text = text.replace('engine = "off"', f'engine = "{engine}"')
     path = home / "config" / "settings.toml"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
@@ -309,6 +313,9 @@ def test_three_targets_transcribe_once_and_write_one_deliverable_set_each(
 ) -> None:
     home = write_home(tmp_path)
     video = write_video(tmp_path)
+    single_video = write_video(tmp_path, "single.mkv")
+    transcriber = FakeTranscriber()
+    single = FakeTranscriber()
 
     code, out, err = run_cli(
         home,
@@ -325,9 +332,17 @@ def test_three_targets_transcribe_once_and_write_one_deliverable_set_each(
         ],
         capsys,
         registry=three_languages(),
+        transcriber=transcriber,
+    )
+    single_code, _, single_err = run_cli(
+        home, [str(single_video), "--source", "ko", "--target", "en"], capsys, transcriber=single
     )
 
     assert code == 0, err
+    assert single_code == 0, single_err
+    # Recognition is the job's, not the target's: three targets cost the same two passes.
+    assert len(transcriber.calls) == len(single.calls)
+    assert [call.pass_index for call in transcriber.calls] == [PASS_ONE, PASS_TWO]
     stages = stages_of(out)
     assert stages.count("transcribe") == 1
     for stage in ("translate", "fit", "write"):
@@ -500,6 +515,42 @@ def test_exit_two_when_no_video_and_no_job_are_named(
     assert "--job" in err
 
 
+def test_exit_two_when_one_job_dir_is_named_with_several_videos(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    first = write_video(tmp_path, "first.mkv")
+    second = write_video(tmp_path, "second.mkv")
+    shared = tmp_path / "out"
+
+    code, out, err = run_cli(
+        home,
+        [str(first), str(second), "--source", "ko", "--job-dir", str(shared)],
+        capsys,
+    )
+
+    assert code == 2
+    assert "--job-dir" in err
+    assert not shared.exists()
+    assert "wrote" not in out
+
+
+def test_several_videos_run_with_a_job_directory_each(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    first = write_video(tmp_path, "first.mkv")
+    second = write_video(tmp_path, "second.mkv")
+
+    code, _, err = run_cli(home, [str(first), str(second), "--source", "ko"], capsys)
+
+    assert code == 0, err
+    assert (tmp_path / "first.en.srt").is_file()
+    assert (tmp_path / "second.en.srt").is_file()
+    job_dirs = [path for path in (tmp_path / "jobs").iterdir() if path.is_dir()]
+    assert len(job_dirs) == 2
+
+
 def test_exit_four_when_the_provider_refuses_a_request(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -569,11 +620,8 @@ def test_the_report_carries_the_provider_the_onscreen_engine_ran_on(
     assert report["onscreen"]["cards"] == 1
 
 
-def test_the_command_states_what_it_installed(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def model_install(tmp_path: Path) -> ModelInstall:
+    """A pinned model set for the pair, with the recogniser reported as written this run."""
     det, rec, config = (
         ModelSpec(
             sha256="0" * 64,
@@ -591,9 +639,16 @@ def test_the_command_states_what_it_installed(
         )
     )
     files = ModelFiles(directory=tmp_path / "models", det=det, rec=rec, config=config)
-    monkeypatch.setattr(
-        subsmith.cli.run, "resolve_for_pair", lambda pair, **kw: ModelInstall(files, (rec,))
-    )
+    return ModelInstall(files, (rec,))
+
+
+def test_the_command_states_what_it_installed(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install = model_install(tmp_path)
+    monkeypatch.setattr(subsmith.cli.run, "resolve_for_pair", lambda pair, **kw: install)
     monkeypatch.setattr(
         subsmith.cli.run.OnnxOcrEngine,
         "for_language",
@@ -608,6 +663,46 @@ def test_the_command_states_what_it_installed(
     assert "installed rec.onnx" in out
     assert "already installed rec.yml" in out
     assert stage.engine == EngineName.LOCAL
+
+
+@pytest.mark.parametrize("engine", ["off", "local"])
+def test_the_onscreen_engine_setting_decides_whether_the_stage_runs(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    engine: str,
+) -> None:
+    """With no stage injected, the settings value alone decides the on-screen stage."""
+    home = write_home(tmp_path, engine=engine)
+    video = write_video(tmp_path)
+    install = model_install(tmp_path)
+    resolved: list[object] = []
+
+    def recording(pair: object, **kwargs: object) -> ModelInstall:
+        resolved.append(pair)
+        return install
+
+    monkeypatch.setattr(subsmith.cli.run, "resolve_for_pair", recording)
+    monkeypatch.setattr(
+        subsmith.cli.run.OnnxOcrEngine,
+        "for_language",
+        staticmethod(lambda *args, **kwargs: FakeEngine()),
+    )
+    monkeypatch.setattr(subsmith.cli.run, "FfmpegFrameSource", lambda path: FakeFrameSource())
+
+    code, out, err = run_cli(home, [str(video), "--source", "ko"], capsys, onscreen=None)
+
+    assert code == 0, err
+    job_dir = next(path for path in (tmp_path / "jobs").iterdir() if path.is_dir())
+    if engine == "off":
+        assert resolved == []
+        assert "onscreen" not in stages_of(out)
+        assert not (job_dir / "onscreen.json").exists()
+    else:
+        assert len(resolved) == 1
+        assert "onscreen" in stages_of(out)
+        report = json.loads((job_dir / "qa.json").read_text(encoding="utf-8"))
+        assert report["onscreen"]["engine"] == "local"
 
 
 def test_the_job_snapshot_records_the_resolved_job(

@@ -141,11 +141,14 @@ Where: `src/subsmith/pipeline/output.py`
 
 ## deliverable
 
-The file a person keeps: `<input stem>.<target language>.srt`, written into the job
+The file a person keeps: `<input stem>.<target language tag>.srt` and, when output.format
+asks for it, the `.ass` beside it. It is written beside the video, or into a Subs folder
+inside the video's directory when output.location is subs_folder, and never into the job
 directory. Job state files are never deliverables. An existing deliverable is kept unless
 the caller passes `overwrite`, and with it the old file is preserved as `.bak` first.
 
-Where: `src/subsmith/pipeline/run.py`, `src/subsmith/pipeline/srt.py`
+Where: `src/subsmith/pipeline/run.py`, `src/subsmith/pipeline/srt.py`,
+`src/subsmith/pipeline/ass.py`
 
 ## detector
 
@@ -248,30 +251,38 @@ Where: `src/subsmith/pipeline/glossary.py`, `src/subsmith/pipeline/transcribe.py
 
 ## job
 
-One video with one source language and one target language, run into one job directory.
-`job.json` describes it, and it holds the lock on its directory for the duration of the run.
+One video with one source language and a list of target languages, run into one job
+directory that `job.json` describes. Recognition runs once for the job; translation, fit and
+write run once per target, in a working subdirectory per tag when the job has several
+targets. It holds the lock on its directory for the duration of the run.
 
 Where: `src/subsmith/pipeline/run.py`, `src/subsmith/pipeline/types.py` (`JobConfig`)
 
 ## job directory
 
-The directory one job writes into: `job.json`, `probe.json`, `audio.wav`, `segments.json`,
-`glossary.tsv`, `onscreen.json` (only when the job ran the on-screen stage), `translated.json`,
-`cues.json`, `qa.json` and the deliverable. Its name is a
-generated 32 character hex id, never a user string, so no user text can collide with
-another job or hit a reserved name. It carries a `.lock` file held for the run, so a second
-run on the same directory refuses instead of interleaving writes.
+The directory one job writes into: `job.json`, `probe.json`, `audio.wav`, `segments.json`
+and `glossary.tsv`, plus `onscreen.json` when the job ran the on-screen stage and one
+working subdirectory per target (`<job_dir>/<tag>/`) holding `translated.json`, `cues.json`
+and `qa.json` when the job has several targets; a single-target job writes those three in
+the job directory itself. Its name is a generated 32 character hex id, never a user string,
+so no user text can collide with another job or hit a reserved name, and `--job-dir` names
+it for one video instead of generating one. It carries a `.lock` file held for the run, so
+a second run on the same directory refuses instead of interleaving writes.
 
-Where: `src/subsmith/paths.py` (`JobLock`, `JOB_ID`), `src/subsmith/pipeline/run.py`
+Where: `src/subsmith/paths.py` (`JobLock`, `JOB_ID`), `src/subsmith/pipeline/run.py`,
+`src/subsmith/cli/run.py`
 
 ## job.json
 
-The job description a run reads. The input path, job directory, source language and target
-language are required; `context`, `model`, `device` and `overwrite` are optional. A missing
-required field is refused by name rather than by traceback, and `overwrite` is also a
-command line switch, so it is not written into the snapshot the run keeps.
+The job description a run reads with `run --job <file>`. The input path, job directory,
+source language and target language are required; `context`, `model`, `device` and
+`overwrite` are optional. A relative input path or job directory resolves against the
+directory holding the file, never the process working directory. A missing required field is
+refused by name rather than by traceback, and `overwrite` is also a command line switch, so
+it is not written into the snapshot the run keeps.
 
-Where: `src/subsmith/pipeline/types.py` (`JobConfig`), `src/subsmith/cli/__init__.py`
+Where: `src/subsmith/pipeline/types.py` (`JobConfig`), `src/subsmith/cli/run.py`
+(`load_job`)
 
 ## language pair
 
@@ -353,6 +364,17 @@ when sound started, and the distance to the first cue is the number worth readin
 
 Where: `src/subsmith/pipeline/output.py`
 
+## output settings
+
+The `output` table of settings.toml: `format` selects which deliverables are written (both,
+srt or ass), `location` selects beside the video or the Subs folder inside its directory,
+`target_languages` names the targets a run with no `--target` uses, and `name` picks a
+container naming scheme that is accepted and validated but not applied yet, because every
+deliverable is named `<stem>.<tag>.<ext>` for now.
+
+Where: `src/subsmith/settings.py` (`OutputSettings`), `src/subsmith/cli/run.py`
+(`_deliverables`)
+
 ## pass one and pass two
 
 Two recognition passes over the same audio. Pass one is raw recognition and produces the
@@ -383,6 +405,15 @@ any recognition is attempted.
 
 Where: `src/subsmith/pipeline/ingest.py`, `src/subsmith/pipeline/types.py` (`Probe`,
 `Stream`)
+
+## provider refusal
+
+A refusal an endpoint returns on content policy, fatal for every call: translation, glossary
+nomination and on-screen reading each stop the run with no retry and no per-item skip. The
+command prints it on standard error and exits 4, distinct from the exit 1 a pipeline refusal
+earns.
+
+Where: `src/subsmith/pipeline/translate.py` (`ProviderRefusal`), `src/subsmith/cli/run.py`
 
 ## qa.json
 
@@ -438,6 +469,16 @@ fails keeps its source text, is counted as untranslated in `qa.json`, and the jo
 to the fit stage.
 
 Where: `src/subsmith/pipeline/translate.py`
+
+## run
+
+The CLI verb that turns videos or one job file into deliverables: `run <video>` builds a job
+from the settings file and the flags, `run --job <file>` reads a `job.json`, and a named
+video can be repeated to run several in one invocation. A run accepts several target
+languages, recognizing once and translating, fitting and writing each target in turn, and
+exits 0 when every target is written.
+
+Where: `src/subsmith/cli/run.py` (`main`), `src/subsmith/cli/__init__.py`
 
 ## screen budget
 

@@ -297,7 +297,9 @@ def _execute(
         if nominator is None:
             nominator = OpenAITermNominator(client=client, source=source)
     # Last of the wiring, so a run that a setting already refuses pays for no model set.
-    if onscreen is None:
+    # `off` is the one engine that reads nothing: the stage is absent rather than built and
+    # then skipped, so a run with it resolves no model. Settings load already refused `llm`.
+    if onscreen is None and settings.onscreen.engine != EngineName.OFF:
         onscreen = build_onscreen(LanguagePair(source=source, target=targets[0]), job, paths)
     try:
         result = run_targets(
@@ -392,6 +394,12 @@ def _run(
         raise ConfigurationError("give either a video or --job <file>, not both")
     if options.job is None and not options.videos:
         raise ConfigurationError("name a video or --job <file>")
+    if options.job_dir is not None and len(options.videos) > 1:
+        raise ConfigurationError(
+            "--job-dir names one working directory, so several videos would share and"
+            " overwrite each other's job state; pass --job-dir with one video, or run each"
+            " video in its own invocation"
+        )
     settings = load_settings(paths.settings, environ=environ)
     jobs: list[tuple[JobConfig, str, list[str]]] = []
     if options.job is not None:
