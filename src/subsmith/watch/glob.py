@@ -171,25 +171,54 @@ def select(
 
     Relative exclude patterns are anchored at each include's static root, which is how the
     shipped defaults (`**/.*`, `**/*.sample*`, `**/Subs/**`) apply to every watched tree. An
-    include root is also tested against the excludes anchored at its ancestors, so a path
-    named directly inside an excluded tree is refused and a directory root is pruned like
-    any other excluded directory. An excluded directory is reported once through
-    ``on_prune`` and its subtree is never read.
+    include root is tested against the excludes anchored at its ancestors, and so is each
+    ancestor of that root lying inside another include's tree, so a path named inside an
+    excluded tree the run already watches is refused and the outermost excluded directory is
+    pruned like any other. A root that is the only tree of its run defines its own tree: the
+    directories above it are not watched, so naming one watches it. An excluded directory is
+    reported once through ``on_prune`` and its subtree is never read.
     """
     selected: dict[Path, None] = {}
     pruned: dict[Path, None] = {}
     anchored = _anchor_excludes(includes, excludes)
     covering = _anchor_excludes(includes, excludes, ancestors=True)
     for include in includes:
-        if _excluded(include.root, covering):
-            if include.root.is_dir() and not include.root.is_symlink():
-                _prune(include.root, pruned, on_prune)
+        refused = _refused_root(include, includes, covering)
+        if refused is not None:
+            if refused.is_dir() and not refused.is_symlink():
+                _prune(refused, pruned, on_prune)
             continue
         if include.root.is_file():
             selected.setdefault(include.root)
             continue
         _walk(include, include.root, 1, includes, anchored, selected, pruned, on_prune)
     return Selection(tuple(sorted(selected)), tuple(sorted(pruned)))
+
+
+def _refused_root(include: Glob, includes: Sequence[Glob], covering: Sequence[Glob]) -> Path | None:
+    """The directory that refuses this include root, or None when the root is read.
+
+    The root is always tested. Each ancestor of the root is tested too while it lies inside
+    another include's tree, because that tree's walk decides what is read there: a root
+    nested below a directory the walk would prune is refused, and the outermost excluded
+    directory is the one pruned and reported. Ancestors above every watched tree are not
+    tested; a sole include root is the whole of its run.
+    """
+    for candidate in _guarded_directories(include, includes):
+        if _excluded(candidate, covering):
+            return candidate
+    return None
+
+
+def _guarded_directories(include: Glob, includes: Sequence[Glob]) -> tuple[Path, ...]:
+    """The include root, preceded by the ancestors another include's tree already holds."""
+    others = [other.root for other in includes if other.root != include.root]
+    inside = [
+        ancestor
+        for ancestor in include.root.parents
+        if any(other in ancestor.parents for other in others)
+    ]
+    return (*reversed(inside), include.root)
 
 
 def _anchor_excludes(

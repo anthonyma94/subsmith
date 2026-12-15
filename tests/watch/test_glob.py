@@ -221,3 +221,90 @@ def test_a_one_level_include_does_not_prune_below_its_depth(tmp_path: Path) -> N
     assert set(selection.paths) == {tv / "show1.mkv", tv / "show1.en.srt", tv / "season"}
     assert selection.prunes == ()
     assert pruned == []
+
+
+# --- W13.4: a root inside a watched tree is refused with the directory the walk prunes -----
+
+
+def test_a_root_nested_under_a_watched_hidden_directory_is_pruned_with_it(tmp_path: Path) -> None:
+    tv = tree(tmp_path)
+    show = tv / ".cache" / "show"
+    show.mkdir(parents=True)
+    (show / "ep.mkv").write_bytes(b"")
+    pruned: list[Path] = []
+    selection = select(
+        [compile_pattern(f"{tv}/**"), compile_pattern(str(show))],
+        DEFAULT_EXCLUDES,
+        on_prune=pruned.append,
+    )
+    assert not any(tv / ".cache" in path.parents for path in selection.paths)
+    assert selection.prunes == (tv / ".cache",)
+    assert pruned == [tv / ".cache"]
+
+
+def test_a_root_two_levels_under_a_watched_hidden_directory_is_pruned_with_it(
+    tmp_path: Path,
+) -> None:
+    tv = tree(tmp_path)
+    deep = tv / ".cache" / "show" / "s1"
+    deep.mkdir(parents=True)
+    (deep / "ep.mkv").write_bytes(b"")
+    pruned: list[Path] = []
+    selection = select(
+        [compile_pattern(f"{tv}/**"), compile_pattern(str(deep))],
+        DEFAULT_EXCLUDES,
+        on_prune=pruned.append,
+    )
+    assert deep / "ep.mkv" not in selection.paths
+    assert selection.prunes == (tv / ".cache",)
+    assert pruned == [tv / ".cache"]
+
+
+def test_a_root_below_a_watched_sample_directory_is_pruned_with_it(tmp_path: Path) -> None:
+    tv = tree(tmp_path)
+    cd1 = tv / "rel.sample" / "cd1"
+    cd1.mkdir(parents=True)
+    (cd1 / "ep.mkv").write_bytes(b"")
+    pruned: list[Path] = []
+    selection = select(
+        [compile_pattern(f"{tv}/**"), compile_pattern(str(cd1))],
+        DEFAULT_EXCLUDES,
+        on_prune=pruned.append,
+    )
+    assert cd1 / "ep.mkv" not in selection.paths
+    assert selection.prunes == (tv / "rel.sample",)
+    assert pruned == [tv / "rel.sample"]
+
+
+def test_a_file_root_directly_inside_a_watched_hidden_directory_is_not_selected(
+    tmp_path: Path,
+) -> None:
+    tv = tree(tmp_path)
+    cache = tv / ".cache"
+    cache.mkdir()
+    named = cache / "ep.mkv"
+    named.write_bytes(b"")
+    pruned: list[Path] = []
+    selection = select(
+        [compile_pattern(f"{tv}/**"), compile_pattern(str(named))],
+        DEFAULT_EXCLUDES,
+        on_prune=pruned.append,
+    )
+    assert named not in selection.paths
+    assert selection.prunes == (cache,)
+    assert pruned == [cache]
+
+
+def test_a_sole_root_below_a_hidden_directory_is_the_whole_of_its_run(tmp_path: Path) -> None:
+    """Ancestors refuse a root only while another include's tree holds them.
+
+    A root named on its own is the whole of its run, so a library under `~/.local` or
+    `~/.cache` stays watchable; the hidden-directory rule applies to the entries inside it.
+    """
+    tv = tree(tmp_path)
+    show = tv / ".cache" / "show"
+    show.mkdir(parents=True)
+    (show / "ep.mkv").write_bytes(b"")
+    selection = select([compile_pattern(str(show))], DEFAULT_EXCLUDES)
+    assert set(selection.paths) == {show / "ep.mkv"}
+    assert selection.prunes == ()
