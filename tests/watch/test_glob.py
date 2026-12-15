@@ -1,8 +1,8 @@
 """Watch globs: `*` stops at a separator, `**` crosses it, and selection is depth-bounded.
 
-`/media/tv` selects one level and `/media/tv/**` selects the tree; a pattern with no `**`
-never matches a grandchild. Only `*` and `**` are special, matching is case-sensitive, and
-`*` does not reach a leading dot.
+`/media/tv` selects one level and `/media/tv/**` selects the root and the tree; a pattern
+with no `**` never matches a grandchild. Only `*` and `**` are special, matching is
+case-sensitive, and `*` does not reach a leading dot.
 """
 
 from __future__ import annotations
@@ -34,13 +34,13 @@ def test_a_bare_directory_selects_one_level_and_never_a_grandchild(tmp_path: Pat
     assert not pattern.matches(tv / "season" / "ep1.mkv")
 
 
-def test_globstar_selects_the_tree_below_the_root(tmp_path: Path) -> None:
+def test_globstar_selects_the_root_and_the_tree_below_it(tmp_path: Path) -> None:
     tv = tree(tmp_path)
     pattern = compile_pattern(f"{tv}/**")
+    assert pattern.matches(tv)
     assert pattern.matches(tv / "show1.mkv")
     assert pattern.matches(tv / "season")
     assert pattern.matches(tv / "season" / "deep" / "ep2.mkv")
-    assert not pattern.matches(tv)
 
 
 def test_a_star_segment_never_matches_a_grandchild(tmp_path: Path) -> None:
@@ -72,12 +72,15 @@ def test_star_never_reaches_a_leading_dot(tmp_path: Path) -> None:
 # --- selection is depth-bounded and a directory selects its entries ---------------------
 
 
-def test_include_star_selects_one_level_and_globstar_selects_the_tree(tmp_path: Path) -> None:
+def test_include_star_selects_one_level_and_globstar_selects_the_root_and_tree(
+    tmp_path: Path,
+) -> None:
     tv = tree(tmp_path)
     one = select([compile_pattern(str(tv))])
     assert set(one.paths) == {tv / "show1.mkv", tv / "show1.en.srt", tv / "season"}
     whole = select([compile_pattern(f"{tv}/**")])
     assert set(whole.paths) == {
+        tv,
         tv / "show1.mkv",
         tv / "show1.en.srt",
         tv / "season",
@@ -150,6 +153,7 @@ def test_a_relative_exclude_is_anchored_at_the_watched_root(tmp_path: Path) -> N
         on_prune=pruned.append,
     )
     assert set(selection.paths) == {
+        tv,
         tv / "show1.mkv",
         tv / "show1.en.srt",
         tv / "season",

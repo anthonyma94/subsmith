@@ -3,9 +3,9 @@
 A pattern is absolute (or is anchored to a watched root, for an exclude) and is reduced
 to its static root, the longest leading path with no wildcard, and a tail of segments.
 `/media/tv` has an empty tail and selects the entries one level inside it; `/media/tv/**`
-selects everything below the root at any depth. Only `*` and `**` are special: `*` matches
-inside one segment and does not reach a leading dot, `**` as a whole segment matches zero
-or more segments, and a trailing `**` requires at least one, so a root never selects itself.
+selects the root itself and everything below it at any depth. Only `*` and `**` are special:
+`*` matches inside one segment and does not reach a leading dot, and `**` as a whole segment
+matches zero or more segments, so a trailing `**` also matches its own root.
 """
 
 from __future__ import annotations
@@ -52,20 +52,11 @@ class Glob:
     dot_segments: bool
 
     def matches(self, path: Path) -> bool:
-        """True when the pattern selects ``path`` (the root itself is never selected)."""
-        relative = self._relative(path)
-        if relative is None or not relative:
-            return False
-        return _match_tail(self.tail, relative)
-
-    def covers(self, path: Path) -> bool:
-        """True when a trailing `**` excludes everything below ``path``."""
-        if not self.tail or self.tail[-1] is not None:
-            return False
+        """True when the pattern selects ``path``; a trailing `**` selects its own root."""
         relative = self._relative(path)
         if relative is None:
             return False
-        return _match_tail(self.tail[:-1], relative)
+        return _match_tail(self.tail, relative)
 
     def _relative(self, path: Path) -> tuple[str, ...] | None:
         try:
@@ -141,7 +132,7 @@ def _match_tail(tail: Sequence[_Segment | None], relative: Sequence[str]) -> boo
     head = tail[0]
     if head is None:
         if len(tail) == 1:
-            return bool(relative) and not any(part.startswith(".") for part in relative)
+            return not any(part.startswith(".") for part in relative)
         for skip in range(len(relative) + 1):
             if skip and relative[skip - 1].startswith("."):
                 break
@@ -190,6 +181,8 @@ def select(
             if refused.is_dir() and not refused.is_symlink():
                 _prune(refused, pruned, on_prune)
             continue
+        if include.matches(include.root):
+            selected.setdefault(include.root)
         if include.root.is_file():
             selected.setdefault(include.root)
             continue
@@ -270,7 +263,7 @@ def _walk(
 
 
 def _excluded(path: Path, excludes: Sequence[Glob]) -> bool:
-    return any(exclude.matches(path) or exclude.covers(path) for exclude in excludes)
+    return any(exclude.matches(path) for exclude in excludes)
 
 
 def _descends(include: Glob, depth: int, directory: Path) -> bool:
