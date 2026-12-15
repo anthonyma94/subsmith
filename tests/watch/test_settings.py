@@ -1,8 +1,8 @@
 """What one watch run watches: `watch.include` plus the paths given on the command line.
 
-W13.3: a command-line path is a glob appended to `include` for that run and is not written
-to the settings file. W13.5: no pattern and no argument exits 2 naming `watch.include`, and
-a pattern with no static root is refused naming the pattern.
+A command-line path is a glob appended to `include` for that run and is not written to the
+settings file. No pattern and no argument exits 2 naming `watch.include`, and a pattern
+with no static root is refused naming the pattern.
 """
 
 from __future__ import annotations
@@ -63,7 +63,7 @@ def test_a_pattern_with_no_static_root_is_refused_at_load_naming_the_pattern(
     assert "static root" in captured.err
 
 
-@pytest.mark.parametrize("pattern", ["media/tv/**", "tv", "./tv"])
+@pytest.mark.parametrize("pattern", ["media/tv/**", "tv", "./tv", ".", "./"])
 def test_a_relative_include_is_refused_as_not_absolute(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], pattern: str
 ) -> None:

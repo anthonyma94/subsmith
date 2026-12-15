@@ -1,13 +1,15 @@
 """Watch globs: `*` stops at a separator, `**` crosses it, and selection is depth-bounded.
 
-W13.1: `/media/tv` selects one level and `/media/tv/**` selects the tree; a pattern with
-no `**` never matches a grandchild. Only `*` and `**` are special, matching is
-case-sensitive, and `*` does not reach a leading dot.
+`/media/tv` selects one level and `/media/tv/**` selects the tree; a pattern with no `**`
+never matches a grandchild. Only `*` and `**` are special, matching is case-sensitive, and
+`*` does not reach a leading dot.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
+
+import pytest
 
 from subsmith.settings import DEFAULT_EXCLUDES
 from subsmith.watch.glob import compile_pattern, select
@@ -67,7 +69,7 @@ def test_star_never_reaches_a_leading_dot(tmp_path: Path) -> None:
     assert not bare.matches(tv / ".cache")
 
 
-# --- W13.1, W13.2: selection is depth-bounded and a directory selects its entries -------
+# --- selection is depth-bounded and a directory selects its entries ---------------------
 
 
 def test_include_star_selects_one_level_and_globstar_selects_the_tree(tmp_path: Path) -> None:
@@ -92,7 +94,7 @@ def test_a_directory_pattern_selects_its_entries_and_not_the_directory(tmp_path:
     assert tv / "season" not in selection.paths
 
 
-# --- W13.4: exclude wins over include, and an excluded directory is pruned and logged ---
+# --- exclude wins over include, and an excluded directory is pruned and logged ----------
 
 
 def test_an_exclude_wins_over_an_include_and_prunes_the_directory(tmp_path: Path) -> None:
@@ -159,7 +161,7 @@ def test_a_relative_exclude_is_anchored_at_the_watched_root(tmp_path: Path) -> N
     assert set(pruned) == {tv / "Subs", tv / ".cache"}
 
 
-# --- W13.4: an include root inside an excluded tree is refused, not silently watched ----
+# --- an include root inside an excluded tree is refused, not silently watched ----------
 
 
 def test_an_include_root_inside_an_excluded_tree_is_pruned(tmp_path: Path) -> None:
@@ -223,7 +225,7 @@ def test_a_one_level_include_does_not_prune_below_its_depth(tmp_path: Path) -> N
     assert pruned == []
 
 
-# --- W13.4: a root inside a watched tree is refused with the directory the walk prunes -----
+# --- a root inside a watched tree is refused with the directory the walk prunes --------
 
 
 def test_a_root_nested_under_a_watched_hidden_directory_is_pruned_with_it(tmp_path: Path) -> None:
@@ -295,11 +297,34 @@ def test_a_file_root_directly_inside_a_watched_hidden_directory_is_not_selected(
     assert pruned == [cache]
 
 
-def test_a_sole_root_below_a_hidden_directory_is_the_whole_of_its_run(tmp_path: Path) -> None:
-    """Ancestors refuse a root only while another include's tree holds them.
+@pytest.mark.parametrize(
+    ("outer", "leaf"),
+    [(".cache", "show/ep.mkv"), ("rel.sample", "cd1/ep.mkv")],
+)
+def test_a_root_below_another_excluded_include_root_is_refused_with_it(
+    tmp_path: Path, outer: str, leaf: str
+) -> None:
+    tv = tree(tmp_path)
+    leaf_path = tv / outer / leaf
+    leaf_path.parent.mkdir(parents=True)
+    leaf_path.write_bytes(b"")
+    pruned: list[Path] = []
+    selection = select(
+        [compile_pattern(str(tv / outer)), compile_pattern(str(leaf_path))],
+        DEFAULT_EXCLUDES,
+        on_prune=pruned.append,
+    )
+    assert selection.paths == ()
+    assert selection.prunes == (tv / outer,)
+    assert pruned == [tv / outer]
 
-    A root named on its own is the whole of its run, so a library under `~/.local` or
-    `~/.cache` stays watchable; the hidden-directory rule applies to the entries inside it.
+
+def test_a_sole_root_below_a_hidden_directory_is_the_whole_of_its_run(tmp_path: Path) -> None:
+    """Only the root itself is tested when no other include's tree holds its ancestors.
+
+    A root named on its own has no ancestor inside another include's tree, so a library under
+    `~/.local` or `~/.cache` stays watchable; the hidden-directory rule applies to the entries
+    inside it.
     """
     tv = tree(tmp_path)
     show = tv / ".cache" / "show"

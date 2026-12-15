@@ -556,13 +556,16 @@ leading dot, `**` as a whole segment crosses separators, a bare directory select
 immediate entries rather than the directory node, and a trailing `**` requires at least one
 segment so no root selects itself. An exclude wins over an include, and an excluded
 directory is pruned with its subtree and logged once. Include patterns must be absolute;
-relative excludes (the shipped defaults are relative) are anchored at each watched root. An
-include root that is itself excluded is refused, and a directory root is pruned: a root that
-sits inside a tree another include watches is tested against that tree's excludes too, so
-naming a path below a hidden or sample directory never overrides them, while a root that is
-the run's only watched tree defines its own tree and is tested only at itself. A
-command-line path joins `watch.include` for that run and is never written back to the
-settings file.
+relative excludes (the shipped defaults are relative) are anchored at each watched root.
+Every include root is tested against the excludes anchored at the root and at every ancestor
+directory, so a root whose own name an exclude matches (a hidden directory, a `Subs`
+directory, a sample file) is refused and a directory root is pruned and reported. A root
+nested at or below another include's static root has each ancestor inside that tree tested
+too, even when that include is depth-bounded, so naming a path below an excluded directory
+never overrides the exclude and the outermost excluded directory is pruned once; ancestors
+outside every other watched tree are not tested, which keeps a library below a hidden
+directory watchable. A command-line path joins `watch.include` for that run and is never
+written back to the settings file.
 
 Where: `src/subsmith/watch/glob.py`, `src/subsmith/watch/settings.py`
 

@@ -87,7 +87,7 @@ def compile_pattern(pattern: str, *, root: Path | None = None) -> Glob:
     path = Path(pattern)
     if not path.is_absolute():
         if root is None:
-            if WILDCARD in path.parts[0]:
+            if path.parts and WILDCARD in path.parts[0]:
                 raise GlobError(
                     f"watch pattern {pattern!r} has no static root; "
                     "include an absolute directory before the first wildcard"
@@ -171,12 +171,14 @@ def select(
 
     Relative exclude patterns are anchored at each include's static root, which is how the
     shipped defaults (`**/.*`, `**/*.sample*`, `**/Subs/**`) apply to every watched tree. An
-    include root is tested against the excludes anchored at its ancestors, and so is each
-    ancestor of that root lying inside another include's tree, so a path named inside an
-    excluded tree the run already watches is refused and the outermost excluded directory is
-    pruned like any other. A root that is the only tree of its run defines its own tree: the
-    directories above it are not watched, so naming one watches it. An excluded directory is
-    reported once through ``on_prune`` and its subtree is never read.
+    include root is always tested against the excludes anchored at the root and at every
+    ancestor directory, so a root whose own name an exclude matches is refused, and a
+    directory root is pruned and reported. Each ancestor of a root that is another include's
+    static root or lies below one is tested too, whatever that include's depth bound, so a
+    path named inside an excluded tree the run already watches is refused and the outermost
+    excluded directory is pruned like any other; ancestors outside every other include's tree
+    are not tested. An excluded directory is reported once through ``on_prune`` and its
+    subtree is never read.
     """
     selected: dict[Path, None] = {}
     pruned: dict[Path, None] = {}
@@ -198,11 +200,11 @@ def select(
 def _refused_root(include: Glob, includes: Sequence[Glob], covering: Sequence[Glob]) -> Path | None:
     """The directory that refuses this include root, or None when the root is read.
 
-    The root is always tested. Each ancestor of the root is tested too while it lies inside
-    another include's tree, because that tree's walk decides what is read there: a root
-    nested below a directory the walk would prune is refused, and the outermost excluded
-    directory is the one pruned and reported. Ancestors above every watched tree are not
-    tested; a sole include root is the whole of its run.
+    The root is always tested against the excludes anchored at the root and at every ancestor
+    directory. Each ancestor of the root is tested too while it is another include's static
+    root or lies below one, whatever that include's depth bound, so a root nested at or below
+    a directory another include excludes is refused and the outermost excluded directory is
+    the one pruned and reported. Ancestors outside every other include's tree are not tested.
     """
     for candidate in _guarded_directories(include, includes):
         if _excluded(candidate, covering):
@@ -211,12 +213,12 @@ def _refused_root(include: Glob, includes: Sequence[Glob], covering: Sequence[Gl
 
 
 def _guarded_directories(include: Glob, includes: Sequence[Glob]) -> tuple[Path, ...]:
-    """The include root, preceded by the ancestors another include's tree already holds."""
+    """The include root, preceded by the ancestors at or below another include's static root."""
     others = [other.root for other in includes if other.root != include.root]
     inside = [
         ancestor
         for ancestor in include.root.parents
-        if any(other in ancestor.parents for other in others)
+        if any(other == ancestor or other in ancestor.parents for other in others)
     ]
     return (*reversed(inside), include.root)
 
