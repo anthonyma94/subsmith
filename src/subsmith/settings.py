@@ -38,6 +38,7 @@ from pydantic_settings import (
 )
 
 from subsmith.languages.tags import Tag
+from subsmith.onscreen.run import OnscreenError, resolve_engine
 from subsmith.paths import AppPaths, ensure_layout
 from subsmith.pipeline.types import EngineName
 
@@ -173,9 +174,10 @@ class OnscreenSettings(_Strict):
     @field_validator("engine")
     @classmethod
     def _llm_is_not_in_this_build(cls, value: EngineName) -> EngineName:
-        if value == EngineName.LLM:
-            raise ValueError("onscreen.engine = 'llm' is not in this build")
-        return value
+        try:
+            return resolve_engine(value)
+        except OnscreenError as error:
+            raise ValueError(str(error)) from error
 
 
 class PromptSettings(_Strict):

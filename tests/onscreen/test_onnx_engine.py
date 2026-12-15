@@ -39,7 +39,7 @@ from subsmith.onscreen.onnx_engine import (
 )
 from subsmith.onscreen.run import run_onscreen
 from subsmith.onscreen.types import Box, Frame
-from subsmith.pipeline.types import EngineName, Probe
+from subsmith.pipeline.types import EngineName, Probe, Stream
 from tests.onscreen.fakes import FakeEngine, FakeFrameSource, fragment
 from tests.onscreen.fixtures import FIXTURES, load_ppm
 
@@ -47,7 +47,9 @@ from tests.onscreen.fixtures import FIXTURES, load_ppm
 
 
 def probe(duration_ms: int = 3000) -> Probe:
-    return Probe(container="matroska,webm", duration_ms=duration_ms)
+    """The ingest record of a short file with a picture, which is what this file reads."""
+    streams = (Stream(index=0, codec_type="video", codec_name="h264"),)
+    return Probe(container="matroska,webm", duration_ms=duration_ms, streams=streams)
 
 
 def rgb_frame(

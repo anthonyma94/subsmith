@@ -203,6 +203,7 @@ MARKED_COMMENTARY_TRACK = Stream(
     title="English Commentary",
     commentary=True,
 )
+ATTACHED_COVER = Stream(index=1, codec_type="video", codec_name="mjpeg", attached_pic=True)
 
 
 @pytest.mark.parametrize(
@@ -255,6 +256,26 @@ def test_probe_lists_text_subtitles_and_skips_image_tracks() -> None:
     )
     assert probe.subtitle_streams == (SRT_TRACK, PGS_TRACK)
     assert probe.usable_subtitle_streams == (SRT_TRACK,)
+
+
+def test_probe_does_not_read_cover_art_as_a_video_stream() -> None:
+    # An mp3 or m4a carries its album art as a video stream flagged attached_pic; the
+    # picture to read is not there, and sampling the artwork would read a card from it.
+    probe = Probe(container="mp3", duration_ms=3000, streams=(AUDIO, ATTACHED_COVER))
+    assert probe.video_streams == ()
+    assert probe.has_audio
+
+
+def test_probe_keeps_a_real_video_stream_beside_cover_art() -> None:
+    probe = Probe(container="mp4", duration_ms=3000, streams=(VIDEO, ATTACHED_COVER, AUDIO))
+    assert probe.video_streams == (VIDEO,)
+
+
+def test_an_attached_picture_flag_round_trips_through_probe_json() -> None:
+    probe = Probe(container="mp3", duration_ms=3000, streams=(AUDIO, ATTACHED_COVER))
+    restored = Probe.from_dict(json.loads(json.dumps(probe.to_dict())))
+    assert restored == probe
+    assert restored.streams[1].attached_pic is True
 
 
 def test_probe_round_trips_through_json() -> None:

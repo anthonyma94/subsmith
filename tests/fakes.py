@@ -251,10 +251,17 @@ class FakeMediaRunner:
     a readable, silent stream rather than a stub.
     """
 
-    def __init__(self, *, audio_start: str = "0.400000", duration: str = "10.400000") -> None:
+    def __init__(
+        self,
+        *,
+        audio_start: str = "0.400000",
+        duration: str = "10.400000",
+        video: bool = True,
+    ) -> None:
         self.calls: list[list[str]] = []
         self.audio_start = audio_start
         self.duration = duration
+        self.video = video
 
     def run(self, argv: Sequence[str]) -> Any:
         from subsmith.pipeline.ingest import CommandResult
@@ -272,16 +279,29 @@ class FakeMediaRunner:
         raise FileNotFoundError(argv[0])
 
     def _input_payload(self) -> dict[str, Any]:
-        return {
-            "streams": [
+        streams: list[dict[str, Any]] = []
+        if self.video:
+            streams.append(
                 {
                     "index": 0,
-                    "codec_type": "audio",
-                    "codec_name": "aac",
+                    "codec_type": "video",
+                    "codec_name": "h264",
                     "start_time": self.audio_start,
-                    "duration": "10.000000",
+                    "width": 320,
+                    "height": 240,
                 }
-            ],
+            )
+        streams.append(
+            {
+                "index": len(streams),
+                "codec_type": "audio",
+                "codec_name": "aac",
+                "start_time": self.audio_start,
+                "duration": "10.000000",
+            }
+        )
+        return {
+            "streams": streams,
             "format": {
                 "format_name": "matroska,webm",
                 "start_time": self.audio_start,

@@ -313,6 +313,46 @@ def test_probe_records_a_subtitle_streams_marker_fields(
     ) == expected
 
 
+def test_probe_reads_cover_art_as_an_attached_picture_and_not_a_video_stream(
+    tmp_path: Path,
+) -> None:
+    # ffprobe reports an mp3's ID3 artwork as a video stream with attached_pic set.
+    raw = payload(
+        streams=[
+            stream(0, "audio", "mp3", duration="3.000000"),
+            stream(1, "video", "mjpeg", disposition={"attached_pic": 1}),
+        ],
+        format_name="mp3",
+        duration="3.000000",
+    )
+    runner = FakeRunner(ok(raw))
+    source, _ = prober(tmp_path)
+
+    probe = probe_media(source, runner)
+
+    assert probe.video_streams == ()
+    assert probe.streams[1].attached_pic is True
+    assert probe.streams[0].attached_pic is False
+
+
+def test_probe_leaves_a_real_picture_unflagged_when_ffprobe_reports_no_disposition(
+    tmp_path: Path,
+) -> None:
+    raw = payload(
+        streams=[
+            stream(0, "video", "h264", duration="2.000000"),
+            stream(1, "audio", "aac", duration="2.000000"),
+        ]
+    )
+    runner = FakeRunner(ok(raw))
+    source, _ = prober(tmp_path)
+
+    probe = probe_media(source, runner)
+
+    assert [stream.codec_name for stream in probe.video_streams] == ["h264"]
+    assert probe.streams[0].attached_pic is False
+
+
 def test_probe_reads_marker_tags_whatever_case_the_muxer_wrote_them_in(tmp_path: Path) -> None:
     # The Matroska muxer upper-cases metadata keys, so ffmpeg-written tags arrive as
     # `LANGUAGE_IETF` and an exact-case lookup finds nothing.
