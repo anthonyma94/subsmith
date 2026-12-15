@@ -211,10 +211,78 @@ def test_the_second_pass_runs_with_the_glossary_hotwords(source: Path, tmp_path:
     assert transcriber.calls[1].hotwords == ()
 
 
+class GlossaryPeeker:
+    """Wraps `FakeTranscriber` and reads `glossary.tsv` as each pass is called."""
+
+    def __init__(self, path: Path, inner: FakeTranscriber) -> None:
+        self.path = path
+        self.inner = inner
+        self.seen: list[str | None] = []
+
+    @property
+    def device(self) -> str:
+        return self.inner.device
+
+    @property
+    def model(self) -> str:
+        return self.inner.model
+
+    def transcribe(
+        self,
+        audio_path: Path,
+        *,
+        language: str,
+        hotwords: Sequence[str] = (),
+        pass_index: int = PASS_ONE,
+        on_progress: Any = None,
+    ) -> list[Segment]:
+        self.seen.append(self.path.read_text(encoding="utf-8-sig") if self.path.is_file() else None)
+        return self.inner.transcribe(
+            audio_path,
+            language=language,
+            hotwords=hotwords,
+            pass_index=pass_index,
+            on_progress=on_progress,
+        )
+
+
 def test_glossary_tsv_is_written_after_pass_one_with_a_header(source: Path, tmp_path: Path) -> None:
-    result, _ = run(make_job(source, tmp_path))
-    lines = (result.job.job_dir / "glossary.tsv").read_text(encoding="utf-8-sig").splitlines()
+    job = make_job(source, tmp_path)
+    peeker = GlossaryPeeker(job.job_dir / GLOSSARY_FILENAME, FakeTranscriber())
+    run_job(
+        job,
+        transcriber=peeker,
+        translator=FakeTranslator(),
+        nominator=FakeNominator((NominatedTerm("일찍", "early", "term"),)),
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+    )
+
+    assert peeker.seen[0] is None
+    second = peeker.seen[1]
+    assert second is not None
+    lines = second.splitlines()
     assert lines[0] == "source_term\ttarget_term\tnote"
+    assert lines[1] == "일찍\tearly\tterm"
+
+
+def test_an_existing_glossary_in_the_job_directory_is_loaded_and_extended(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path)
+    job.job_dir.mkdir(parents=True, exist_ok=True)
+    write_glossary(
+        job.job_dir / GLOSSARY_FILENAME,
+        Glossary(entries=(GlossaryEntry("일찍", "early", "kept"),)),
+    )
+    nominator = FakeNominator((NominatedTerm("일찍", "at once"), NominatedTerm("무슨", "what")))
+
+    result, _ = run(job, nominator=nominator)
+
+    assert load_glossary(result.job.job_dir / GLOSSARY_FILENAME).entries == (
+        GlossaryEntry("일찍", "early", "kept"),
+        GlossaryEntry("무슨", "what", ""),
+    )
 
 
 def test_the_glossary_gets_the_nominated_terms(source: Path, tmp_path: Path) -> None:
@@ -223,6 +291,14 @@ def test_the_glossary_gets_the_nominated_terms(source: Path, tmp_path: Path) -> 
     glossary = load_glossary(result.job.job_dir / "glossary.tsv")
     assert glossary.entries == (GlossaryEntry("일찍", "early", "term"),)
     assert read_json(result.qa_path)["glossary_warning"] == ""
+
+
+def test_the_glossary_reaches_the_translator_and_the_qa_audit(source: Path, tmp_path: Path) -> None:
+    nominator = FakeNominator((NominatedTerm("일찍", "early", "term"),))
+    translator = FakeTranslator()
+    result, _ = run(make_job(source, tmp_path), translator=translator, nominator=nominator)
+    assert translator.requests[0].glossary == (("일찍", "early"),)
+    assert read_json(result.qa_path)["glossary_warnings"] == ["cue 1: 일찍 should read early"]
 
 
 def test_a_nominator_failure_leaves_the_job_green_and_notes_it(
@@ -235,6 +311,23 @@ def test_a_nominator_failure_leaves_the_job_green_and_notes_it(
     body = (result.job.job_dir / "glossary.tsv").read_text(encoding="utf-8-sig")
     assert body == "source_term\ttarget_term\tnote\n"
     assert read_json(result.qa_path)["glossary_warning"] == "the endpoint refused"
+
+
+def test_deleting_the_glossary_and_rerunning_produces_a_valid_job(
+    source: Path, tmp_path: Path
+) -> None:
+    terms = (NominatedTerm("일찍", "early"),)
+    first, _ = run(make_job(source, tmp_path), nominator=FakeNominator(terms))
+    glossary_path = first.job.job_dir / GLOSSARY_FILENAME
+    assert glossary_path.is_file()
+    glossary_path.unlink()
+
+    second, _ = run(make_job(source, tmp_path, overwrite=True), nominator=FakeNominator(terms))
+
+    for name in JOB_FILES:
+        assert (second.job.job_dir / name).is_file(), name
+    assert second.srt_path.is_file()
+    assert load_glossary(glossary_path).entries == (GlossaryEntry("일찍", "early"),)
 
 
 def test_a_pass_two_disagreement_keeps_the_pass_two_spelling() -> None:

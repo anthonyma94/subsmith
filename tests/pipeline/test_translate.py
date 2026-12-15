@@ -77,6 +77,19 @@ def run(
     )
 
 
+# --- the glossary reaches every chunk's prompt ----------------------------------------
+
+
+def test_every_chunk_carries_every_glossary_row_into_its_request(tmp_path: Path) -> None:
+    pairs = (("Minjun", "민준"), ("Seoul", "서울"))
+    translator = FakeTranslator()
+
+    run(segments(5), translator, tmp_path / "translated.json", glossary=pairs, chunk_size=2)
+
+    assert len(translator.requests) == 3
+    assert [request.glossary for request in translator.requests] == [pairs, pairs, pairs]
+
+
 # --- chunks of a given size, the exact id set -----------------------------------------
 
 

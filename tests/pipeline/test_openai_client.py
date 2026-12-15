@@ -47,7 +47,12 @@ def json_reply(pairs: Mapping[int, str]) -> str:
     return json.dumps({str(key): value for key, value in pairs.items()}, ensure_ascii=False)
 
 
-def request(*, context: str = "", feedback: str = "") -> TranslationRequest:
+def request(
+    *,
+    context: str = "",
+    feedback: str = "",
+    glossary: Sequence[tuple[str, str]] = (),
+) -> TranslationRequest:
     return TranslationRequest(
         units=tuple(
             TranslationUnit(id=segment.id, text=segment.text) for segment in GOLDEN_SEGMENTS
@@ -55,6 +60,7 @@ def request(*, context: str = "", feedback: str = "") -> TranslationRequest:
         source_lang="ko",
         target_lang="en",
         context=context,
+        glossary=tuple(glossary),
         feedback=feedback,
     )
 
@@ -144,6 +150,19 @@ def test_validation_feedback_is_rendered_into_the_system_message() -> None:
 
     assert "Correction" in client.system_prompts[0]
     assert "missing ids: 3" in client.system_prompts[0]
+
+
+def test_every_glossary_row_with_a_rendering_reaches_the_system_message() -> None:
+    client = ScriptedChatClient([json_reply(GOLDEN_TRANSLATIONS)])
+    translator = OpenAITranslator(client, ko(), en())
+    glossary = (("Minjun", "민준"), ("Seoul", "서울"), ("Gimpo", ""))
+
+    translator.translate(request(glossary=glossary))
+
+    system = client.system_prompts[0]
+    assert "- Minjun = 민준" in system
+    assert "- Seoul = 서울" in system
+    assert "Gimpo" not in system
 
 
 @pytest.mark.parametrize("answer", ["this is not json", '["one", "two", "three"]'])
