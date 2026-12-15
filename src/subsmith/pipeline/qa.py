@@ -126,6 +126,8 @@ class OnscreenReport:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any], where: str = "onscreen") -> OnscreenReport:
+        if not isinstance(data, Mapping):
+            raise FieldError(f"{where} must be an object, got {type(data).__name__}")
         _reject_unknown(data, ONSCREEN_FIELDS, where)
         for name in ONSCREEN_FIELDS:
             _take(data, name, where)
@@ -250,11 +252,13 @@ class QaReport:
         for name in QA_FIELDS:
             _take(data, name, where)
         raw_onscreen = data.get("onscreen")
-        onscreen = (
-            None
-            if raw_onscreen is None
-            else OnscreenReport.from_dict(raw_onscreen, f"{where}.onscreen")
-        )
+        onscreen: OnscreenReport | None = None
+        if "onscreen" in data:
+            if not isinstance(raw_onscreen, Mapping):
+                raise FieldError(
+                    f"{where}.onscreen must be an object, got {type(raw_onscreen).__name__}"
+                )
+            onscreen = OnscreenReport.from_dict(raw_onscreen, f"{where}.onscreen")
         return cls(
             cue_count=data["cue_count"],
             covered_duration_ms=data["covered_duration_ms"],

@@ -200,6 +200,34 @@ def test_a_successful_run_exposes_only_the_deliverables_and_the_qa_report(
     assert not {path.name for path in exposed} & working
 
 
+def test_run_targets_without_deliverables_writes_beside_the_input(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path)
+    pair = load_pair("ko", "en")
+
+    result = run_targets(
+        job,
+        source=pair.source,
+        targets=[pair.target],
+        transcriber=FakeTranscriber(),
+        translator_for=lambda target: FakeTranslator(),
+        runner=FakeMediaRunner(),
+    )
+
+    expected = (source.parent / "input.en.srt", source.parent / "input.en.ass")
+    assert result.deliverables == expected
+    for path in expected:
+        assert path.is_file(), path
+    assert result.qa_reports == (job.job_dir / "qa.json",)
+    assert (job.job_dir / "qa.json").is_file()
+    for name in JOB_FILES:
+        assert (job.job_dir / name).is_file(), name
+    assert not (job.job_dir / "input.en.srt").exists()
+    assert not (job.job_dir / "input.en.ass").exists()
+    assert not (source.parent / "qa.json").exists()
+
+
 @pytest.mark.parametrize(
     ("formats", "expected"),
     [
