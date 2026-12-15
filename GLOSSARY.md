@@ -421,18 +421,21 @@ The report a run leaves behind: cue count, covered duration, reading speed, long
 overlap count, the furthest cue-to-word delta, trim and condense counts, glossary warnings,
 the audio onset against the first cue, the count of untranslated ids (the ids stay in
 `translated.json`), pass disagreements, the container offset, the device and model that ran,
-and the on-screen block when the job ran that stage. The cue measurements are recomputed
-from the finished cues and the recognized words; the untranslated count is what the
-translate stage recorded, the disagreements are what the pass merge recorded, the onset is
-measured from the audio, and the offset, device and model come from the probe and the
-transcriber. The on-screen block is what the stage returned: the engine, the provider it
-ran on, the sampled frames, the fragments read, the discarded dialogue captions, the card
-count, the attribution texts and any note: that the engine read nothing, that the input has
-no picture, that the container reports no duration to sample a second from, that a sampled
-second could not be decoded, or that the run went to the CPU.
+the resolved source and target tags, and the on-screen block when the job ran that stage.
+The cue measurements are recomputed from the finished cues and the recognized words; the
+untranslated count is what the translate stage recorded, the disagreements are what the
+pass merge recorded, the onset is measured from the audio, and the offset, device, model
+and tags come from the probe, the transcriber and the language pair. The on-screen block is
+what the stage returned: the engine, the provider it ran on, the sampled frames, the
+fragments read, the discarded dialogue captions, the card count, the attribution texts,
+the count of attribution cards left untranslated and any note: that the engine read
+nothing, that the input has no picture, that the container reports no duration to sample a
+second from, that a sampled second could not be decoded, or that the run went to the CPU.
+The report is validated against `QaReport` before it is written, so a missing or unknown
+field is refused at the write.
 
-Where: `src/subsmith/pipeline/output.py` (`measure_qa`), `src/subsmith/onscreen/run.py`
-(`OnscreenQa`)
+Where: `src/subsmith/pipeline/output.py` (`measure_qa`), `src/subsmith/pipeline/qa.py`
+(`QaReport`, `write_qa`), `src/subsmith/onscreen/run.py` (`OnscreenQa`)
 
 ## recogniser
 
