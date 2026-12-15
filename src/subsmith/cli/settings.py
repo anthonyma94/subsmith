@@ -7,7 +7,6 @@ refusal names the key and the line the same way for either.
 
 import argparse
 import json
-import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -17,14 +16,13 @@ from pydantic import SecretStr
 
 from subsmith.paths import AppPaths
 from subsmith.settings import (
+    BARE_KEY,
     MASK,
     Settings,
     SettingsError,
     load_settings,
     write_default,
 )
-
-SIMPLE_KEY = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -76,7 +74,7 @@ def _render_table(prefix: tuple[str, ...], data: dict[str, Any], reveal: bool) -
 
 
 def _quote_key(key: str) -> str:
-    return key if SIMPLE_KEY.match(key) else json.dumps(key)
+    return key if BARE_KEY.match(key) else json.dumps(key)
 
 
 def _toml_value(value: Any, reveal: bool) -> str:

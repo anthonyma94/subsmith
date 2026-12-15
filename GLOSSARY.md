@@ -445,7 +445,8 @@ Where: `src/subsmith/pipeline/output.py`
 settings.toml, the one validated file read once into a `Settings` object, and the settings
 init, check and show verbs. `init` writes a commented default without replacing an existing
 file, `check` validates and names the offending key and line, `show` prints the resolved
-values with secrets masked until `--reveal`.
+values with secrets masked until `--reveal`. Table and key names are read case-sensitively,
+and a file that spells a table or key twice in two cases is refused naming both lines.
 
 Where: `src/subsmith/settings.py`, `src/subsmith/cli/settings.py`
 

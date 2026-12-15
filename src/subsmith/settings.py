@@ -12,12 +12,14 @@ field must not override the file a person edited.
 """
 
 import copy
+import json
 import os
 import re
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
+from enum import StrEnum
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from pydantic import (
     BaseModel,
@@ -37,15 +39,33 @@ from pydantic_settings import (
 
 from subsmith.languages.tags import Tag
 from subsmith.paths import AppPaths, ensure_layout
+from subsmith.pipeline.types import EngineName
 
 MASK = "**********"
 REFERENCE = re.compile(r"^\{(?P<kind>env|file):(?P<target>[^{}]*)\}$")
+BARE_KEY = re.compile(r"^[A-Za-z0-9_-]+$")
 _KEY = r"""(?:[A-Za-z0-9_-]+|"[^"]+"|'[^']*')"""
 KEY_ASSIGNMENT = re.compile(rf"^\s*(?P<key>{_KEY}(?:\.{_KEY})*)\s*=")
 TABLE_HEADER = re.compile(rf"^\[\[?(?P<header>{_KEY}(?:\.{_KEY})*)\]\]?\s*(?:#.*)?$")
 CONNECTION_TABLES: tuple[tuple[str, ...], ...] = (("translate",), ("onscreen", "llm"))
 CONNECTION_KEYS = ("base_url", "model", "api_key")
 DEFAULT_EXCLUDES = ["**/.*", "**/*.sample*", "**/Subs/**"]
+
+
+class ReferenceKind(StrEnum):
+    """Which source a whole-value reference reads: an environment variable or a file."""
+
+    ENV = "env"
+    FILE = "file"
+
+
+class _Duplicate(NamedTuple):
+    """One spelling of a table or key that another spelling matches only in case."""
+
+    location: tuple[str, ...]
+    key: str
+    message: str
+
 
 DEFAULT_SETTINGS = """\
 # subsmith settings. Written once by `subsmith-cli settings init`; edit it by hand.
@@ -146,14 +166,14 @@ class OnscreenLlmSettings(_Strict):
 
 
 class OnscreenSettings(_Strict):
-    engine: Literal["local", "llm", "off"] = "local"
+    engine: EngineName = EngineName.LOCAL
     sample_fps: float = Field(default=1, gt=0, le=5)
     llm: OnscreenLlmSettings | None = None
 
     @field_validator("engine")
     @classmethod
-    def _llm_is_not_in_this_build(cls, value: str) -> str:
-        if value == "llm":
+    def _llm_is_not_in_this_build(cls, value: EngineName) -> EngineName:
+        if value == EngineName.LLM:
             raise ValueError("onscreen.engine = 'llm' is not in this build")
         return value
 
@@ -195,7 +215,13 @@ class WatchSettings(_Strict):
 class Settings(BaseSettings):
     """The whole file, with the TOML source as its only source."""
 
-    model_config = SettingsConfigDict(extra="forbid", hide_input_in_errors=True)
+    model_config = SettingsConfigDict(
+        extra="forbid",
+        hide_input_in_errors=True,
+        # TOML keeps `[watch]` and `[Watch]` as two tables, so a case-sensitive read is
+        # what makes the second one an unknown table instead of a silent override.
+        case_sensitive=True,
+    )
 
     translate: TranslateSettings
     transcribe: TranscribeSettings = Field(default_factory=TranscribeSettings)
@@ -245,19 +271,21 @@ def load_settings(
             # would give the error an empty location and hide every other bad value.
             return resolve_references(data, environment, reader, failures=failures)
 
+    text = _settings_text(settings_path)
+    duplicates = _duplicate_errors(text)
     try:
         # Fields come from the TOML source, not constructor arguments.
         settings = Loaded()  # type: ignore[call-arg]
     except ValidationError as error:
-        raise SettingsError(_format_error(settings_path, error, failures)) from error
+        raise SettingsError(_format_error(settings_path, error, failures, duplicates)) from error
     except UnicodeDecodeError as error:
         raise SettingsError(f"{settings_path}: not valid UTF-8: {error}") from error
     except tomllib.TOMLDecodeError as error:
         raise SettingsError(f"{settings_path}: {error}") from error
     except OSError as error:
         raise SettingsError(f"{settings_path}: {error}") from error
-    if failures:
-        raise SettingsError(_format_error(settings_path, None, failures))
+    if failures or duplicates:
+        raise SettingsError(_format_error(settings_path, None, failures, duplicates))
     return settings
 
 
@@ -285,8 +313,13 @@ def resolve_references(
             match = REFERENCE.fullmatch(value)
             if match is None:
                 continue
+            kind = ReferenceKind(match.group("kind"))
+            target = match.group("target")
             try:
-                table[key] = _expand(match.group("kind"), match.group("target"), environ, read_text)
+                if kind is ReferenceKind.ENV:
+                    table[key] = _expand_env(target, environ)
+                else:
+                    table[key] = _expand_file(target, read_text)
             except ReferenceError as error:
                 failure = ReferenceError(str(error), table=table_path, key=key)
                 if failures is None:
@@ -308,16 +341,13 @@ def write_default(paths: AppPaths) -> Path:
     return target
 
 
-def _expand(
-    kind: str,
-    target: str,
-    environ: Mapping[str, str],
-    read_text: Callable[[Path], str],
-) -> str:
-    if kind == "env":
-        if target not in environ:
-            raise ReferenceError(f"environment variable {target} is not set")
-        return environ[target]
+def _expand_env(target: str, environ: Mapping[str, str]) -> str:
+    if target not in environ:
+        raise ReferenceError(f"environment variable {target} is not set")
+    return environ[target]
+
+
+def _expand_file(target: str, read_text: Callable[[Path], str]) -> str:
     try:
         text = read_text(Path(target))
     except UnicodeDecodeError as error:
@@ -350,15 +380,19 @@ def _format_error(
     path: Path,
     error: ValidationError | None,
     failures: Sequence[ReferenceError] = (),
+    duplicates: Sequence[_Duplicate] = (),
 ) -> str:
-    """One line naming each failed reference and each bad value, with its key and line."""
+    """One line naming each duplicate, failed reference and bad value, with its key and line."""
     text = _settings_text(path)
     messages: list[str] = []
-    failed_keys: set[str] = set()
+    reported_keys: set[str] = set()
+    for duplicate in duplicates:
+        reported_keys.add(duplicate.key)
+        messages.append(_message(path, text, duplicate.location, duplicate.key, duplicate.message))
     for failure in failures:
         location = (*failure.table, failure.key)
-        key = ".".join(location)
-        failed_keys.add(key)
+        key = _print_key(location)
+        reported_keys.add(key)
         messages.append(_message(path, text, location, key, str(failure)))
     if error is not None:
         for item in error.errors():
@@ -366,9 +400,10 @@ def _format_error(
             message = str(item.get("msg", "invalid value"))
             if message.startswith("Value error, "):
                 message = message[len("Value error, ") :]
-            key = ".".join(str(part) for part in reported if not isinstance(part, int))
-            if key in failed_keys:
-                # The failed reference is the cause; its field error names the same line.
+            key = _print_key(reported)
+            if key in reported_keys:
+                # The duplicate or the failed reference is the cause; its field error names
+                # the same key and line.
                 continue
             messages.append(_message(path, text, reported, key, message))
     return "; ".join(messages)
@@ -386,6 +421,77 @@ def _message(
     return f"{where}: {key}: {message}" if key else f"{where}: {message}"
 
 
+def _location_segments(location: tuple[Any, ...]) -> list[str]:
+    """The string parts of a validation location: no list indices and no dict key marker.
+
+    pydantic spells a dict key as ``"[key]"``; it is a position, never a TOML segment.
+    """
+    return [str(part) for part in location if not isinstance(part, int) and str(part) != "[key]"]
+
+
+def _print_key(location: tuple[Any, ...]) -> str:
+    """A key spelled as a TOML file spells it, quoting a segment a bare key cannot hold."""
+    return ".".join(_quote_segment(part) for part in _location_segments(location))
+
+
+def _quote_segment(segment: str) -> str:
+    return segment if BARE_KEY.match(segment) else json.dumps(segment, ensure_ascii=False)
+
+
+def _duplicate_errors(text: str) -> list[_Duplicate]:
+    """Every table and key whose spelling matches a sibling only in case.
+
+    A case-variant of a known table or key is already an unknown one to a case-sensitive
+    model read, but two spellings that both name something the model reads (a language tag
+    in a dict field) would be folded together with one silently kept, so the file's own
+    text is checked for both.
+    """
+    if not text:
+        return []
+    try:
+        payload = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return []
+    duplicates: list[_Duplicate] = []
+    for prefix, spellings in _case_variant_groups(payload):
+        first = spellings[0]
+        for later in spellings[1:]:
+            location = (*prefix, later)
+            earlier = _key_line(text, (*prefix, first))
+            table = not prefix
+            noun = "table" if table else "key"
+            verb = "defined" if table else "set"
+            where = f"at line {earlier}" if earlier is not None else "elsewhere in the file"
+            duplicates.append(
+                _Duplicate(
+                    location=location,
+                    key=_print_key(location),
+                    message=(
+                        f"duplicate {noun}: {_print_key((*prefix, first))} is also {verb} {where}"
+                    ),
+                )
+            )
+    return duplicates
+
+
+def _case_variant_groups(
+    payload: Mapping[str, Any], prefix: tuple[str, ...] = ()
+) -> list[tuple[tuple[str, ...], list[str]]]:
+    """Sibling keys grouped by case fold, in the file's order, for groups of two or more."""
+    groups: list[tuple[tuple[str, ...], list[str]]] = []
+    folded: dict[str, list[str]] = {}
+    for key in payload:
+        if isinstance(key, str):
+            folded.setdefault(key.casefold(), []).append(key)
+    for spellings in folded.values():
+        if len(spellings) > 1:
+            groups.append((prefix, spellings))
+    for key, value in payload.items():
+        if isinstance(value, Mapping):
+            groups.extend(_case_variant_groups(value, (*prefix, str(key))))
+    return groups
+
+
 def _settings_text(path: Path) -> str:
     try:
         return path.read_text(encoding="utf-8")
@@ -393,54 +499,72 @@ def _settings_text(path: Path) -> str:
         return ""
 
 
+def _fold(path: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(part.casefold() for part in path)
+
+
 def _key_line(text: str, location: tuple[Any, ...]) -> int | None:
     """The line that defines the key a validation error names, or the nearest table holding it.
 
-    A location drops integer indices (a list element is the key's line) and may name a key
-    the file never spells out as its own assignment: an inline table's member, the member of
-    a table the file names with a typo, or a location one segment above the offending text.
-    An exact key or header wins, then the nearest enclosing assignment, then the shortest
-    recorded path below the location (the header the error is about), then the deepest
-    enclosing header.
+    A path spelled exactly as the file spells it wins over one that matches only in case, so
+    a key that collides with a sibling's case is named at its own line. A location may name
+    a key the file never spells out as its own assignment: an inline table's member, the
+    member of a table the file names with a typo, or a location one segment above the
+    offending text. An exact key or header wins, then the nearest enclosing assignment, then
+    the shortest recorded path below the location (the header the error is about), then the
+    deepest enclosing header.
     """
-    if not text or not location:
+    if not text:
         return None
-    segments: list[str] = []
-    for part in location:
-        # pydantic spells a dict key as "[key]"; it is a position, never a TOML segment.
-        if not isinstance(part, int) and str(part) != "[key]":
-            segments.append(str(part).casefold())
-    path = tuple(segments)
-    if not path:
+    segments = _location_segments(location)
+    if not segments:
         return None
-    key_lines: dict[tuple[str, ...], int] = {}
-    header_lines: dict[tuple[str, ...], int] = {}
+    raw_key_lines: dict[tuple[str, ...], int] = {}
+    raw_header_lines: dict[tuple[str, ...], int] = {}
+    folded_key_lines: dict[tuple[str, ...], int] = {}
+    folded_header_lines: dict[tuple[str, ...], int] = {}
     current: tuple[str, ...] = ()
     for number, raw in enumerate(text.splitlines(), start=1):
         stripped = raw.strip()
         header = TABLE_HEADER.match(stripped)
         if header is not None:
-            current = tuple(part.casefold() for part in _split_table(header.group("header")))
-            header_lines.setdefault(current, number)
+            current = tuple(_split_table(header.group("header")))
+            raw_header_lines.setdefault(current, number)
+            folded_header_lines.setdefault(_fold(current), number)
             continue
         match = KEY_ASSIGNMENT.match(raw)
         if match is None:
             continue
-        key_path = current + tuple(part.casefold() for part in _split_table(match.group("key")))
-        key_lines.setdefault(key_path, number)
-    if path in key_lines:
-        return key_lines[path]
-    if path in header_lines:
-        return header_lines[path]
+        key_path = (*current, *_split_table(match.group("key")))
+        raw_key_lines.setdefault(key_path, number)
+        folded_key_lines.setdefault(_fold(key_path), number)
+    path = tuple(segments)
+    folded = _fold(path)
+    if path in raw_key_lines:
+        return raw_key_lines[path]
+    if path in raw_header_lines:
+        return raw_header_lines[path]
+    if folded in folded_key_lines:
+        return folded_key_lines[folded]
+    if folded in folded_header_lines:
+        return folded_header_lines[folded]
     enclosing: int | None = None
     for depth in range(len(path) - 1, 0, -1):
         prefix = path[:depth]
-        if prefix in key_lines:
-            return key_lines[prefix]
-        if prefix in header_lines:
-            enclosing = header_lines[prefix]
+        if prefix in raw_key_lines:
+            return raw_key_lines[prefix]
+        if prefix in raw_header_lines:
+            enclosing = raw_header_lines[prefix]
             break
-    descendant = _descendant_line(path, key_lines, header_lines)
+        folded_prefix = folded[:depth]
+        if folded_prefix in folded_key_lines:
+            return folded_key_lines[folded_prefix]
+        if folded_prefix in folded_header_lines:
+            enclosing = folded_header_lines[folded_prefix]
+            break
+    descendant = _descendant_line(path, folded, raw_key_lines, raw_header_lines)
+    if descendant is None:
+        descendant = _descendant_line(folded, folded, folded_key_lines, folded_header_lines)
     if descendant is not None:
         return descendant
     return enclosing
@@ -448,15 +572,17 @@ def _key_line(text: str, location: tuple[Any, ...]) -> int | None:
 
 def _descendant_line(
     path: tuple[str, ...],
+    folded: tuple[str, ...],
     key_lines: Mapping[tuple[str, ...], int],
     header_lines: Mapping[tuple[str, ...], int],
 ) -> int | None:
-    """The line of the shortest recorded path that extends ``path``, if any."""
+    """The line of the shortest recorded path that extends ``path`` or its case fold."""
     recorded = [*key_lines.items(), *header_lines.items()]
     below = [
         (len(entry), line)
         for entry, line in recorded
-        if len(entry) > len(path) and entry[: len(path)] == path
+        if (len(entry) > len(path) and entry[: len(path)] == path)
+        or (len(entry) > len(folded) and entry[: len(folded)] == folded)
     ]
     return min(below)[1] if below else None
 
@@ -501,9 +627,11 @@ def _unquote(token: str) -> str:
 
 
 __all__ = [
+    "BARE_KEY",
     "DEFAULT_SETTINGS",
     "MASK",
     "ReferenceError",
+    "ReferenceKind",
     "Settings",
     "SettingsError",
     "load_settings",

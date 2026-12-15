@@ -523,3 +523,108 @@ def test_os_environ_is_the_default_environment_for_a_reference(
     )
     assert load_settings(path).translate.api_key.get_secret_value() == "sk-from-process"
     assert os.environ[variable] == "sk-from-process"
+
+
+# --- a duplicate table or key is refused, with both lines named ------------------------
+
+
+def test_settings_check_refuses_a_table_spelled_twice_in_different_case(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = tmp_path / "home"
+    write_settings(
+        home,
+        '[translate]\nbase_url = "https://x.test/v1"\nmodel = "m"\n\n'
+        "[watch]\nsettle_s = 60\n\n[Watch]\nsettle_s = 1\n",
+    )
+    code, _, err = run_cli(["--home", str(home), "settings", "check"], capsys)
+    assert code == 2
+    assert "duplicate table" in err
+    assert ":8:" in err
+    assert "line 5" in err
+    assert "Extra inputs are not permitted" not in err
+
+
+def test_settings_check_refuses_a_key_spelled_twice_in_different_case(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = tmp_path / "home"
+    write_settings(
+        home,
+        '[translate]\nbase_url = "https://x.test/v1"\nmodel = "m"\nModel = "other"\n',
+    )
+    code, _, err = run_cli(["--home", str(home), "settings", "check"], capsys)
+    assert code == 2
+    assert "duplicate key" in err
+    assert ":4:" in err
+    assert "translate.Model" in err
+    assert "line 3" in err
+    assert "Extra inputs are not permitted" not in err
+
+
+def test_settings_check_refuses_two_language_tables_that_differ_only_in_case(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = tmp_path / "home"
+    write_settings(
+        home,
+        '[translate]\nbase_url = "https://x.test/v1"\nmodel = "m"\n\n'
+        "[language.en]\n\n[language.EN]\n",
+    )
+    code, _, err = run_cli(["--home", str(home), "settings", "check"], capsys)
+    assert code == 2
+    assert "duplicate key" in err
+    assert ":7:" in err
+    assert "line 5" in err
+
+
+def test_settings_check_refuses_a_table_that_matches_a_real_one_only_in_case(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = tmp_path / "home"
+    write_settings(
+        home,
+        '[translate]\nbase_url = "https://x.test/v1"\nmodel = "m"\n\n[WATCH]\nsettle_s = 1\n',
+    )
+    code, _, err = run_cli(["--home", str(home), "settings", "check"], capsys)
+    assert code == 2
+    assert "WATCH" in err
+    assert ":5:" in err
+
+
+# --- the printed key is one a TOML file can contain -----------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "key"),
+    [
+        pytest.param(
+            '[translate]\nbase_url = "https://x.test/v1"\nmodel = "m"\n'
+            '[language.english.prompt]\nsource_rules = "x"\n',
+            "language.english",
+            id="dropped-dict-marker",
+        ),
+        pytest.param(
+            '[translate]\nbase_url = "https://x.test/v1"\nmodel = "m"\n"base.url" = ""\n',
+            'translate."base.url"',
+            id="quoted-dotted-key",
+        ),
+        pytest.param(
+            '[translate]\nbase_url = "https://x.test/v1"\nmodel = "m"\n\'base url\' = 1\n',
+            'translate."base url"',
+            id="quoted-key-with-space",
+        ),
+    ],
+)
+def test_settings_check_prints_a_key_the_file_can_contain(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    text: str,
+    key: str,
+) -> None:
+    home = tmp_path / "home"
+    write_settings(home, text)
+    code, _, err = run_cli(["--home", str(home), "settings", "check"], capsys)
+    assert code == 2
+    assert key in err
+    assert "[key]" not in err

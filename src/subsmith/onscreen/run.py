@@ -13,7 +13,7 @@ import os
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from subsmith.languages.profile import LanguageProfile
 from subsmith.onscreen.classify import is_dialogue_caption
@@ -21,10 +21,9 @@ from subsmith.onscreen.engine import OcrEngine
 from subsmith.onscreen.grouping import FrameRead, group_cards
 from subsmith.onscreen.sampling import FrameSource, sample_times
 from subsmith.onscreen.types import ONSCREEN_FILENAME, Card
-from subsmith.pipeline.types import Probe, Segment
+from subsmith.pipeline.types import EngineName, Probe, Segment
 
-EngineName = Literal["local", "llm", "off"]
-ENGINES: tuple[EngineName, ...] = ("local", "llm", "off")
+ENGINES: tuple[EngineName, ...] = tuple(EngineName)
 
 ENGINE_OFF_NOTE = (
     "onscreen engine is off: no frame was read, so onscreen.json is an empty list "
@@ -107,7 +106,7 @@ def run_onscreen(
     job_dir: str | Path,
     *,
     profile: LanguageProfile,
-    engine: EngineName = "local",
+    engine: EngineName = EngineName.LOCAL,
     ocr: OcrEngine | None = None,
     frames: FrameSource | None = None,
 ) -> OnscreenResult:
@@ -120,14 +119,14 @@ def run_onscreen(
     `off`.
     """
     if engine not in ENGINES:
-        raise OnscreenError(f"engine must be one of {ENGINES}, got {engine!r}")
+        raise OnscreenError(f"engine must be one of {', '.join(ENGINES)}, got {engine!r}")
     directory = Path(job_dir)
     cards: tuple[Card, ...] = ()
 
-    if engine == "off":
+    if engine == EngineName.OFF:
         path = _write_onscreen(directory, cards)
         qa = OnscreenQa(
-            engine="off",
+            engine=EngineName.OFF,
             provider="none",
             frames_sampled=0,
             fragments_read=0,
@@ -163,7 +162,7 @@ def run_onscreen(
     cards = group_cards(reads, profile.attribution)
     path = _write_onscreen(directory, cards)
     notes: tuple[str, ...] = ()
-    if engine == "local" and ocr.provider == "cpu":
+    if engine == EngineName.LOCAL and ocr.provider == "cpu":
         notes = (CPU_PROVIDER_NOTE,)
     qa = OnscreenQa(
         engine=engine,
