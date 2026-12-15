@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 
 from subsmith.languages import load_pair
+from subsmith.languages.profile import CueSettings, LanguagePair
 from subsmith.onscreen import OnscreenError, OnscreenStage, translated_cards
 from subsmith.paths import JobLock
 from subsmith.pipeline.glossary import (
@@ -36,6 +37,7 @@ from subsmith.pipeline.run import EmptyTranscriptError, RunError, RunResult, mer
 from subsmith.pipeline.srt import SrtExistsError
 from subsmith.pipeline.transcribe import FasterWhisperTranscriber
 from subsmith.pipeline.types import PASS_ONE, PASS_TWO, EngineName, JobConfig, Segment
+from subsmith.settings import load_settings
 from tests.fakes import (
     GOLDEN_SEGMENTS,
     GOLDEN_SEGMENTS_PASS_TWO,
@@ -84,6 +86,8 @@ def run(
     translator: FakeTranslator | None = None,
     segments: Sequence[Segment] | None = None,
     nominator: FakeNominator | None = None,
+    pair: LanguagePair | None = None,
+    cue: CueSettings | None = None,
     onscreen: OnscreenStage | None = None,
     media: FakeMediaRunner | None = None,
 ) -> tuple[RunResult, list[str]]:
@@ -94,7 +98,8 @@ def run(
         transcriber=transcriber,
         translator=translator or FakeTranslator(),
         nominator=nominator,
-        pair=load_pair("ko", "en"),
+        pair=pair or load_pair("ko", "en"),
+        cue=cue,
         runner=media if media is not None else FakeMediaRunner(),
         on_stage=lambda stage, status: stages.append(stage),
         onscreen=onscreen,
@@ -540,6 +545,61 @@ def test_the_overwrite_flag_preserves_the_previous_file_as_bak(
     run(make_job(source, tmp_path))
     result, _ = run(make_job(source, tmp_path, overwrite=True))
     assert Path(f"{result.srt_path}.bak").is_file()
+
+
+# --- the cue numbers the fit stage uses -----------------------------------------------
+
+
+def test_the_fit_stage_reads_the_cue_numbers_from_the_settings_object(
+    source: Path, tmp_path: Path
+) -> None:
+    """The four numbers a run fits against come from settings, not from a module constant."""
+    settings_path = tmp_path / "settings.toml"
+    settings_path.write_text(
+        '[translate]\nbase_url = "https://x.test/v1"\nmodel = "m"\n\n'
+        "[language.en.cue]\nmin_duration_ms = 2000\nmax_duration_ms = 2500\n",
+        encoding="utf-8",
+    )
+    settings = load_settings(settings_path)
+
+    result, _ = run(make_job(source, tmp_path), cue=settings.cue_for("en"))
+
+    durations = [cue.duration_ms for cue in result.fit.cues]
+    assert durations, "the fixture must produce cues"
+    assert all(2000 <= duration <= 2500 for duration in durations), durations
+
+
+def test_the_cue_policy_a_job_uses_is_the_target_s(source: Path, tmp_path: Path) -> None:
+    """Source and target disagree, and the output language's numbers are the ones applied."""
+    shipped = load_pair("ko", "en")
+    pair = LanguagePair(
+        source=shipped.source.model_copy(
+            update={
+                "cue": CueSettings(
+                    max_chars_per_line=42,
+                    max_cps=21.0,
+                    min_duration_ms=3000,
+                    max_duration_ms=7000,
+                )
+            }
+        ),
+        target=shipped.target.model_copy(
+            update={
+                "cue": CueSettings(
+                    max_chars_per_line=42,
+                    max_cps=21.0,
+                    min_duration_ms=2000,
+                    max_duration_ms=2500,
+                )
+            }
+        ),
+    )
+
+    result, _ = run(make_job(source, tmp_path), pair=pair)
+
+    durations = [cue.duration_ms for cue in result.fit.cues]
+    assert durations, "the fixture must produce cues"
+    assert all(2000 <= duration <= 2500 for duration in durations), durations
 
 
 # --- no speech is a named failure -----------------------------------------------------

@@ -11,6 +11,7 @@ through `TomlConfigSettingsSource`, because an exported variable that happens to
 field must not override the file a person edited.
 """
 
+import contextlib
 import copy
 import json
 import os
@@ -19,9 +20,10 @@ import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Literal, NamedTuple
+from typing import Annotated, Any, Literal, NamedTuple
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -37,7 +39,10 @@ from pydantic_settings import (
     TomlConfigSettingsSource,
 )
 
-from subsmith.languages.tags import Tag
+from subsmith.languages.profile import CueSettings, LanguageProfile, ProfileError
+from subsmith.languages.profiles import REGISTRY
+from subsmith.languages.profiles._defaults import CUE_DEFAULTS
+from subsmith.languages.tags import Tag, TagError
 from subsmith.onscreen.run import OnscreenError, resolve_engine
 from subsmith.paths import AppPaths, ensure_layout
 from subsmith.pipeline.types import EngineName
@@ -180,13 +185,49 @@ class OnscreenSettings(_Strict):
             raise ValueError(str(error)) from error
 
 
+def _profile_or_refusal(tag: Tag, *, note: str = "") -> LanguageProfile:
+    """The shipped profile for ``tag``, or a refusal naming the tag and what is shipped."""
+    try:
+        return REGISTRY.profile(str(tag))
+    except ProfileError as error:
+        shipped = ", ".join(REGISTRY.supported())
+        suffix = f"; {note}" if note else ""
+        raise ProfileError(
+            f"no shipped profile for {str(tag)!r} (shipped: {shipped}){suffix}"
+        ) from error
+
+
+def _shipped_setting_key(tag: Tag) -> Tag:
+    """Refuse a `[language.<key>]` table that names no shipped profile.
+
+    One table names one shipped language tag, which may hold both the source and the
+    target rules; a pair spelling (`ko-en`) lands here too, and a source-target pair is
+    never a setting key.
+    """
+    _profile_or_refusal(
+        tag,
+        note="a language table is keyed by one shipped language tag, never by a source-target pair",
+    )
+    return tag
+
+
+ShippedTag = Annotated[Tag, AfterValidator(_shipped_setting_key)]
+
+
 class PromptSettings(_Strict):
     source_rules: str = ""
     target_rules: str = ""
 
 
 class LanguageSettings(_Strict):
+    """One language's settings: its prompt fragments and the four cue numbers.
+
+    The cue numbers are seeded from the shipped profile when the settings load, so a
+    table names only the numbers it overrides.
+    """
+
     prompt: PromptSettings = Field(default_factory=PromptSettings)
+    cue: CueSettings = CUE_DEFAULTS
 
 
 class OutputSettings(_Strict):
@@ -194,6 +235,13 @@ class OutputSettings(_Strict):
     name: Literal["plex", "jellyfin", "iso", "plain"] = "plex"
     location: Literal["same_dir", "subs_folder"] = "same_dir"
     target_languages: list[Tag] = Field(default_factory=lambda: [Tag("en")])
+
+    @field_validator("target_languages")
+    @classmethod
+    def _targets_are_shipped(cls, value: list[Tag]) -> list[Tag]:
+        for tag in value:
+            _profile_or_refusal(tag, note="a target must be one shipped language")
+        return value
 
 
 class BurnedInSettings(_Strict):
@@ -232,7 +280,40 @@ class Settings(BaseSettings):
     onscreen: OnscreenSettings = Field(default_factory=OnscreenSettings)
     output: OutputSettings = Field(default_factory=OutputSettings)
     watch: WatchSettings = Field(default_factory=WatchSettings)
-    language: dict[Tag, LanguageSettings] = Field(default_factory=dict)
+    language: dict[ShippedTag, LanguageSettings] = Field(default_factory=dict)
+
+    @field_validator("language", mode="before")
+    @classmethod
+    def _seed_cue_from_profile(cls, value: Any) -> Any:
+        """Start each language table's cue numbers from its shipped profile, then its keys."""
+        if not isinstance(value, Mapping):
+            return value
+        seeded: dict[Any, Any] = {}
+        for raw_tag, table in value.items():
+            entry = dict(table) if isinstance(table, Mapping) else table
+            if isinstance(entry, dict):
+                with contextlib.suppress(TagError, ProfileError):
+                    profile = REGISTRY.profile(Tag(str(raw_tag)))
+                    cue = entry.get("cue")
+                    if isinstance(cue, Mapping):
+                        entry["cue"] = {**profile.cue.model_dump(), **cue}
+                    elif "cue" not in entry:
+                        entry["cue"] = profile.cue.model_dump()
+            seeded[raw_tag] = entry
+        return seeded
+
+    def cue_for(self, tag: str | Tag) -> CueSettings:
+        """The cue numbers a run into ``tag`` fits against.
+
+        The language table's numbers when the file has one, otherwise the shipped
+        profile's; the table was seeded from that profile at load, so it differs only in
+        the keys the file named.
+        """
+        normalized = Tag(str(tag))
+        entry = self.language.get(normalized)
+        if entry is not None:
+            return entry.cue
+        return _profile_or_refusal(normalized).cue
 
     @classmethod
     def settings_customise_sources(

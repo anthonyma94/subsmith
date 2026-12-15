@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from subsmith.languages.profile import LanguagePair
+from subsmith.languages.profile import CueSettings, LanguagePair
 from subsmith.onscreen.run import OnscreenResult, OnscreenStage, resolve_engine, run_onscreen
 from subsmith.paths import JobLock, JobLockedError
 from subsmith.pipeline.cues import CondenseHook, CuePolicy, FitResult, fit_cues
@@ -156,6 +156,7 @@ def _run_job(
     translator: Translator,
     nominator: TermNominator | None = None,
     pair: LanguagePair,
+    cue: CueSettings,
     runner: Runner | None = None,
     condenser: CondenseHook | None = None,
     on_stage: StageCallback | None = None,
@@ -249,7 +250,7 @@ def _run_job(
     )
     report("translate")
 
-    policy = CuePolicy(**pair.target.cue.model_dump())
+    policy = CuePolicy(**cue.model_dump())
     fitted = fit_cues(
         segments,
         translation.translations,
@@ -311,6 +312,7 @@ def run_job(
     translator: Translator,
     nominator: TermNominator | None = None,
     pair: LanguagePair,
+    cue: CueSettings | None = None,
     runner: Runner | None = None,
     condenser: CondenseHook | None = None,
     on_stage: StageCallback | None = None,
@@ -318,6 +320,10 @@ def run_job(
     source_path: Path | None = None,
 ) -> RunResult:
     """Run one job under its directory's lock, refusing a second live run.
+
+    `cue` is the four numbers the fit stage fits against: the caller passes the target
+    language's table from the in-memory settings (`settings.cue_for(job.target_lang)`),
+    and the target profile's own numbers stand in when it passes none.
 
     An engine this build does not run is refused here, before the job directory exists and
     before a frame is decoded, so a refused setting costs nothing and sends no picture
@@ -330,6 +336,7 @@ def run_job(
             f"the job asks for {job.source_lang}->{job.target_lang}, but this pair is"
             f" {pair.source.tag}->{pair.target.tag}"
         )
+    resolved_cue = pair.target.cue if cue is None else cue
     job.job_dir.mkdir(parents=True, exist_ok=True)
     try:
         with JobLock(job.job_dir):
@@ -339,6 +346,7 @@ def run_job(
                 translator=translator,
                 nominator=nominator,
                 pair=pair,
+                cue=resolved_cue,
                 runner=runner,
                 condenser=condenser,
                 on_stage=on_stage,

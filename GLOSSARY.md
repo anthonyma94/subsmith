@@ -124,13 +124,13 @@ Where: `src/subsmith/pipeline/types.py` (`Cue`)
 ## cue policy
 
 The numbers describing how a target language reads: maximum characters per line, maximum
-characters per second, minimum duration and maximum duration. It is loaded from the target
-language profile, and the fit stage adds only the split gap (120 ms) and the extend gap (40
-ms) as timing defaults. Line counts stay out of it, because how many lines fit on screen is
-a screen rule the whole app shares.
+characters per second, minimum duration and maximum duration. The target language profile's
+values seed the in-memory settings object, which the fit stage reads; the fit stage adds
+only the split gap (120 ms) and the extend gap (40 ms) as timing defaults. Line counts stay
+out of it, because how many lines fit on screen is a screen rule the whole app shares.
 
 Where: `src/subsmith/pipeline/cues.py` (`CuePolicy`), `src/subsmith/languages/profile.py`
-(`CueSettings`)
+(`CueSettings`), `src/subsmith/settings.py` (`Settings.cue_for`)
 
 ## cues.json
 
