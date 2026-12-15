@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from subsmith.cli import main
+from subsmith.languages.profiles import REGISTRY
 from subsmith.paths import PathError, app_paths
 from subsmith.settings import load_settings, resolve_references
 
@@ -691,3 +692,83 @@ def test_settings_check_prints_a_key_the_file_can_contain(
     assert code == 2
     assert key in err
     assert "[key]" not in err
+
+
+# --- the cue numbers and the target tags ----------------------------------------------
+
+BASE = '[translate]\nbase_url = "https://x.test/v1"\nmodel = "m"\n'
+
+
+def test_cue_numbers_are_seeded_from_the_shipped_profile(tmp_path: Path) -> None:
+    """A language gets its profile's four numbers, named in the file or not."""
+    path = write_settings(
+        tmp_path / "home",
+        BASE + '\n[language.en.prompt]\ntarget_rules = "Keep it spoken."\n',
+    )
+
+    settings = load_settings(path)
+
+    for tag in REGISTRY.supported():
+        assert settings.cue_for(tag) == REGISTRY.profile(tag).cue, tag
+
+
+def test_a_cue_table_overrides_only_the_numbers_it_names(tmp_path: Path) -> None:
+    path = write_settings(
+        tmp_path / "home",
+        BASE + "\n[language.en.cue]\nmax_chars_per_line = 30\n",
+    )
+
+    settings = load_settings(path)
+
+    profile_cue = REGISTRY.profile("en").cue
+    cue = settings.cue_for("en")
+    assert cue.max_chars_per_line == 30
+    assert (cue.max_cps, cue.min_duration_ms, cue.max_duration_ms) == (
+        profile_cue.max_cps,
+        profile_cue.min_duration_ms,
+        profile_cue.max_duration_ms,
+    )
+    assert settings.cue_for("ko") == REGISTRY.profile("ko").cue
+
+
+def test_a_line_count_in_a_settings_cue_table_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = tmp_path / "home"
+    write_settings(home, BASE + "\n[language.en.cue]\nmax_lines = 2\n")
+    code, _, err = run_cli(["--home", str(home), "settings", "check"], capsys)
+    assert code == 2
+    assert "language.en.cue.max_lines" in err, err
+
+
+def test_a_target_tag_with_no_shipped_profile_is_refused_when_settings_load(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = tmp_path / "home"
+    write_settings(home, BASE + '\n[output]\ntarget_languages = ["zz"]\n')
+    code, _, err = run_cli(["--home", str(home), "settings", "check"], capsys)
+    assert code == 2
+    assert "output.target_languages" in err, err
+    assert "'zz'" in err, err
+
+
+def test_a_language_table_for_an_unshipped_tag_is_refused_naming_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = tmp_path / "home"
+    write_settings(home, BASE + "\n[language.zz.cue]\nmax_cps = 14.0\n")
+    code, _, err = run_cli(["--home", str(home), "settings", "check"], capsys)
+    assert code == 2
+    assert "language.zz" in err, err
+    assert "'zz'" in err, err
+
+
+def test_a_setting_keyed_by_a_source_target_pair_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = tmp_path / "home"
+    write_settings(home, BASE + '\n[language."ko-en".cue]\nmax_cps = 14.0\n')
+    code, _, err = run_cli(["--home", str(home), "settings", "check"], capsys)
+    assert code == 2
+    assert "'ko-en'" in err, err
+    assert "source-target pair" in err, err
