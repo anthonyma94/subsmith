@@ -134,13 +134,21 @@ def decide(
 
 
 def _sidecar(video: Path, target: LanguageProfile) -> tuple[MarkerVerdict, Evidence | None]:
-    """The first sidecar beside the video, in `Subs/` or in `Subtitles/` that names it."""
+    """The first sidecar beside the video, in `Subs/` or in `Subtitles/` that names it.
+
+    A folder the process cannot list is a miss, not a failure: the remaining folders and
+    the embedded tracks still decide the file.
+    """
     best: tuple[MarkerVerdict, Evidence | None] = (MarkerVerdict.NO_MATCH, None)
     for folder in SIDECAR_FOLDERS:
         directory = video.parent / folder if folder else video.parent
         if not directory.is_dir():
             continue
-        for candidate in sorted(directory.iterdir()):
+        try:
+            candidates = sorted(directory.iterdir())
+        except OSError:
+            continue
+        for candidate in candidates:
             marker = _marker_of(candidate, video.stem)
             if marker is None:
                 continue

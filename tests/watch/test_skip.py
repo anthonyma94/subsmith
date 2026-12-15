@@ -134,6 +134,23 @@ def test_a_sidecar_in_a_subtitle_folder_satisfies_the_target(tmp_path: Path, fol
     assert str(sidecar) in decision.lines()[0]
 
 
+def test_an_unreadable_subtitle_folder_is_a_miss_and_the_track_still_decides(
+    tmp_path: Path,
+) -> None:
+    """A folder the process cannot list is a miss, so the embedded track still decides."""
+    video = make_video(tmp_path)
+    folder = tmp_path / "Subs"
+    folder.mkdir()
+    folder.chmod(0o000)
+    try:
+        decision = decide(video, [EN], probe=make_probe(make_stream(language="eng")))
+    finally:
+        folder.chmod(0o700)
+
+    assert decision.skip
+    assert decision.lines() == (f'skip {video} en: embedded stream 3: language="eng" -> en',)
+
+
 @pytest.mark.parametrize(
     ("field", "stream"),
     [
