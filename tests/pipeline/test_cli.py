@@ -20,7 +20,7 @@ from subsmith.models import ModelFiles, ModelInstall, ModelSpec
 from subsmith.onscreen import OnscreenStage
 from subsmith.pipeline.glossary import NominatedTerm
 from subsmith.pipeline.openai_client import OpenAIChatClient, OpenAITranslator
-from subsmith.pipeline.types import JobConfig
+from subsmith.pipeline.types import EngineName, JobConfig
 from tests.fakes import FakeMediaRunner, FakeNominator, FakeTranscriber, FakeTranslator
 from tests.onscreen.fakes import FakeEngine, FakeFrameSource, fragment
 
@@ -50,7 +50,7 @@ def run_main(
     nominator = kwargs.pop("nominator", None)
     # The command builds the local on-screen stage by default, which needs models; a test
     # that is not about the picture asks for the engine that reads nothing.
-    kwargs.setdefault("onscreen", OnscreenStage(engine="off"))
+    kwargs.setdefault("onscreen", OnscreenStage(engine=EngineName.OFF))
     code = main(
         [str(path)],
         transcriber=FakeTranscriber(),
@@ -136,7 +136,7 @@ def test_the_report_carries_the_provider_the_onscreen_engine_ran_on(
 ) -> None:
     path, job = write_job(tmp_path)
     stage = OnscreenStage(
-        engine="local",
+        engine=EngineName.LOCAL,
         ocr=FakeEngine({2000: (fragment("구독과 좋아요"),)}, provider="cuda"),
         frames=FakeFrameSource(),
     )
@@ -193,7 +193,7 @@ def test_the_command_states_what_it_installed(
     assert "already installed det.onnx" in out
     assert "installed rec.onnx" in out
     assert "already installed rec.yml" in out
-    assert stage.engine == "local"
+    assert stage.engine == EngineName.LOCAL
 
 
 # --- Exit 2: the command cannot use the job description -------------------------------
@@ -287,6 +287,7 @@ def test_a_fixture_with_no_speech_exits_one_with_the_reason(
         transcriber=FakeTranscriber(segments=()),
         translator=FakeTranslator(),
         runner=FakeMediaRunner(),
+        onscreen=OnscreenStage(engine=EngineName.OFF),
     )
     err = capsys.readouterr().err
     assert code == 1
@@ -312,7 +313,7 @@ def test_overwrite_is_not_persisted_into_the_snapshot(tmp_path: Path) -> None:
         transcriber=FakeTranscriber(),
         translator=FakeTranslator(),
         runner=FakeMediaRunner(),
-        onscreen=OnscreenStage(engine="off"),
+        onscreen=OnscreenStage(engine=EngineName.OFF),
     )
     assert code == 0
     snapshot = json.loads((job.job_dir / "job.json").read_text(encoding="utf-8"))
@@ -342,7 +343,7 @@ def test_a_source_job_inside_its_job_dir_is_not_rewritten(tmp_path: Path) -> Non
         transcriber=FakeTranscriber(),
         translator=FakeTranslator(),
         runner=FakeMediaRunner(),
-        onscreen=OnscreenStage(engine="off"),
+        onscreen=OnscreenStage(engine=EngineName.OFF),
     )
     assert first == 0
     assert path.read_text(encoding="utf-8") == original
@@ -351,6 +352,6 @@ def test_a_source_job_inside_its_job_dir_is_not_rewritten(tmp_path: Path) -> Non
         transcriber=FakeTranscriber(),
         translator=FakeTranslator(),
         runner=FakeMediaRunner(),
-        onscreen=OnscreenStage(engine="off"),
+        onscreen=OnscreenStage(engine=EngineName.OFF),
     )
     assert second == 1

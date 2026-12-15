@@ -35,7 +35,7 @@ from subsmith.pipeline.output import CUES_FILENAME, QA_FILENAME, SEGMENTS_FILENA
 from subsmith.pipeline.run import EmptyTranscriptError, RunError, RunResult, merge_passes, run_job
 from subsmith.pipeline.srt import SrtExistsError
 from subsmith.pipeline.transcribe import FasterWhisperTranscriber
-from subsmith.pipeline.types import PASS_ONE, PASS_TWO, JobConfig, Segment
+from subsmith.pipeline.types import PASS_ONE, PASS_TWO, EngineName, JobConfig, Segment
 from tests.fakes import (
     GOLDEN_SEGMENTS,
     GOLDEN_SEGMENTS_PASS_TWO,
@@ -152,7 +152,7 @@ def test_the_stages_run_in_order_and_transcribing_happens_twice(
 
 def onscreen_stage(engine: FakeEngine | None = None) -> OnscreenStage:
     return OnscreenStage(
-        engine="local",
+        engine=EngineName.LOCAL,
         ocr=engine if engine is not None else FakeEngine(),
         frames=FakeFrameSource(),
     )

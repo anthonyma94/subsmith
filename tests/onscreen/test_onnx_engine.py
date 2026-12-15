@@ -39,7 +39,7 @@ from subsmith.onscreen.onnx_engine import (
 )
 from subsmith.onscreen.run import run_onscreen
 from subsmith.onscreen.types import Box, Frame
-from subsmith.pipeline.types import Probe
+from subsmith.pipeline.types import EngineName, Probe
 from tests.onscreen.fakes import FakeEngine, FakeFrameSource, fragment
 from tests.onscreen.fixtures import FIXTURES, load_ppm
 
@@ -457,7 +457,7 @@ def test_run_onscreen_records_the_provider_in_qa(tmp_path: Path) -> None:
         (),
         tmp_path,
         profile=ko.PROFILE,
-        engine="local",
+        engine=EngineName.LOCAL,
         ocr=engine,
         frames=FakeFrameSource(),
     )
@@ -475,7 +475,7 @@ def test_run_onscreen_says_once_that_it_ran_on_the_cpu(tmp_path: Path) -> None:
         (),
         tmp_path,
         profile=ko.PROFILE,
-        engine="local",
+        engine=EngineName.LOCAL,
         ocr=engine,
         frames=FakeFrameSource(),
     )
@@ -493,7 +493,7 @@ def test_the_onscreen_file_carries_the_card_the_engine_read(tmp_path: Path) -> N
         (),
         tmp_path,
         profile=ko.PROFILE,
-        engine="local",
+        engine=EngineName.LOCAL,
         ocr=engine,
         frames=FakeFrameSource(),
     )

@@ -29,7 +29,7 @@ from subsmith.onscreen import (
 from subsmith.onscreen.run import OnscreenError, OnscreenResult, OnscreenStage
 from subsmith.onscreen.run import run_onscreen as run_lane
 from subsmith.onscreen.types import Box
-from subsmith.pipeline.types import Probe, Segment
+from subsmith.pipeline.types import EngineName, Probe, Segment, Stream
 from tests.onscreen.fakes import FakeEngine, FakeFrameSource, fragment
 
 DURATION_MS = 12_000
@@ -49,8 +49,14 @@ def run_onscreen(
     return run_lane(probe_value, segments, job_dir, profile=PROFILE, **kwargs)
 
 
-def probe(duration_ms: int = DURATION_MS) -> Probe:
-    return Probe(container="matroska,webm", duration_ms=duration_ms)
+def probe(duration_ms: int = DURATION_MS, *, video: bool = True) -> Probe:
+    """The ingest record of a file with a picture, or of an audio-only one."""
+    streams = (
+        (Stream(index=0, codec_type="video", codec_name="h264"),)
+        if video
+        else (Stream(index=0, codec_type="audio", codec_name="aac"),)
+    )
+    return Probe(container="matroska,webm", duration_ms=duration_ms, streams=streams)
 
 
 def onscreen_json(job_dir: Path) -> list[dict[str, Any]]:
@@ -94,7 +100,7 @@ def test_dialogue_caption_matching_speech_in_the_same_second_is_discarded(
         }
     )
     result = run_onscreen(
-        probe(), (SPOKEN,), tmp_path, engine="local", ocr=engine, frames=FakeFrameSource()
+        probe(), (SPOKEN,), tmp_path, engine=EngineName.LOCAL, ocr=engine, frames=FakeFrameSource()
     )
 
     assert [card.text for card in result.cards] == [NOTICE_TEXT]
@@ -106,7 +112,7 @@ def test_dialogue_caption_matching_speech_in_the_same_second_is_discarded(
 def test_the_same_text_is_kept_when_the_speech_is_in_another_second(tmp_path: Path) -> None:
     engine = FakeEngine({6000: (fragment("오늘은 진짜 일찍 왔네요"),)})
     result = run_onscreen(
-        probe(), (SPOKEN,), tmp_path, engine="local", ocr=engine, frames=FakeFrameSource()
+        probe(), (SPOKEN,), tmp_path, engine=EngineName.LOCAL, ocr=engine, frames=FakeFrameSource()
     )
 
     assert [card.text for card in result.cards] == ["오늘은 진짜 일찍 왔네요"]
@@ -120,7 +126,7 @@ def test_a_dialogue_caption_survives_case_and_punctuation_differences(
     engine = FakeEngine({0: (fragment("OH REALLY"), fragment("SOURCE: MBC 뉴스"))})
 
     result = run_onscreen(
-        probe(), (spoken,), tmp_path, engine="local", ocr=engine, frames=FakeFrameSource()
+        probe(), (spoken,), tmp_path, engine=EngineName.LOCAL, ocr=engine, frames=FakeFrameSource()
     )
 
     assert [card.text for card in result.cards] == ["SOURCE: MBC 뉴스"]
@@ -140,7 +146,7 @@ def test_a_graphic_whose_text_occurs_inside_speech_is_kept(tmp_path: Path) -> No
     engine = FakeEngine({0: (fragment("Kim"),)})
 
     result = run_onscreen(
-        probe(), (spoken,), tmp_path, engine="local", ocr=engine, frames=FakeFrameSource()
+        probe(), (spoken,), tmp_path, engine=EngineName.LOCAL, ocr=engine, frames=FakeFrameSource()
     )
 
     assert [card.text for card in result.cards] == ["Kim"]
@@ -159,7 +165,7 @@ def test_identical_text_on_consecutive_frames_is_one_card(tmp_path: Path) -> Non
         }
     )
     result = run_onscreen(
-        probe(), (), tmp_path, engine="local", ocr=engine, frames=FakeFrameSource()
+        probe(), (), tmp_path, engine=EngineName.LOCAL, ocr=engine, frames=FakeFrameSource()
     )
 
     assert len(result.cards) == 1
@@ -171,7 +177,7 @@ def test_identical_text_on_consecutive_frames_is_one_card(tmp_path: Path) -> Non
 def test_ocr_spacing_and_case_jitter_still_groups_as_one_card(tmp_path: Path) -> None:
     engine = FakeEngine({0: (fragment(NOTICE_TEXT),), 1000: (fragment("구독과  좋아요."),)})
     result = run_onscreen(
-        probe(), (), tmp_path, engine="local", ocr=engine, frames=FakeFrameSource()
+        probe(), (), tmp_path, engine=EngineName.LOCAL, ocr=engine, frames=FakeFrameSource()
     )
 
     assert len(result.cards) == 1
@@ -188,7 +194,7 @@ def test_a_gap_of_one_frame_starts_a_second_card(tmp_path: Path) -> None:
         }
     )
     result = run_onscreen(
-        probe(), (), tmp_path, engine="local", ocr=engine, frames=FakeFrameSource()
+        probe(), (), tmp_path, engine=EngineName.LOCAL, ocr=engine, frames=FakeFrameSource()
     )
 
     assert [
@@ -209,7 +215,7 @@ def test_two_texts_on_one_frame_become_two_cards_that_start_together(tmp_path: P
         }
     )
     result = run_onscreen(
-        probe(), (), tmp_path, engine="local", ocr=engine, frames=FakeFrameSource()
+        probe(), (), tmp_path, engine=EngineName.LOCAL, ocr=engine, frames=FakeFrameSource()
     )
 
     assert [(card.start_ms, card.end_ms) for card in result.cards] == [(0, 2200), (0, 2200)]
@@ -218,7 +224,7 @@ def test_two_texts_on_one_frame_become_two_cards_that_start_together(tmp_path: P
 def test_a_card_seen_on_one_frame_is_held_for_2200_ms(tmp_path: Path) -> None:
     engine = FakeEngine({2000: (fragment(NOTICE_TEXT),)})
     result = run_onscreen(
-        probe(), (), tmp_path, engine="local", ocr=engine, frames=FakeFrameSource()
+        probe(), (), tmp_path, engine=EngineName.LOCAL, ocr=engine, frames=FakeFrameSource()
     )
 
     card = result.cards[0]
@@ -228,7 +234,7 @@ def test_a_card_seen_on_one_frame_is_held_for_2200_ms(tmp_path: Path) -> None:
 def test_a_card_is_never_held_longer_than_8000_ms(tmp_path: Path) -> None:
     engine = FakeEngine({time_ms: (fragment(NOTICE_TEXT),) for time_ms in range(0, 10_000, 1000)})
     result = run_onscreen(
-        probe(), (), tmp_path, engine="local", ocr=engine, frames=FakeFrameSource()
+        probe(), (), tmp_path, engine=EngineName.LOCAL, ocr=engine, frames=FakeFrameSource()
     )
 
     card = result.cards[0]
@@ -238,7 +244,7 @@ def test_a_card_is_never_held_longer_than_8000_ms(tmp_path: Path) -> None:
 def test_a_card_stops_100_ms_before_the_next_card_starts(tmp_path: Path) -> None:
     engine = FakeEngine({0: (fragment("첫 번째 자막"),), 1000: (fragment("두 번째 자막"),)})
     result = run_onscreen(
-        probe(), (), tmp_path, engine="local", ocr=engine, frames=FakeFrameSource()
+        probe(), (), tmp_path, engine=EngineName.LOCAL, ocr=engine, frames=FakeFrameSource()
     )
 
     first, second = result.cards
@@ -254,7 +260,7 @@ def test_same_frame_cards_each_stop_before_a_later_card(tmp_path: Path) -> None:
         }
     )
     result = run_onscreen(
-        probe(), (), tmp_path, engine="local", ocr=engine, frames=FakeFrameSource()
+        probe(), (), tmp_path, engine=EngineName.LOCAL, ocr=engine, frames=FakeFrameSource()
     )
 
     assert [(card.text, card.start_ms, card.end_ms) for card in result.cards] == [
@@ -277,7 +283,7 @@ def test_attribution_cards_are_kept_out_of_the_translated_set(tmp_path: Path) ->
         }
     )
     result = run_onscreen(
-        probe(), (), tmp_path, engine="local", ocr=engine, frames=FakeFrameSource()
+        probe(), (), tmp_path, engine=EngineName.LOCAL, ocr=engine, frames=FakeFrameSource()
     )
 
     assert {card.text: card.kind for card in result.cards} == {
@@ -314,7 +320,7 @@ def test_compound_credit_lines_leave_the_translated_set(tmp_path: Path) -> None:
         }
     )
     result = run_onscreen(
-        probe(), (), tmp_path, engine="local", ocr=engine, frames=FakeFrameSource()
+        probe(), (), tmp_path, engine=EngineName.LOCAL, ocr=engine, frames=FakeFrameSource()
     )
 
     assert {card.text: card.kind for card in result.cards} == {
@@ -332,7 +338,7 @@ def test_compound_credit_lines_leave_the_translated_set(tmp_path: Path) -> None:
 def test_engine_off_writes_an_empty_list_and_a_qa_note_that_names_the_omission(
     tmp_path: Path,
 ) -> None:
-    result = run_onscreen(probe(), (SPOKEN,), tmp_path, engine="off")
+    result = run_onscreen(probe(), (SPOKEN,), tmp_path, engine=EngineName.OFF)
 
     assert onscreen_json(tmp_path) == []
     assert result.cards == ()
@@ -346,7 +352,7 @@ def test_engine_off_writes_an_empty_list_and_a_qa_note_that_names_the_omission(
 def test_a_frame_with_no_text_produces_no_card_and_no_error(tmp_path: Path) -> None:
     engine = FakeEngine()
     result = run_onscreen(
-        probe(), (), tmp_path, engine="local", ocr=engine, frames=FakeFrameSource()
+        probe(), (), tmp_path, engine=EngineName.LOCAL, ocr=engine, frames=FakeFrameSource()
     )
 
     assert result.cards == ()
@@ -362,7 +368,7 @@ def test_the_qa_block_carries_the_provider_the_engine_ran_on(tmp_path: Path) -> 
     engine = FakeEngine({0: (fragment(NOTICE_TEXT),)}, provider="cuda")
 
     result = run_onscreen(
-        probe(), (), tmp_path, engine="local", ocr=engine, frames=FakeFrameSource()
+        probe(), (), tmp_path, engine=EngineName.LOCAL, ocr=engine, frames=FakeFrameSource()
     )
 
     assert result.qa.engine == "local"
@@ -375,7 +381,7 @@ def test_a_cpu_run_says_once_that_it_ran_on_the_cpu(tmp_path: Path) -> None:
     engine = FakeEngine({0: (fragment(NOTICE_TEXT),)}, provider="cpu")
 
     result = run_onscreen(
-        probe(), (), tmp_path, engine="local", ocr=engine, frames=FakeFrameSource()
+        probe(), (), tmp_path, engine=EngineName.LOCAL, ocr=engine, frames=FakeFrameSource()
     )
 
     assert result.qa.provider == "cpu"
@@ -388,7 +394,7 @@ def test_the_vision_engine_is_refused_before_a_frame_is_read(tmp_path: Path) -> 
     frames = FakeFrameSource()
 
     with pytest.raises(OnscreenError) as refusal:
-        run_onscreen(probe(), (), tmp_path, engine="llm", ocr=engine, frames=frames)
+        run_onscreen(probe(), (), tmp_path, engine=EngineName.LLM, ocr=engine, frames=frames)
 
     assert '"llm"' in str(refusal.value)
     assert "not in this build" in str(refusal.value)
@@ -400,13 +406,18 @@ def test_the_vision_engine_is_refused_before_a_frame_is_read(tmp_path: Path) -> 
 def test_an_engine_name_this_build_does_not_know_is_refused_by_name(tmp_path: Path) -> None:
     with pytest.raises(OnscreenError, match="must be one of"):
         run_onscreen(
-            probe(), (), tmp_path, engine="cloud", ocr=FakeEngine(), frames=FakeFrameSource()
+            probe(),
+            (),
+            tmp_path,
+            engine="cloud",  # a settings file can name any string
+            ocr=FakeEngine(),
+            frames=FakeFrameSource(),
         )
 
 
 def test_a_stage_needs_an_engine_and_frames_only_when_it_reads() -> None:
-    assert OnscreenStage(engine="off").ocr is None
+    assert OnscreenStage(engine=EngineName.OFF).ocr is None
     with pytest.raises(OnscreenError, match="needs an OcrEngine and a FrameSource"):
-        OnscreenStage(engine="local")
+        OnscreenStage(engine=EngineName.LOCAL)
     with pytest.raises(OnscreenError, match="not in this build"):
-        OnscreenStage(engine="llm", ocr=FakeEngine(), frames=FakeFrameSource())
+        OnscreenStage(engine=EngineName.LLM, ocr=FakeEngine(), frames=FakeFrameSource())
