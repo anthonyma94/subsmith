@@ -28,7 +28,7 @@ from subsmith.languages.profile import LanguageProfile
 from subsmith.pipeline.glossary import MAX_TERMS, GlossaryError, NominatedTerm, NominatorError
 from subsmith.pipeline.prompt import compose_prompt
 from subsmith.pipeline.protocols import TranslationRequest
-from subsmith.pipeline.translate import RequestFailed, ResponseRejected
+from subsmith.pipeline.translate import ProviderRefusal, RequestFailed, ResponseRejected
 from subsmith.pipeline.types import FieldError, Segment
 from subsmith.settings import TranslateSettings
 
@@ -80,6 +80,61 @@ class ChatClient(Protocol):
         ...
 
 
+# A content-policy refusal is HTTP 400 or 403 whose code or message names the policy. The
+# vocabulary is the providers' own: a code, a phrase, or the explicit policy sentence.
+REFUSAL_STATUSES: frozenset[int] = frozenset({400, 403})
+REFUSAL_MARKERS: tuple[str, ...] = (
+    "content_policy_violation",
+    "content_policy",
+    "content policy",
+    "policy violation",
+)
+
+
+def _status_code(error: BaseException) -> int | None:
+    """The HTTP status an SDK exception carries, kept off the response object when absent."""
+    candidate = getattr(error, "status_code", None)
+    if isinstance(candidate, int) and not isinstance(candidate, bool):
+        return candidate
+    response = getattr(error, "response", None)
+    code = getattr(response, "status_code", None)
+    if isinstance(code, int) and not isinstance(code, bool):
+        return code
+    return None
+
+
+def content_refusal(error: BaseException) -> str | None:
+    """The provider's own words when `error` is a content-policy refusal, else None.
+
+    Everything that is not this class keeps the existing transport and validation handling,
+    so a rate limit, an upstream error or a malformed request is still retried.
+    """
+    if _status_code(error) not in REFUSAL_STATUSES:
+        return None
+    parts = [str(error)]
+    for attribute in ("body", "code"):
+        value: Any = getattr(error, attribute, None)
+        if value is not None:
+            parts.append(str(value))
+    text = " ".join(parts)
+    if any(marker in text.casefold() for marker in REFUSAL_MARKERS):
+        return text
+    return None
+
+
+def _complete(
+    client: ChatClient,
+    messages: Sequence[Mapping[str, str]],
+    *,
+    call: str,
+) -> str:
+    """One chat request, naming the kind of call on a refusal the client classified."""
+    try:
+        return client.complete(messages, response_format=JSON_OBJECT)
+    except ProviderRefusal as refusal:
+        raise ProviderRefusal(str(refusal), call=call) from refusal
+
+
 @dataclass(frozen=True, slots=True)
 class OpenAIChatClient:
     """An OpenAI-compatible chat client at a caller-chosen base URL.
@@ -128,6 +183,9 @@ class OpenAIChatClient:
         except RequestFailed:
             raise
         except Exception as error:  # the SDK boundary: nothing under it is ours to trust
+            refusal = content_refusal(error)
+            if refusal is not None:
+                raise ProviderRefusal(refusal, call="chat") from error
             raise RequestFailed(f"request to {self.base_url} failed: {error}") from error
         if not isinstance(content, str) or not content.strip():
             raise RequestFailed(f"{self.base_url} returned an empty message")
@@ -200,12 +258,13 @@ class OpenAITranslator:
         payload = json.dumps(
             {str(unit.id): unit.text for unit in request.units}, ensure_ascii=False
         )
-        content = self.client.complete(
+        content = _complete(
+            self.client,
             (
                 {"role": "system", "content": system},
                 {"role": "user", "content": payload},
             ),
-            response_format=JSON_OBJECT,
+            call="translate",
         )
         return _parse(content)
 
@@ -247,12 +306,13 @@ class OpenAITermNominator:
 
     def _ask(self, system: str, user: str) -> str:
         try:
-            return self.client.complete(
+            return _complete(
+                self.client,
                 (
                     {"role": "system", "content": system},
                     {"role": "user", "content": user},
                 ),
-                response_format=JSON_OBJECT,
+                call="glossary",
             )
         except RequestFailed as error:
             raise NominatorError(str(error)) from error
@@ -308,9 +368,12 @@ __all__ = [
     "DEFAULT_TIMEOUT_S",
     "JSON_OBJECT",
     "NOMINATION_TEMPLATE",
+    "REFUSAL_MARKERS",
+    "REFUSAL_STATUSES",
     "ChatClient",
     "OpenAIChatClient",
     "OpenAITermNominator",
     "OpenAITranslator",
     "chat_client_from_settings",
+    "content_refusal",
 ]

@@ -118,6 +118,7 @@ def test_a_run_leaves_every_artifact_the_design_lists(source: Path, tmp_path: Pa
     result, _ = run(make_job(source, tmp_path))
     for name in JOB_FILES:
         assert (result.job.job_dir / name).is_file(), name
+    assert result.srt_path is not None
     assert result.srt_path.name == "input.en.srt"
     assert result.srt_path.is_file()
     assert result.qa_path == result.job.job_dir / "qa.json"
@@ -134,6 +135,7 @@ def test_a_second_run_on_the_same_job_directory_is_refused(source: Path, tmp_pat
     finally:
         lock.release()
     result, _ = run(job)
+    assert result.srt_path is not None
     assert result.srt_path.is_file()
 
 
@@ -227,6 +229,7 @@ def test_a_job_given_no_stage_writes_neither_the_file_nor_the_block(
 ) -> None:
     result, stages = run(make_job(source, tmp_path))
 
+    assert result.srt_path is not None
     assert result.srt_path.is_file()
     assert not (result.job.job_dir / "onscreen.json").exists()
     assert "onscreen" not in read_json(result.qa_path)
@@ -242,6 +245,7 @@ def test_a_job_whose_input_has_no_picture_still_writes_its_subtitle(
         media=FakeMediaRunner(video=False),
     )
 
+    assert result.srt_path is not None
     assert result.srt_path.is_file()
     block = read_json(result.qa_path)["onscreen"]
     assert block["frames_sampled"] == 0
@@ -265,6 +269,7 @@ def test_a_job_whose_picture_ends_before_the_container_still_writes_its_subtitle
         media=FakeMediaRunner(duration="3.050000"),
     )
 
+    assert result.srt_path is not None
     assert result.srt_path.is_file()
     block = read_json(result.qa_path)["onscreen"]
     assert block["frames_sampled"] == 4
@@ -436,6 +441,7 @@ def test_a_nominator_failure_leaves_the_job_green_and_notes_it(
     result, _ = run(
         make_job(source, tmp_path), nominator=FakeNominator(error="the endpoint refused")
     )
+    assert result.srt_path is not None
     assert result.srt_path.is_file()
     body = (result.job.job_dir / "glossary.tsv").read_text(encoding="utf-8-sig")
     assert body == "source_term\ttarget_term\tnote\n"
@@ -455,6 +461,7 @@ def test_deleting_the_glossary_and_rerunning_produces_a_valid_job(
 
     for name in JOB_FILES:
         assert (second.job.job_dir / name).is_file(), name
+    assert second.srt_path is not None
     assert second.srt_path.is_file()
     assert load_glossary(glossary_path).entries == (GlossaryEntry("일찍", "early"),)
 
@@ -521,6 +528,7 @@ def test_the_srt_carries_the_container_offset_and_the_cues_do_not(
     result, _ = run(make_job(source, tmp_path))
     cues = read_json(result.job.job_dir / "cues.json")
     assert cues["cues"][0]["start_ms"] == 1240
+    assert result.srt_path is not None
     assert "00:00:01,640 --> " in result.srt_path.read_text(encoding="utf-8")
 
 

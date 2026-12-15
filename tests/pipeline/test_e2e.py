@@ -390,6 +390,7 @@ def test_a_thirty_second_video_becomes_a_clean_srt_on_cpu(
         "qa.json",
     ):
         assert (job.job_dir / name).is_file(), name
+    assert result.srt_path is not None
     assert result.srt_path.name == f"{fixture_video.stem}.ko.srt"
 
     # The deliverable parses as SRT: sequential indices, increasing non-overlapping times.

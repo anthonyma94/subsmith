@@ -22,6 +22,7 @@ import pytest
 
 from subsmith.pipeline.protocols import TranslationRequest
 from subsmith.pipeline.translate import (
+    ProviderRefusal,
     RequestFailed,
     ResponseRejected,
     chunk_segments,
@@ -295,3 +296,28 @@ def test_the_second_chunk_carries_the_previous_three_finished_lines(tmp_path: Pa
         "[en] line 9",
         "[en] line 10",
     )
+
+
+# --- a provider refusal stops the run -------------------------------------------------
+
+
+class RefusingTranslator:
+    """Refuses the first request on content policy and counts what it was asked."""
+
+    def __init__(self) -> None:
+        self.requests = 0
+
+    def translate(self, request: TranslationRequest) -> Mapping[str, object]:
+        self.requests += 1
+        raise ProviderRefusal("content_policy_violation", call="translate")
+
+
+def test_a_provider_refusal_is_not_retried_and_writes_nothing(tmp_path: Path) -> None:
+    path = tmp_path / "translated.json"
+    translator = RefusingTranslator()
+
+    with pytest.raises(ProviderRefusal):
+        run(segments(5), translator, path)
+
+    assert translator.requests == 1
+    assert not path.exists()

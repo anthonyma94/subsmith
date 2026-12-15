@@ -1,0 +1,653 @@
+"""`subsmith-cli run`: a video or a job file into the deliverables the settings select.
+
+One verb, two inputs. `run <video>` builds the job from the loaded settings file and the
+flags; `run --job <file>` reads the `job.json` contract and resolves its relative paths
+against the file's directory. Both go through the same runner, so a scripted run and a
+typed one cannot drift.
+
+The event stream is the stage list the lane specifies, printed as `<stage>: <status>` on
+stdout. Recognition runs twice inside the transcribe stage (raw, then biased by the
+glossary), and the stream names that stage once: the second pass is the same stage, not a
+second one.
+
+Exit codes are asserted here directly: 0 finished, 1 the pipeline refused the input, 2 an
+unusable job description or settings file, 4 a provider refusal on content policy, 130
+interrupted. Every seam is injectable, so no test needs a model, a socket or a media file.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+import subsmith.cli.run
+from subsmith.cli import main
+from subsmith.cli.run import build_onscreen, load_job
+from subsmith.languages import LanguageProfile, load_pair
+from subsmith.languages.profile import Codes, OnscreenOcr, PromptRules
+from subsmith.languages.profiles import REGISTRY, LanguageRegistry
+from subsmith.languages.profiles._defaults import CUE_DEFAULTS
+from subsmith.languages.tags import Tag
+from subsmith.models import ModelFiles, ModelInstall, ModelSpec
+from subsmith.onscreen import OnscreenStage
+from subsmith.pipeline.glossary import NominatedTerm
+from subsmith.pipeline.translate import ProviderRefusal
+from subsmith.pipeline.types import EngineName, JobConfig
+from tests.fakes import FakeMediaRunner, FakeNominator, FakeTranscriber, FakeTranslator
+from tests.onscreen.fakes import FakeEngine, FakeFrameSource, fragment
+
+# A complete settings file: the translate table is what a run reads once at start, and the
+# job root is redirected into the test's own tree. `engine = "off"` keeps a test that
+# forgets to inject the stage from fetching a model.
+SETTINGS = """\
+[translate]
+base_url = "https://example.test/v1"
+model = "test-model"
+api_key = "sk-test"
+
+[transcribe]
+model = "tiny"
+device = "cpu"
+
+[output]
+format = "both"
+name = "plex"
+location = "same_dir"
+target_languages = ["en"]
+
+[paths]
+job_root = "{job_root}"
+
+[onscreen]
+engine = "off"
+"""
+
+
+def write_home(tmp_path: Path, *, format: str = "both", job_root: Path | None = None) -> Path:
+    """A `--home` layout with a complete settings file, and the job root inside the tree."""
+    home = tmp_path / "home"
+    root = tmp_path / "jobs" if job_root is None else job_root
+    text = SETTINGS.format(job_root=root)
+    if format != "both":
+        text = text.replace('format = "both"', f'format = "{format}"')
+    path = home / "config" / "settings.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return home
+
+
+def write_video(tmp_path: Path, name: str = "input.mkv") -> Path:
+    path = tmp_path / name
+    path.write_bytes(b"not really media")
+    return path
+
+
+def write_job(tmp_path: Path, **overrides: object) -> tuple[Path, JobConfig]:
+    source = write_video(tmp_path)
+    fields: dict[str, object] = {
+        "input_path": source,
+        "job_dir": tmp_path / "job",
+        "source_lang": "ko",
+        "target_lang": "en",
+        "model": "tiny",
+        "device": "cpu",
+    }
+    fields.update(overrides)
+    job = JobConfig(**fields)  # type: ignore[arg-type]
+    path = tmp_path / "job.json"
+    path.write_text(json.dumps(job.to_dict()), encoding="utf-8")
+    return path, job
+
+
+def run_cli(
+    home: Path,
+    arguments: list[str],
+    capsys: pytest.CaptureFixture[str],
+    **kwargs: object,
+) -> tuple[int, str, str]:
+    """Run one `run` invocation with every seam faked, and return code, out and err."""
+    kwargs.setdefault("transcriber", FakeTranscriber())
+    kwargs.setdefault("runner", FakeMediaRunner())
+    kwargs.setdefault("translator_for", lambda target: FakeTranslator())
+    kwargs.setdefault("onscreen", OnscreenStage(engine=EngineName.OFF))
+    code = main(["--home", str(home), "run", *arguments], **kwargs)  # type: ignore[arg-type]
+    captured = capsys.readouterr()
+    return code, captured.out, captured.err
+
+
+def stages_of(out: str) -> list[str]:
+    return [line.split(":")[0] for line in out.splitlines() if line.endswith(": ok")]
+
+
+def synthetic_profile(tag: str, name: str) -> LanguageProfile:
+    """A third language for the multi-target test, built as a module would build one.
+
+    The shipped set is Korean and English; the mechanism is not limited to it, so the
+    three-target assertion runs with this profile in the same injected registry the other
+    seams come through.
+    """
+    return LanguageProfile(
+        tag=Tag(tag),
+        name=name,
+        prompt=PromptRules(target_rules=f"Write {name} subtitles plainly."),
+        cue=CUE_DEFAULTS,
+        codes=Codes(whisper=tag[:2]),
+        attribution=None,
+        onscreen=OnscreenOcr(recognisers=()),
+    )
+
+
+def three_languages() -> LanguageRegistry:
+    return LanguageRegistry.from_profiles(
+        [
+            REGISTRY.profile("ko"),
+            REGISTRY.profile("en"),
+            synthetic_profile("de", "German"),
+            synthetic_profile("fr", "French"),
+        ]
+    )
+
+
+# --- CLI12.1: `run <video>` writes the deliverables the format selects ------------------
+
+
+def test_run_a_video_writes_both_deliverables_beside_it_and_exits_zero(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+
+    code, out, err = run_cli(home, [str(video), "--source", "ko"], capsys)
+
+    assert code == 0, err
+    assert (video.parent / "input.en.srt").is_file()
+    assert (video.parent / "input.en.ass").is_file()
+    assert f"wrote {video.parent / 'input.en.srt'}" in out
+    assert f"wrote {video.parent / 'input.en.ass'}" in out
+
+
+@pytest.mark.parametrize(
+    ("format", "expected"),
+    [
+        ("srt", ["input.en.srt"]),
+        ("ass", ["input.en.ass"]),
+        ("both", ["input.en.ass", "input.en.srt"]),
+    ],
+)
+def test_the_format_setting_selects_which_deliverables_are_written(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], format: str, expected: list[str]
+) -> None:
+    home = write_home(tmp_path, format=format)
+    video = write_video(tmp_path)
+
+    code, _, err = run_cli(home, [str(video), "--source", "ko"], capsys)
+
+    assert code == 0, err
+    written = sorted(path.name for path in video.parent.glob("input.en.*"))
+    assert written == expected
+
+
+def test_run_keeps_the_working_files_in_a_job_directory_under_the_job_root(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+
+    code, _, err = run_cli(home, [str(video), "--source", "ko"], capsys)
+
+    assert code == 0, err
+    job_dirs = [path for path in (tmp_path / "jobs").iterdir() if path.is_dir()]
+    assert len(job_dirs) == 1
+    job_dir = job_dirs[0]
+    for name in ("job.json", "segments.json", "glossary.tsv", "translated.json", "cues.json"):
+        assert (job_dir / name).is_file(), name
+    assert (job_dir / "qa.json").is_file()
+
+
+def test_the_event_stream_names_each_stage_once_in_order(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+
+    code, out, err = run_cli(home, [str(video), "--source", "ko"], capsys)
+
+    assert code == 0, err
+    assert stages_of(out) == [
+        "probe",
+        "extract",
+        "transcribe",
+        "glossary",
+        "onscreen",
+        "translate",
+        "fit",
+        "write",
+    ]
+
+
+# --- CLI12.2: `run --job <file>` and its relative paths --------------------------------
+
+
+def test_run_job_resolves_a_relative_input_against_the_job_file_directory(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = write_home(tmp_path)
+    nested = tmp_path / "nested"
+    nested.mkdir()
+    (nested / "input.mkv").write_bytes(b"not really media")
+    job = JobConfig(
+        input_path=Path("input.mkv"),
+        job_dir=Path("job"),
+        source_lang="ko",
+        target_lang="en",
+        model="tiny",
+        device="cpu",
+    )
+    path = nested / "job.json"
+    path.write_text(json.dumps(job.to_dict()), encoding="utf-8")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+
+    code, _, err = run_cli(home, ["--job", str(path)], capsys)
+
+    assert code == 0, err
+    assert (nested / "input.en.srt").is_file()
+    assert not (elsewhere / "input.en.srt").exists()
+    assert (nested / "job" / "segments.json").is_file()
+
+
+def test_run_job_accepts_the_same_job_shape_as_an_in_memory_job(tmp_path: Path) -> None:
+    job = JobConfig(
+        input_path=Path("input.mkv"),
+        job_dir=Path("job"),
+        source_lang="ko",
+        target_lang="en",
+        context="a scene",
+        model="small",
+        device="cpu",
+    )
+    path = tmp_path / "job.json"
+    path.write_text(json.dumps(job.to_dict()), encoding="utf-8")
+
+    loaded = load_job(path)
+
+    assert loaded.source_lang == job.source_lang
+    assert loaded.target_lang == job.target_lang
+    assert loaded.context == job.context
+    assert loaded.model == job.model
+    assert loaded.device == job.device
+    assert loaded.input_path == (tmp_path / "input.mkv").resolve()
+    assert loaded.job_dir == (tmp_path / "job").resolve()
+
+
+def test_a_flag_overrides_the_job_file_for_one_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    path, job = write_job(tmp_path)
+    other = tmp_path / "other"
+
+    code, _, err = run_cli(
+        home, ["--job", str(path), "--context", "a scene", "--job-dir", str(other)], capsys
+    )
+
+    assert code == 0, err
+    assert (other / "job.json").is_file()
+    assert not (job.job_dir / "job.json").exists()
+    snapshot = json.loads((other / "job.json").read_text(encoding="utf-8"))
+    assert snapshot["context"] == "a scene"
+
+
+# --- CLI12.3: three targets, one transcription -----------------------------------------
+
+
+def test_three_targets_transcribe_once_and_write_one_deliverable_set_each(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+
+    code, out, err = run_cli(
+        home,
+        [
+            str(video),
+            "--source",
+            "ko",
+            "--target",
+            "en",
+            "--target",
+            "de",
+            "--target",
+            "fr",
+        ],
+        capsys,
+        registry=three_languages(),
+    )
+
+    assert code == 0, err
+    stages = stages_of(out)
+    assert stages.count("transcribe") == 1
+    for stage in ("translate", "fit", "write"):
+        assert stages.count(stage) == 3, stage
+    for tag in ("en", "de", "fr"):
+        assert (video.parent / f"input.{tag}.srt").is_file(), tag
+        assert (video.parent / f"input.{tag}.ass").is_file(), tag
+
+
+def test_each_target_gets_its_own_working_directory_in_one_job(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+
+    code, _, err = run_cli(
+        home,
+        [str(video), "--source", "ko", "--target", "en", "--target", "de"],
+        capsys,
+        registry=three_languages(),
+    )
+
+    assert code == 0, err
+    job_dir = next(path for path in (tmp_path / "jobs").iterdir() if path.is_dir())
+    for tag in ("en", "de"):
+        assert (job_dir / tag / "qa.json").is_file(), tag
+        assert (job_dir / tag / "cues.json").is_file(), tag
+
+
+# --- CLI12.5: the exit codes ------------------------------------------------------------
+
+
+def test_exit_one_when_the_pipeline_refuses_the_input(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+
+    code, _, err = run_cli(
+        home, [str(video), "--source", "ko"], capsys, transcriber=FakeTranscriber(segments=())
+    )
+
+    assert code == 1
+    assert "input.mkv" in err
+
+
+def test_exit_one_when_the_deliverable_exists_without_overwrite(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    first, _, err = run_cli(home, [str(video), "--source", "ko"], capsys)
+    assert first == 0, err
+
+    second, _, err = run_cli(home, [str(video), "--source", "ko"], capsys)
+
+    assert second == 1
+    assert "--overwrite" in err
+
+
+def test_overwrite_replaces_the_deliverable_and_keeps_the_previous_file_as_bak(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    assert run_cli(home, [str(video), "--source", "ko"], capsys)[0] == 0
+
+    code, _, err = run_cli(home, [str(video), "--source", "ko", "--overwrite"], capsys)
+
+    assert code == 0, err
+    assert (video.parent / "input.en.srt").is_file()
+    assert (video.parent / "input.en.srt.bak").is_file()
+
+
+def test_exit_two_when_the_settings_file_is_missing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = tmp_path / "home"
+    video = write_video(tmp_path)
+
+    code, _, err = run_cli(home, [str(video), "--source", "ko"], capsys)
+
+    assert code == 2
+    assert "settings.toml" in err
+
+
+def test_exit_two_when_the_job_file_is_missing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+
+    code, _, err = run_cli(home, ["--job", str(tmp_path / "nowhere.json")], capsys)
+
+    assert code == 2
+    assert "nowhere.json" in err
+
+
+def test_exit_two_when_the_job_file_misses_a_required_field(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    path, _ = write_job(tmp_path)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    del payload["source_lang"]
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    code, _, err = run_cli(home, ["--job", str(path)], capsys)
+
+    assert code == 2
+    assert "source_lang" in err
+
+
+def test_exit_two_when_the_job_file_is_not_json(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    path = tmp_path / "job.json"
+    path.write_text("{not json", encoding="utf-8")
+
+    code, _, err = run_cli(home, ["--job", str(path)], capsys)
+
+    assert code == 2
+    assert "job.json" in err
+
+
+def test_exit_two_when_a_job_file_target_has_no_shipped_profile(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    path, _ = write_job(tmp_path, target_lang="fr")
+
+    code, _, err = run_cli(home, ["--job", str(path)], capsys)
+
+    assert code == 2
+    assert "fr" in err
+
+
+def test_exit_two_when_a_target_has_no_shipped_profile(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+
+    code, _, err = run_cli(home, [str(video), "--source", "ko", "--target", "ja"], capsys)
+
+    assert code == 2
+    assert "ja" in err
+
+
+def test_exit_two_when_run_names_a_video_with_no_source_language(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+
+    code, _, err = run_cli(home, [str(video)], capsys)
+
+    assert code == 2
+    assert "--source" in err
+
+
+def test_exit_two_when_no_video_and_no_job_are_named(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+
+    code, _, err = run_cli(home, [], capsys)
+
+    assert code == 2
+    assert "--job" in err
+
+
+def test_exit_four_when_the_provider_refuses_a_request(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+
+    def refusing(target: LanguageProfile) -> FakeTranslator:
+        raise ProviderRefusal("content_policy_violation", call="translate")
+
+    code, _, err = run_cli(home, [str(video), "--source", "ko"], capsys, translator_for=refusing)
+
+    assert code == 4
+    assert "input.mkv" in err
+    assert "content_policy_violation" in err
+
+
+def test_exit_130_when_the_run_is_interrupted(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class Interrupting(FakeTranscriber):
+        def transcribe(self, *args: object, **kwargs: object) -> list:
+            raise KeyboardInterrupt
+
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+
+    code, _, err = run_cli(home, [str(video), "--source", "ko"], capsys, transcriber=Interrupting())
+
+    assert code == 130
+    assert "interrupted" in err
+    assert "Traceback" not in err
+
+
+# --- The wiring the command itself performs --------------------------------------------
+
+
+def test_the_command_wires_the_nominator_into_the_glossary(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    path, job = write_job(tmp_path)
+    nominator = FakeNominator((NominatedTerm("일찍", "early", "term"),))
+
+    code, _, err = run_cli(home, ["--job", str(path)], capsys, nominator=nominator)
+
+    assert code == 0, err
+    glossary = (job.job_dir / "glossary.tsv").read_text(encoding="utf-8-sig")
+    assert "일찍\tearly\tterm" in glossary
+
+
+def test_the_report_carries_the_provider_the_onscreen_engine_ran_on(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    path, job = write_job(tmp_path)
+    stage = OnscreenStage(
+        engine=EngineName.LOCAL,
+        ocr=FakeEngine({2000: (fragment("구독과 좋아요"),)}, provider="cuda"),
+        frames=FakeFrameSource(),
+    )
+
+    code, _, err = run_cli(home, ["--job", str(path)], capsys, onscreen=stage)
+
+    assert code == 0, err
+    report = json.loads((job.job_dir / "qa.json").read_text(encoding="utf-8"))
+    assert report["onscreen"]["provider"] == "cuda"
+    assert report["onscreen"]["cards"] == 1
+
+
+def test_the_command_states_what_it_installed(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    det, rec, config = (
+        ModelSpec(
+            sha256="0" * 64,
+            size=10,
+            filename=name,
+            url=f"https://example.invalid/{name}",
+            model=model,
+            variant="mobile",
+            role=role,
+        )
+        for name, model, role in (
+            ("det.onnx", "ppocrv5_mobile_det", "det"),
+            ("rec.onnx", "korean_mobile", "rec"),
+            ("rec.yml", "korean_mobile", "rec-config"),
+        )
+    )
+    files = ModelFiles(directory=tmp_path / "models", det=det, rec=rec, config=config)
+    monkeypatch.setattr(
+        subsmith.cli.run, "resolve_for_pair", lambda pair, **kw: ModelInstall(files, (rec,))
+    )
+    monkeypatch.setattr(
+        subsmith.cli.run.OnnxOcrEngine,
+        "for_language",
+        staticmethod(lambda *args, **kwargs: FakeEngine()),
+    )
+    _, job = write_job(tmp_path)
+
+    stage = build_onscreen(load_pair("ko", "en"), job)
+
+    out = capsys.readouterr().out
+    assert "already installed det.onnx" in out
+    assert "installed rec.onnx" in out
+    assert "already installed rec.yml" in out
+    assert stage.engine == EngineName.LOCAL
+
+
+def test_the_job_snapshot_records_the_resolved_job(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    path, job = write_job(tmp_path)
+
+    code, _, err = run_cli(home, ["--job", str(path), "--overwrite"], capsys)
+
+    assert code == 0, err
+    snapshot = json.loads((job.job_dir / "job.json").read_text(encoding="utf-8"))
+    assert snapshot["source_lang"] == "ko"
+    assert snapshot["target_lang"] == "en"
+    assert "overwrite" not in snapshot
+
+
+def test_a_job_file_inside_its_job_directory_is_not_rewritten(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    source = write_video(tmp_path)
+    path = tmp_path / "job.json"
+    path.write_text(
+        json.dumps(
+            {
+                "input_path": "input.mkv",
+                "job_dir": ".",
+                "source_lang": "ko",
+                "target_lang": "en",
+                "model": "tiny",
+                "device": "cpu",
+            }
+        ),
+        encoding="utf-8",
+    )
+    original = path.read_text(encoding="utf-8")
+
+    code, _, err = run_cli(home, ["--job", str(path)], capsys)
+
+    assert code == 0, err
+    assert path.read_text(encoding="utf-8") == original
+    assert (source.parent / "input.en.srt").is_file()

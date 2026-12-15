@@ -1,0 +1,425 @@
+"""`subsmith-cli run`: a video or a job file into the deliverables the settings select.
+
+`run <video>` builds a job from the settings file loaded once at start and the flags on the
+command line; `run --job <file>` keeps the `job.json` contract and resolves relative paths
+against the file's directory. Both go through one runner, so a scripted run and a typed one
+cannot drift.
+
+Exit codes follow the check script's contract: 0 the job finished, 1 the pipeline refused
+the input (no audio, no speech, an existing file without `--overwrite`), 2 the job
+description or the settings cannot be used, 4 the provider refused a request on content
+policy, 130 interrupted.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
+from pathlib import Path
+
+from subsmith.languages import LanguagePair, LanguageRegistry, ProfileError
+from subsmith.languages.profile import (
+    CueSettings,
+    LanguageProfile,
+    require_role_fragments,
+)
+from subsmith.languages.profiles import REGISTRY
+from subsmith.models import ModelError, prefer_server, resolve_for_pair
+from subsmith.onscreen.frames import FfmpegFrameSource
+from subsmith.onscreen.onnx_engine import OnnxOcrEngine
+from subsmith.onscreen.run import OnscreenError, OnscreenStage
+from subsmith.paths import (
+    AppPaths,
+    app_paths,
+    configure_model_cache,
+    new_job_id,
+    resolve_user_path,
+)
+from subsmith.pipeline.ass import AssError, AssExistsError
+from subsmith.pipeline.cues import FitError
+from subsmith.pipeline.glossary import GlossaryError
+from subsmith.pipeline.ingest import IngestError, Runner
+from subsmith.pipeline.openai_client import (
+    OpenAIChatClient,
+    OpenAITermNominator,
+    OpenAITranslator,
+    chat_client_from_settings,
+)
+from subsmith.pipeline.output import OutputError
+from subsmith.pipeline.protocols import TermNominator, Transcriber, Translator
+from subsmith.pipeline.run import (
+    Deliverables,
+    RunError,
+    StageCallback,
+    run_targets,
+)
+from subsmith.pipeline.srt import SrtError, SrtExistsError
+from subsmith.pipeline.transcribe import FasterWhisperTranscriber, TranscriptionError
+from subsmith.pipeline.translate import ProviderRefusal, TranslationError
+from subsmith.pipeline.types import EngineName, FieldError, JobConfig
+from subsmith.settings import Settings, SettingsError, load_settings
+
+# Everything the pipeline itself can refuse: exit 1 with the reason, never a traceback.
+PIPELINE_ERRORS = (
+    RunError,
+    IngestError,
+    OnscreenError,
+    SrtError,
+    AssError,
+    TranslationError,
+    OutputError,
+    FitError,
+    GlossaryError,
+    TranscriptionError,
+)
+
+# What `output.format` selects, in the order the files are written.
+FORMAT_FILES: dict[str, tuple[str, ...]] = {
+    "both": ("srt", "ass"),
+    "srt": ("srt",),
+    "ass": ("ass",),
+}
+
+TranslatorFactory = Callable[[LanguageProfile], Translator]
+
+
+class ConfigurationError(Exception):
+    """The command cannot use the job description or the settings file."""
+
+
+def load_job(path: Path) -> JobConfig:
+    """Read `job.json` and validate it, naming the file and the field that is wrong.
+
+    A relative `input_path` or `job_dir` is resolved against the directory holding the
+    file, never the process working directory, so `subsmith-cli run --job` behaves the same
+    from a cron entry and from a shell.
+    """
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as error:
+        raise ConfigurationError(f"cannot read the job description {path}: {error}") from error
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise ConfigurationError(f"{path} is not valid JSON: {error.msg}") from error
+    if not isinstance(payload, dict):
+        raise ConfigurationError(f"{path} must hold a JSON object, got {type(payload).__name__}")
+    try:
+        job = JobConfig.from_dict(payload)
+    except FieldError as error:
+        raise ConfigurationError(f"{path}: {error}") from error
+    try:
+        return replace(
+            job,
+            input_path=resolve_user_path(job.input_path, path.parent),
+            job_dir=resolve_user_path(job.job_dir, path.parent),
+        )
+    except (OSError, RuntimeError, ValueError) as error:
+        raise ConfigurationError(f"{path}: cannot resolve a path: {error}") from error
+
+
+def build_onscreen(
+    pair: LanguagePair, job: JobConfig, paths: AppPaths | None = None
+) -> OnscreenStage:
+    """The local on-screen stage for one job, after stating what it installed.
+
+    The pair names the models and this machine picks the variant, so nothing here asks the
+    user to choose or fetch a file; each pinned file gets one line saying whether this run
+    wrote it. `paths` is the resolved app layout, so `--home` puts the models where the rest
+    of the run keeps its state. The frame source decodes stills from the job's own video.
+    """
+    layout = paths if paths is not None else app_paths()
+    try:
+        resolved = resolve_for_pair(pair, directory=layout.models)
+        ocr = OnnxOcrEngine.for_language(
+            pair.source.tag, files=resolved.files, server=prefer_server()
+        )
+        stage = OnscreenStage(
+            engine=EngineName.LOCAL,
+            ocr=ocr,
+            frames=FfmpegFrameSource(job.input_path),
+        )
+    except (ModelError, OnscreenError) as error:
+        raise ConfigurationError(str(error)) from error
+    for line in resolved.lines():
+        print(line)
+    return stage
+
+
+def _translator_factory(client: OpenAIChatClient, source: LanguageProfile) -> TranslatorFactory:
+    """One translator per target, over the single client the settings file built."""
+
+    def build(target: LanguageProfile) -> Translator:
+        return OpenAITranslator(client=client, source=source, target=target)
+
+    return build
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="subsmith-cli run",
+        description="Turn one or more videos into translated subtitles without a window.",
+    )
+    parser.add_argument("videos", nargs="*", type=Path, help="one or more video files")
+    parser.add_argument("--job", type=Path, help="run from a job.json instead of a video")
+    parser.add_argument("--source", help="source language tag")
+    parser.add_argument(
+        "--target",
+        action="append",
+        default=[],
+        metavar="TAG",
+        help="target language tag; repeat for several targets",
+    )
+    parser.add_argument("--context", help="scene context for the translator")
+    parser.add_argument("--job-dir", type=Path, help="directory for this job's working files")
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="replace an existing deliverable, keeping the previous file as .bak",
+    )
+    return parser
+
+
+def _stage_printer() -> StageCallback:
+    """The event stream: one `transcribe` line, three `translate`/`fit`/`write` for three.
+
+    Recognition runs twice inside the transcribe stage (raw, then biased by the glossary).
+    The lane's stream names that stage once, so the glossary-biased pass is reported under
+    the same stage rather than as a second one.
+    """
+    seen_transcribe = False
+
+    def report(stage: str, status: str) -> None:
+        nonlocal seen_transcribe
+        if stage == "transcribe":
+            if seen_transcribe:
+                return
+            seen_transcribe = True
+        print(f"{stage}: {status}")
+
+    return report
+
+
+def _cue_for(settings: Settings, target: LanguageProfile) -> CueSettings:
+    """The cue numbers for one target: its language table's when the file has one.
+
+    The settings object seeds each language table from the shipped profile, so a target
+    with no table of its own (a profile from an injected registry in a test) keeps the
+    numbers its own profile declares.
+    """
+    if target.tag in settings.language:
+        return settings.cue_for(target.tag)
+    return target.cue
+
+
+def _deliverables(settings: Settings, video: Path) -> Deliverables:
+    """The directory and the files `[output]` selects for one video."""
+    directory = video.parent / "Subs" if settings.output.location == "subs_folder" else video.parent
+    return Deliverables(directory=directory, formats=FORMAT_FILES[settings.output.format])
+
+
+def _job_from_settings(options: argparse.Namespace, settings: Settings, video: Path) -> JobConfig:
+    """Build a job for one video from the settings file and the flags of this invocation."""
+    if not options.source:
+        raise ConfigurationError(
+            "--source <tag> is required to run a video: the settings file has no source"
+            " language key, and the job must know what is spoken"
+        )
+    targets = list(options.target) or [str(tag) for tag in settings.output.target_languages]
+    if not targets:
+        raise ConfigurationError("no target language: pass --target or set output.target_languages")
+    if options.job_dir is not None:
+        directory = resolve_user_path(options.job_dir, Path.cwd())
+    else:
+        directory = resolve_user_path(settings.paths.job_root, Path.cwd()) / new_job_id()
+    try:
+        return JobConfig(
+            input_path=resolve_user_path(video, Path.cwd()),
+            job_dir=directory,
+            source_lang=options.source,
+            target_lang=targets[0],
+            context=options.context or "",
+            model=settings.transcribe.model,
+            device=settings.transcribe.device,
+            overwrite=bool(options.overwrite),
+        )
+    except FieldError as error:
+        raise ConfigurationError(str(error)) from error
+
+
+def _job_from_file(options: argparse.Namespace) -> tuple[JobConfig, list[str], str]:
+    """Read `--job <file>` and apply the flags of this invocation over it."""
+    job = load_job(options.job)
+    source = options.source or job.source_lang
+    targets = list(options.target) or [job.target_lang]
+    fields: dict[str, object] = {"source_lang": source, "target_lang": targets[0]}
+    if options.context is not None:
+        fields["context"] = options.context
+    if options.job_dir is not None:
+        fields["job_dir"] = resolve_user_path(options.job_dir, Path.cwd())
+    if options.overwrite:
+        fields["overwrite"] = True
+    return replace(job, **fields), targets, source  # type: ignore[arg-type]
+
+
+def _execute(
+    job: JobConfig,
+    *,
+    source_tag: str,
+    target_tags: Sequence[str],
+    settings: Settings,
+    paths: AppPaths,
+    options: argparse.Namespace,
+    registry: LanguageRegistry,
+    transcriber: Transcriber | None,
+    translator_for: TranslatorFactory | None,
+    nominator: TermNominator | None,
+    runner: Runner | None,
+    onscreen: OnscreenStage | None,
+) -> list[Path]:
+    """Resolve the languages, wire the stages and run one job into its deliverables."""
+    source = registry.profile(source_tag)
+    targets = [registry.profile(tag) for tag in target_tags]
+    for target in targets:
+        require_role_fragments(LanguagePair(source=source, target=target))
+
+    if transcriber is not None:
+        engine = transcriber
+    else:
+        configure_model_cache(paths)
+        engine = FasterWhisperTranscriber(job.model, device=job.device)
+    if translator_for is None:
+        client = chat_client_from_settings(settings.translate)
+        translator_for = _translator_factory(client, source)
+        if nominator is None:
+            nominator = OpenAITermNominator(client=client, source=source)
+    # Last of the wiring, so a run that a setting already refuses pays for no model set.
+    if onscreen is None:
+        onscreen = build_onscreen(LanguagePair(source=source, target=targets[0]), job, paths)
+    try:
+        result = run_targets(
+            job,
+            source=source,
+            targets=targets,
+            transcriber=engine,
+            translator_for=translator_for,
+            nominator=nominator,
+            cue_for=lambda target: _cue_for(settings, target),
+            runner=runner,
+            on_stage=_stage_printer(),
+            onscreen=onscreen,
+            source_path=options.job,
+            deliverables=_deliverables(settings, job.input_path),
+        )
+    except ProviderRefusal as refusal:
+        raise ProviderRefusal(
+            f"the provider refused a {refusal.call or 'translation'} request for"
+            f" {job.input_path}: {refusal}",
+            call=refusal.call,
+        ) from refusal
+    return list(result.deliverables)
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    paths: AppPaths,
+    environ: Mapping[str, str] | None = None,
+    transcriber: Transcriber | None = None,
+    translator_for: TranslatorFactory | None = None,
+    nominator: TermNominator | None = None,
+    runner: Runner | None = None,
+    onscreen: OnscreenStage | None = None,
+    registry: LanguageRegistry = REGISTRY,
+) -> int:
+    """Run `run` and return the exit code the lane maps.
+
+    The seams are injectable so the wiring itself is testable without a model, a socket or
+    a media file; `settings` is always the real loader over `paths.settings`.
+    """
+    try:
+        options = _parser().parse_args(list(sys.argv[1:] if argv is None else argv))
+    except SystemExit as exit_request:  # argparse already printed the usage problem
+        return int(exit_request.code or 0)
+    try:
+        return _run(
+            options,
+            paths=paths,
+            environ=environ,
+            transcriber=transcriber,
+            translator_for=translator_for,
+            nominator=nominator,
+            runner=runner,
+            onscreen=onscreen,
+            registry=registry,
+        )
+    except (ConfigurationError, SettingsError, ProfileError, FieldError) as error:
+        print(f"subsmith-cli: {error}", file=sys.stderr)
+        return 2
+    except ProviderRefusal as error:
+        print(f"subsmith-cli: {error}", file=sys.stderr)
+        return 4
+    except (SrtExistsError, AssExistsError) as error:
+        print(
+            f"subsmith-cli: {error.path} already exists; pass --overwrite to replace it",
+            file=sys.stderr,
+        )
+        return 1
+    except PIPELINE_ERRORS as error:
+        print(f"subsmith-cli: {error}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("subsmith-cli: interrupted", file=sys.stderr)
+        return 130
+
+
+def _run(
+    options: argparse.Namespace,
+    *,
+    paths: AppPaths,
+    environ: Mapping[str, str] | None,
+    transcriber: Transcriber | None,
+    translator_for: TranslatorFactory | None,
+    nominator: TermNominator | None,
+    runner: Runner | None,
+    onscreen: OnscreenStage | None,
+    registry: LanguageRegistry,
+) -> int:
+    if options.job is not None and options.videos:
+        raise ConfigurationError("give either a video or --job <file>, not both")
+    if options.job is None and not options.videos:
+        raise ConfigurationError("name a video or --job <file>")
+    settings = load_settings(paths.settings, environ=environ)
+    jobs: list[tuple[JobConfig, str, list[str]]] = []
+    if options.job is not None:
+        job, targets, source = _job_from_file(options)
+        jobs.append((job, source, targets))
+    else:
+        for video in options.videos:
+            job = _job_from_settings(options, settings, video)
+            targets = list(options.target) or [str(tag) for tag in settings.output.target_languages]
+            jobs.append((job, job.source_lang, targets))
+    for job, source, targets in jobs:
+        written = _execute(
+            job,
+            source_tag=source,
+            target_tags=targets,
+            settings=settings,
+            paths=paths,
+            options=options,
+            registry=registry,
+            transcriber=transcriber,
+            translator_for=translator_for,
+            nominator=nominator,
+            runner=runner,
+            onscreen=onscreen,
+        )
+        for deliverable in written:
+            print(f"wrote {deliverable}")
+    return 0
+
+
+__all__ = ["ConfigurationError", "build_onscreen", "load_job", "main"]
