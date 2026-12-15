@@ -44,14 +44,26 @@ def stream(
     start: str | None = "0.000000",
     duration: str | None = None,
     language: str | None = None,
+    language_ietf: str | None = None,
+    title: str | None = None,
+    disposition: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     raw: dict[str, Any] = {"index": index, "codec_type": codec_type, "codec_name": codec_name}
     if start is not None:
         raw["start_time"] = start
     if duration is not None:
         raw["duration"] = duration
+    tags: dict[str, str] = {}
     if language is not None:
-        raw["tags"] = {"language": language}
+        tags["language"] = language
+    if language_ietf is not None:
+        tags["language_ietf"] = language_ietf
+    if title is not None:
+        tags["title"] = title
+    if tags:
+        raw["tags"] = tags
+    if disposition is not None:
+        raw["disposition"] = disposition
     return raw
 
 
@@ -243,6 +255,200 @@ def test_probe_marks_image_subtitle_tracks_unusable(tmp_path: Path) -> None:
         (4, "dvd_subtitle"),
     ]
     assert [s.index for s in probe.usable_subtitle_streams] == [2]
+
+
+# --- stream markers: language tags, title and disposition flags -----------------------
+
+
+@pytest.mark.parametrize(
+    ("raw_stream", "expected"),
+    [
+        (
+            stream(
+                2,
+                "subtitle",
+                "subrip",
+                language="kor",
+                language_ietf="ko-KR",
+                title="Korean (Forced)",
+                disposition={"forced": 1, "comment": 0},
+            ),
+            ("ko-KR", "kor", "Korean (Forced)", True, False),
+        ),
+        (
+            stream(
+                3,
+                "subtitle",
+                "hdmv_pgs_subtitle",
+                language="eng",
+                title="English Commentary",
+                disposition={"forced": 0, "comment": 1},
+            ),
+            (None, "eng", "English Commentary", False, True),
+        ),
+        (
+            stream(4, "subtitle", "subrip"),
+            (None, None, None, False, False),
+        ),
+    ],
+    ids=["ietf-tag-and-forced", "commentary", "unmarked"],
+)
+def test_probe_records_a_subtitle_streams_marker_fields(
+    tmp_path: Path,
+    raw_stream: dict[str, Any],
+    expected: tuple[str | None, str | None, str | None, bool, bool],
+) -> None:
+    runner = FakeRunner(ok(payload(streams=[stream(1, "audio", "aac"), raw_stream])))
+    source, _ = prober(tmp_path)
+
+    probe = probe_media(source, runner)
+
+    track = probe.subtitle_streams[0]
+    assert (
+        track.language_ietf,
+        track.language,
+        track.title,
+        track.forced,
+        track.commentary,
+    ) == expected
+
+
+def test_probe_reads_marker_tags_whatever_case_the_muxer_wrote_them_in(tmp_path: Path) -> None:
+    # The Matroska muxer upper-cases metadata keys, so ffmpeg-written tags arrive as
+    # `LANGUAGE_IETF` and an exact-case lookup finds nothing.
+    raw = payload(
+        streams=[
+            stream(1, "audio", "aac"),
+            {
+                "index": 2,
+                "codec_type": "subtitle",
+                "codec_name": "subrip",
+                "tags": {
+                    "LANGUAGE": "kor",
+                    "LANGUAGE_IETF": "ko-KR",
+                    "TITLE": "Korean (Forced)",
+                },
+            },
+        ]
+    )
+    runner = FakeRunner(ok(raw))
+    source, _ = prober(tmp_path)
+
+    track = probe_media(source, runner).subtitle_streams[0]
+
+    assert (track.language_ietf, track.language, track.title) == (
+        "ko-KR",
+        "kor",
+        "Korean (Forced)",
+    )
+
+
+@pytest.mark.parametrize("tag_key", ["language_ietf", "language_bcp47", "locale"])
+def test_probe_reads_the_ietf_tag_under_each_muxer_tag_name(tmp_path: Path, tag_key: str) -> None:
+    raw = payload(
+        streams=[
+            stream(1, "audio", "aac"),
+            {
+                "index": 2,
+                "codec_type": "subtitle",
+                "codec_name": "mov_text",
+                "tags": {"language": "ko", tag_key: "ko-KR"},
+            },
+        ]
+    )
+    runner = FakeRunner(ok(raw))
+    source, _ = prober(tmp_path)
+
+    assert probe_media(source, runner).subtitle_streams[0].language_ietf == "ko-KR"
+
+
+def test_probe_reads_an_mp4_tracks_title_from_the_name_tag(tmp_path: Path) -> None:
+    # ffprobe reports a `mov_text` track's title as `tags.name`, with no `title` tag.
+    raw = payload(
+        streams=[
+            stream(1, "audio", "aac"),
+            {
+                "index": 2,
+                "codec_type": "subtitle",
+                "codec_name": "mov_text",
+                "tags": {
+                    "language": "eng",
+                    "handler_name": "SubtitleHandler",
+                    "name": "English SDH",
+                },
+            },
+        ]
+    )
+    runner = FakeRunner(ok(raw))
+    source, _ = prober(tmp_path)
+
+    track = probe_media(source, runner).subtitle_streams[0]
+
+    assert (track.language, track.title) == ("eng", "English SDH")
+
+
+def test_probe_keeps_the_title_tag_when_the_container_writes_both_tags(tmp_path: Path) -> None:
+    raw = payload(
+        streams=[
+            stream(1, "audio", "aac"),
+            {
+                "index": 2,
+                "codec_type": "subtitle",
+                "codec_name": "mov_text",
+                "tags": {"language": "eng", "title": "English SDH", "name": "SubtitleHandler"},
+            },
+        ]
+    )
+    runner = FakeRunner(ok(raw))
+    source, _ = prober(tmp_path)
+
+    assert probe_media(source, runner).subtitle_streams[0].title == "English SDH"
+
+
+def test_probe_json_records_each_subtitle_streams_marker_fields(tmp_path: Path) -> None:
+    raw = payload(
+        streams=[
+            stream(0, "audio", "aac"),
+            stream(
+                1,
+                "subtitle",
+                "subrip",
+                language="kor",
+                language_ietf="ko-KR",
+                title="Korean",
+                disposition={"forced": 1, "comment": 0},
+            ),
+            stream(
+                2,
+                "subtitle",
+                "subrip",
+                language="eng",
+                title="English Commentary",
+                disposition={"forced": 0, "comment": 1},
+            ),
+        ]
+    )
+    runner = FakeRunner(ok(raw), ok(wav_payload()), ok(wav_payload()))
+    source, job_dir = prober(tmp_path)
+
+    ingest(source, job_dir, runner=runner)
+
+    stored = json.loads((job_dir / "probe.json").read_text(encoding="utf-8"))
+    tracks = [entry for entry in stored["streams"] if entry["codec_type"] == "subtitle"]
+    assert [
+        (
+            entry["index"],
+            entry["language_ietf"],
+            entry["language"],
+            entry["title"],
+            entry["forced"],
+            entry["commentary"],
+        )
+        for entry in tracks
+    ] == [
+        (1, "ko-KR", "kor", "Korean", True, False),
+        (2, None, "eng", "English Commentary", False, True),
+    ]
 
 
 # --- refusals -------------------------------------------------------------------------
@@ -527,6 +733,127 @@ def test_a_real_mkv_lists_its_text_subtitle_track(subtitled_media: Path, tmp_pat
     assert [(s.index, s.codec_name, s.language) for s in result.probe.subtitle_streams] == [
         (1, "subrip", "kor")
     ]
+
+
+@pytest.fixture(scope="session")
+def marked_tracks_media(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Two subtitle tracks: one titled and forced, one titled commentary."""
+    directory = tmp_path_factory.mktemp("marked-tracks-media")
+    srt = directory / "subs.srt"
+    srt.write_text("1\n00:00:00,100 --> 00:00:01,000\nhello\n\n", encoding="utf-8")
+    path = directory / "marked.mkv"
+    run_ffmpeg(
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:duration=2",
+        "-i",
+        str(srt),
+        "-i",
+        str(srt),
+        "-map",
+        "0:a",
+        "-map",
+        "1:0",
+        "-map",
+        "2:0",
+        "-c:a",
+        "pcm_s16le",
+        "-c:s",
+        "srt",
+        "-metadata:s:s:0",
+        "language=kor",
+        "-metadata:s:s:0",
+        "language_ietf=ko-KR",
+        "-metadata:s:s:0",
+        "title=Korean (Forced)",
+        "-disposition:s:0",
+        "forced",
+        "-metadata:s:s:1",
+        "language=eng",
+        "-metadata:s:s:1",
+        "title=English Commentary",
+        "-disposition:s:1",
+        "comment",
+        str(path),
+    )
+    return path
+
+
+@pytest.mark.slow
+def test_a_real_mkv_records_its_subtitle_track_markers(
+    marked_tracks_media: Path, tmp_path: Path
+) -> None:
+    result = ingest(marked_tracks_media, tmp_path / "job")
+
+    assert [
+        (
+            track.index,
+            track.language,
+            track.language_ietf,
+            track.title,
+            track.forced,
+            track.commentary,
+        )
+        for track in result.probe.subtitle_streams
+    ] == [
+        (1, "kor", "ko-KR", "Korean (Forced)", True, False),
+        (2, "eng", None, "English Commentary", False, True),
+    ]
+
+
+@pytest.fixture(scope="session")
+def titled_mp4_media(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """An MP4 with one `mov_text` subtitle track titled through the container."""
+    directory = tmp_path_factory.mktemp("mp4-subtitle-media")
+    srt = directory / "subs.srt"
+    srt.write_text("1\n00:00:00,100 --> 00:00:01,000\nhello\n\n", encoding="utf-8")
+    path = directory / "titled.mp4"
+    run_ffmpeg(
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:duration=2",
+        "-i",
+        str(srt),
+        "-map",
+        "0:a",
+        "-map",
+        "1:0",
+        "-c:a",
+        "aac",
+        "-c:s",
+        "mov_text",
+        "-metadata:s:s:0",
+        "language=eng",
+        "-metadata:s:s:0",
+        "title=English SDH",
+        str(path),
+    )
+    return path
+
+
+@pytest.mark.slow
+def test_a_real_mp4_records_the_title_ffprobe_reports_as_the_name_tag(
+    titled_mp4_media: Path, tmp_path: Path
+) -> None:
+    # ffprobe exposes an MP4 track's `name` tag only from version 8.1 onward: 8.0.1, the
+    # Ubuntu CI runner's ffmpeg, reports `handler_name` and `language` for the same file.
+    # The title therefore follows what the running ffprobe reported, never `handler_name`.
+    reported = probe_json(titled_mp4_media)
+    subtitle_tags = next(
+        stream.get("tags", {})
+        for stream in reported["streams"]
+        if stream.get("codec_type") == "subtitle"
+    )
+    expected_title = subtitle_tags.get("name")
+    assert expected_title in (None, "English SDH")
+
+    result = ingest(titled_mp4_media, tmp_path / "job")
+
+    assert [
+        (track.codec_name, track.language, track.title) for track in result.probe.subtitle_streams
+    ] == [("mov_text", "eng", expected_title)]
 
 
 @pytest.mark.slow

@@ -383,6 +383,12 @@ class Stream:
 
     `usable` is False for a subtitle stream the pipeline will not read, which in v1 means
     every image-based track (PGS, VobSub). Such a track is still listed.
+
+    The marker fields are what the skip rule reads to decide whether a track already
+    satisfies a target: the muxer's BCP 47 tag when ffprobe reported one, the legacy
+    `language` code, the track title, and the two dispositions that mean the track is not
+    the whole dialogue (a forced track carries only foreign lines, a commentary carries the
+    talk over the film). An untracked stream carries none of them.
     """
 
     index: int
@@ -391,6 +397,10 @@ class Stream:
     language: str | None = None
     start_time_ms: int = 0
     usable: bool = True
+    language_ietf: str | None = None
+    title: str | None = None
+    forced: bool = False
+    commentary: bool = False
 
     def __post_init__(self) -> None:
         _ms(self.index, "stream.index")
@@ -398,9 +408,15 @@ class Stream:
         _code(self.codec_name, "stream.codec_name")
         if self.language is not None:
             _code(self.language, "stream.language")
+        if self.language_ietf is not None:
+            _code(self.language_ietf, "stream.language_ietf")
+        if self.title is not None:
+            _text(self.title, "stream.title")
         _int(self.start_time_ms, "stream.start_time_ms")
-        if not isinstance(self.usable, bool):
-            raise FieldError(f"stream.usable must be a bool, got {type(self.usable).__name__}")
+        for name in ("usable", "forced", "commentary"):
+            flag = getattr(self, name)
+            if not isinstance(flag, bool):
+                raise FieldError(f"stream.{name} must be a bool, got {type(flag).__name__}")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -408,15 +424,30 @@ class Stream:
             "codec_type": self.codec_type,
             "codec_name": self.codec_name,
             "language": self.language,
+            "language_ietf": self.language_ietf,
+            "title": self.title,
             "start_time_ms": self.start_time_ms,
             "usable": self.usable,
+            "forced": self.forced,
+            "commentary": self.commentary,
         }
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any], where: str = "stream") -> Stream:
         _reject_unknown(
             data,
-            ("index", "codec_type", "codec_name", "language", "start_time_ms", "usable"),
+            (
+                "index",
+                "codec_type",
+                "codec_name",
+                "language",
+                "language_ietf",
+                "title",
+                "start_time_ms",
+                "usable",
+                "forced",
+                "commentary",
+            ),
             where,
         )
         return cls(
@@ -426,6 +457,10 @@ class Stream:
             language=data.get("language"),
             start_time_ms=data.get("start_time_ms", 0),
             usable=data.get("usable", True),
+            language_ietf=data.get("language_ietf"),
+            title=data.get("title"),
+            forced=data.get("forced", False),
+            commentary=data.get("commentary", False),
         )
 
 
