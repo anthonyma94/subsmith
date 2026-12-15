@@ -90,6 +90,12 @@ def test_include_star_selects_one_level_and_globstar_selects_the_root_and_tree(
     }
 
 
+def test_a_missing_globstar_root_selects_nothing_like_the_bare_spelling(tmp_path: Path) -> None:
+    missing = tmp_path / "no-such-library"
+    assert select([compile_pattern(f"{missing}/**")]).paths == ()
+    assert select([compile_pattern(str(missing))]).paths == ()
+
+
 def test_a_directory_pattern_selects_its_entries_and_not_the_directory(tmp_path: Path) -> None:
     tv = tree(tmp_path)
     selection = select([compile_pattern(str(tv / "season"))])

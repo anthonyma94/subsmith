@@ -551,10 +551,11 @@ Where: `models.toml`, `src/subsmith/model_lock.py`, `src/subsmith/models.py`
 ## watch
 
 One run of the directory watcher: `watch.include` plus the paths given on the command line,
-matched against the tree by globs in which `*` stays inside one segment and never reaches a
-leading dot, `**` as a whole segment crosses separators and matches zero or more segments, a
-bare directory selects its immediate entries rather than the directory node, and a trailing
-`**` therefore also selects its own root. An exclude wins over an include, and an excluded
+matched against the tree by globs in which `*` stays inside one segment, `**` as a whole
+segment crosses separators and matches zero or more segments, neither reaches or crosses a
+segment starting with a dot, a bare directory selects its immediate entries rather than the
+directory node, and a trailing `**` therefore also selects its own root when that root
+exists as a directory. An exclude wins over an include, and an excluded
 directory is pruned with its subtree and logged once. Include patterns must be absolute;
 relative excludes (the shipped defaults are relative) are anchored at each watched root.
 Every include root is tested against the excludes anchored at the root and at every ancestor

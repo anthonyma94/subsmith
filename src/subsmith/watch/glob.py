@@ -3,9 +3,10 @@
 A pattern is absolute (or is anchored to a watched root, for an exclude) and is reduced
 to its static root, the longest leading path with no wildcard, and a tail of segments.
 `/media/tv` has an empty tail and selects the entries one level inside it; `/media/tv/**`
-selects the root itself and everything below it at any depth. Only `*` and `**` are special:
-`*` matches inside one segment and does not reach a leading dot, and `**` as a whole segment
-matches zero or more segments, so a trailing `**` also matches its own root.
+selects the root itself and non-hidden entries below it at any depth. Only `*` and `**` are
+special: `*` matches inside one segment, and `**` as a whole segment crosses separators and
+matches zero or more segments, so a trailing `**` also matches its own root; neither reaches
+or crosses a segment starting with a dot.
 """
 
 from __future__ import annotations
@@ -181,7 +182,7 @@ def select(
             if refused.is_dir() and not refused.is_symlink():
                 _prune(refused, pruned, on_prune)
             continue
-        if include.matches(include.root):
+        if include.root.is_dir() and include.matches(include.root):
             selected.setdefault(include.root)
         if include.root.is_file():
             selected.setdefault(include.root)
