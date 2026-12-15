@@ -352,6 +352,7 @@ def _parse_probe(
                 usable=usable,
                 forced=_flag(raw, "forced"),
                 commentary=_flag(raw, "comment"),
+                attached_pic=_flag(raw, "attached_pic"),
             )
         )
 
