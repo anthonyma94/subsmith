@@ -1,0 +1,155 @@
+"""Watch globs: `*` stops at a separator, `**` crosses it, and selection is depth-bounded.
+
+W13.1: `/media/tv` selects one level and `/media/tv/**` selects the tree; a pattern with
+no `**` never matches a grandchild. Only `*` and `**` are special, matching is
+case-sensitive, and `*` does not reach a leading dot.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from subsmith.watch.glob import compile_pattern, select
+
+
+def tree(tmp_path: Path) -> Path:
+    tv = tmp_path / "tv"
+    (tv / "season" / "deep").mkdir(parents=True)
+    (tv / "show1.mkv").write_bytes(b"")
+    (tv / "show1.en.srt").write_bytes(b"")
+    (tv / "season" / "ep1.mkv").write_bytes(b"")
+    (tv / "season" / "deep" / "ep2.mkv").write_bytes(b"")
+    return tv
+
+
+def test_a_bare_directory_selects_one_level_and_never_a_grandchild(tmp_path: Path) -> None:
+    tv = tree(tmp_path)
+    pattern = compile_pattern(str(tv))
+    assert pattern.matches(tv / "show1.mkv")
+    assert pattern.matches(tv / "season")
+    assert not pattern.matches(tv)
+    assert not pattern.matches(tv / "season" / "ep1.mkv")
+
+
+def test_globstar_selects_the_tree_below_the_root(tmp_path: Path) -> None:
+    tv = tree(tmp_path)
+    pattern = compile_pattern(f"{tv}/**")
+    assert pattern.matches(tv / "show1.mkv")
+    assert pattern.matches(tv / "season")
+    assert pattern.matches(tv / "season" / "deep" / "ep2.mkv")
+    assert not pattern.matches(tv)
+
+
+def test_a_star_segment_never_matches_a_grandchild(tmp_path: Path) -> None:
+    tv = tree(tmp_path)
+    pattern = compile_pattern(f"{tv}/*.mkv")
+    assert pattern.matches(tv / "show1.mkv")
+    assert not pattern.matches(tv / "show1.en.srt")
+    assert not pattern.matches(tv / "season" / "ep1.mkv")
+    recursive = compile_pattern(f"{tv}/**/*.mkv")
+    assert recursive.matches(tv / "show1.mkv")
+    assert recursive.matches(tv / "season" / "ep1.mkv")
+    assert recursive.matches(tv / "season" / "deep" / "ep2.mkv")
+
+
+def test_star_never_reaches_a_leading_dot(tmp_path: Path) -> None:
+    tv = tree(tmp_path)
+    (tv / ".hidden.mkv").write_bytes(b"")
+    (tv / ".cache").mkdir()
+    (tv / ".cache" / "ep3.mkv").write_bytes(b"")
+    assert not compile_pattern(f"{tv}/*.mkv").matches(tv / ".hidden.mkv")
+    recursive = compile_pattern(f"{tv}/**")
+    assert not recursive.matches(tv / ".cache")
+    assert not recursive.matches(tv / ".cache" / "ep3.mkv")
+
+
+# --- W13.1, W13.2: selection is depth-bounded and a directory selects its entries -------
+
+
+def test_include_star_selects_one_level_and_globstar_selects_the_tree(tmp_path: Path) -> None:
+    tv = tree(tmp_path)
+    one = select([compile_pattern(str(tv))])
+    assert set(one.paths) == {tv / "show1.mkv", tv / "show1.en.srt", tv / "season"}
+    whole = select([compile_pattern(f"{tv}/**")])
+    assert set(whole.paths) == {
+        tv / "show1.mkv",
+        tv / "show1.en.srt",
+        tv / "season",
+        tv / "season" / "ep1.mkv",
+        tv / "season" / "deep",
+        tv / "season" / "deep" / "ep2.mkv",
+    }
+
+
+def test_a_directory_pattern_selects_its_entries_and_not_the_directory(tmp_path: Path) -> None:
+    tv = tree(tmp_path)
+    selection = select([compile_pattern(str(tv / "season"))])
+    assert set(selection.paths) == {tv / "season" / "ep1.mkv", tv / "season" / "deep"}
+    assert tv / "season" not in selection.paths
+
+
+# --- W13.4: exclude wins over include, and an excluded directory is pruned and logged ---
+
+
+def test_an_exclude_wins_over_an_include_and_prunes_the_directory(tmp_path: Path) -> None:
+    tv = tree(tmp_path)
+    private = tv / "private"
+    (private / "nested").mkdir(parents=True)
+    (private / "secret.mkv").write_bytes(b"")
+    (private / "nested" / "more.mkv").write_bytes(b"")
+    pruned: list[Path] = []
+    selection = select(
+        [compile_pattern(f"{tv}/**"), compile_pattern(str(private / "secret.mkv"))],
+        [f"{tv}/private/**"],
+        on_prune=pruned.append,
+    )
+    assert not any(path == private or private in path.parents for path in selection.paths)
+    assert tv / "show1.mkv" in selection.paths
+    assert selection.prunes == (private,)
+    assert pruned == [private]
+
+
+def test_an_exclude_wins_over_an_include_for_a_file(tmp_path: Path) -> None:
+    tv = tree(tmp_path)
+    selection = select([compile_pattern(f"{tv}/**")], [f"{tv}/**/*.srt"])
+    assert tv / "show1.mkv" in selection.paths
+    assert tv / "show1.en.srt" not in selection.paths
+
+
+def test_a_named_file_under_an_excluded_directory_is_still_excluded(tmp_path: Path) -> None:
+    tv = tree(tmp_path)
+    subs = tv / "Subs"
+    subs.mkdir()
+    named = subs / "keep.mkv"
+    named.write_bytes(b"")
+    selection = select(
+        [compile_pattern(f"{tv}/**"), compile_pattern(str(named))],
+        ["**/Subs/**"],
+    )
+    assert named not in selection.paths
+    assert subs in selection.prunes
+
+
+def test_a_relative_exclude_is_anchored_at_the_watched_root(tmp_path: Path) -> None:
+    tv = tree(tmp_path)
+    (tv / "Subs").mkdir()
+    (tv / "Subs" / "keep.mkv").write_bytes(b"")
+    (tv / "clip.sample.mkv").write_bytes(b"")
+    (tv / ".cache").mkdir()
+    (tv / ".cache" / "hidden.mkv").write_bytes(b"")
+    pruned: list[Path] = []
+    selection = select(
+        [compile_pattern(f"{tv}/**")],
+        ["**/.*", "**/*.sample*", "**/Subs/**"],
+        on_prune=pruned.append,
+    )
+    assert set(selection.paths) == {
+        tv / "show1.mkv",
+        tv / "show1.en.srt",
+        tv / "season",
+        tv / "season" / "ep1.mkv",
+        tv / "season" / "deep",
+        tv / "season" / "deep" / "ep2.mkv",
+    }
+    assert set(selection.prunes) == {tv / "Subs", tv / ".cache"}
+    assert set(pruned) == {tv / "Subs", tv / ".cache"}
