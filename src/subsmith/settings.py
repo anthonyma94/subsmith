@@ -511,8 +511,11 @@ def _key_line(text: str, location: tuple[Any, ...]) -> int | None:
     sibling's. A location may name a key the file never spells out as its own assignment: an
     inline table's member, the member of a table the file names with a typo, or a location
     one segment above the offending text. The exact spelling answers first (the key or
-    header, then a recorded path below the location, then the deepest enclosing one), and the
-    case-folded spelling repeats that search only when the file never spells the path.
+    header, then a recorded path below the location), the case-folded spelling repeats that
+    search next, and only when neither spelling records the path does the deepest enclosing
+    assignment or header answer. The enclosing fallback belongs after both spellings: a file
+    that spells a key in the wrong case inside its own table has an exact enclosing header,
+    and answering from it would name the table instead of the line the key sits on.
     """
     if not text:
         return None
@@ -540,11 +543,16 @@ def _key_line(text: str, location: tuple[Any, ...]) -> int | None:
         folded_key_lines.setdefault(_fold(key_path), number)
     path = tuple(segments)
     folded = _fold(path)
-    for candidate, key_lines, header_lines in (
+    spellings = (
         (path, raw_key_lines, raw_header_lines),
         (folded, folded_key_lines, folded_header_lines),
-    ):
+    )
+    for candidate, key_lines, header_lines in spellings:
         line = _recorded_line(candidate, key_lines, header_lines)
+        if line is not None:
+            return line
+    for candidate, key_lines, header_lines in spellings:
+        line = _enclosing_line(candidate, key_lines, header_lines)
         if line is not None:
             return line
     return None
@@ -555,21 +563,26 @@ def _recorded_line(
     key_lines: Mapping[tuple[str, ...], int],
     header_lines: Mapping[tuple[str, ...], int],
 ) -> int | None:
-    """The line for ``path`` inside one spelling table: key, descendant, then enclosing header.
+    """The line that records ``path`` itself inside one spelling table.
 
     A key or header the file spells exactly as the location names it answers first. When the
     location is a prefix of a recorded path (an error one segment above a dotted key or a
     nested table), the shortest recorded path below it is the text the error is about and
-    wins over the enclosing header it sits in. The deepest enclosing assignment or header
-    answers last.
+    wins over any enclosing header.
     """
     if path in key_lines:
         return key_lines[path]
     if path in header_lines:
         return header_lines[path]
-    descendant = _descendant_line(path, key_lines, header_lines)
-    if descendant is not None:
-        return descendant
+    return _descendant_line(path, key_lines, header_lines)
+
+
+def _enclosing_line(
+    path: tuple[str, ...],
+    key_lines: Mapping[tuple[str, ...], int],
+    header_lines: Mapping[tuple[str, ...], int],
+) -> int | None:
+    """The line of the deepest recorded assignment or header that encloses ``path``."""
     for depth in range(len(path) - 1, 0, -1):
         prefix = path[:depth]
         if prefix in key_lines:

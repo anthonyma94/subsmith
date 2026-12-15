@@ -626,6 +626,35 @@ def test_settings_check_refuses_a_table_that_matches_a_real_one_only_in_case(
     assert ":5:" in err
 
 
+@pytest.mark.parametrize(
+    ("text", "reported"),
+    [
+        pytest.param(
+            '[translate]\nbase_url = "https://x.test/v1"\nModel = "m"\n',
+            ":3: translate.model: Field required",
+            id="wrong-case-key-names-its-own-line",
+        ),
+        pytest.param(
+            '[translate]\nBase_URL = "https://x.test/v1"\nmodel = "m"\n',
+            ":2: translate.base_url: Field required",
+            id="wrong-case-first-key-names-its-own-line",
+        ),
+    ],
+)
+def test_settings_check_names_a_required_key_spelled_in_the_wrong_case(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    text: str,
+    reported: str,
+) -> None:
+    home = tmp_path / "home"
+    write_settings(home, text)
+    code, _, err = run_cli(["--home", str(home), "settings", "check"], capsys)
+    assert code == 2
+    assert reported in err, err
+    assert ":1: translate." not in err, err
+
+
 # --- the printed key is one a TOML file can contain -----------------------------------
 
 
