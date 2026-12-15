@@ -15,6 +15,7 @@ dependencies = [
     "onnxruntime>=1.20",
     "openai",
     "pydantic",
+    "pydantic-settings",
     "platformdirs",
     "tomlkit",
 ]

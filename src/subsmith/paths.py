@@ -74,8 +74,27 @@ class AppPaths:
         return self.state / "logs"
 
 
-def app_paths(dirs: PlatformDirs | None = None) -> AppPaths:
-    """Resolve the platform directories once, with no vendor segment."""
+def app_paths(
+    dirs: PlatformDirs | None = None,
+    home: str | os.PathLike[str] | None = None,
+) -> AppPaths:
+    """Resolve the app roots: `<home>/{config,data,state}` or the platform directories.
+
+    A home replaces the platform layout without appending the application name, which is
+    the container layout. It must be absolute, because a service has no working directory
+    to resolve a relative one against. Without it the platform directories carry the
+    application segment and no vendor level.
+    """
+    if home is not None:
+        candidate = Path(home)
+        if not candidate.is_absolute():
+            raise PathError(f"home must be an absolute path, got {str(home)!r}")
+        root = candidate.resolve()
+        return AppPaths(
+            data=root / "data",
+            config=root / "config",
+            state=root / "state",
+        )
     resolved = dirs if dirs is not None else PlatformDirs(appname=APP_NAME, appauthor=False)
     return AppPaths(
         data=Path(resolved.user_data_dir),

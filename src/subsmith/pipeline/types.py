@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from enum import StrEnum
 from pathlib import Path
 from typing import Any, ClassVar, Literal
 
@@ -24,6 +25,15 @@ AdjustmentKind = Literal["merge", "split", "extend", "condense", "trim"]
 ADJUSTMENT_KINDS: tuple[AdjustmentKind, ...] = ("merge", "split", "extend", "condense", "trim")
 
 DEVICES: tuple[str, ...] = ("auto", "cuda", "cpu")
+
+
+class EngineName(StrEnum):
+    """Which on-screen reader a job asks for: local OCR, an endpoint, or none."""
+
+    LOCAL = "local"
+    LLM = "llm"
+    OFF = "off"
+
 
 # Subtitle codecs whose text can be read directly. Image tracks are not in this set.
 TEXT_SUBTITLE_CODECS: frozenset[str] = frozenset(

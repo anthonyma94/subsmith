@@ -36,7 +36,7 @@ from subsmith.models import (
     source_path,
     whisper_status,
 )
-from subsmith.paths import app_paths, configure_model_cache
+from subsmith.paths import AppPaths, app_paths, configure_model_cache
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -89,8 +89,8 @@ def _server_choice(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _directory(argument: Path | None) -> Path:
-    return argument if argument is not None else app_paths().models
+def _directory(argument: Path | None, paths: AppPaths) -> Path:
+    return argument if argument is not None else paths.models
 
 
 def _profiles(language: str | None) -> tuple[LanguageProfile, ...]:
@@ -124,8 +124,8 @@ def _check_references(source: Path, models: Sequence[str], detectors: Sequence[s
         raise ModelError(f"{source} pins {', '.join(unused)}, which nothing uses")
 
 
-def _install(arguments: argparse.Namespace, fetcher: Fetcher | None) -> int:
-    directory = _directory(arguments.models_dir)
+def _install(arguments: argparse.Namespace, fetcher: Fetcher | None, paths: AppPaths) -> int:
+    directory = _directory(arguments.models_dir, paths)
     explicit = Path(arguments.lock) if arguments.lock else None
     # Regeneration is signalled by a source being present, not by a flag being absent, so
     # the same command works in an installed app where no `models.toml` ships. An explicit
@@ -187,8 +187,8 @@ def _install(arguments: argparse.Namespace, fetcher: Fetcher | None) -> int:
     return 0
 
 
-def _status(arguments: argparse.Namespace) -> int:
-    directory = _directory(arguments.models_dir)
+def _status(arguments: argparse.Namespace, paths: AppPaths) -> int:
+    directory = _directory(arguments.models_dir, paths)
     explicit_lock = Path(arguments.lock) if arguments.lock else None
     for profile in _profiles(arguments.lang):
         if not profile.onscreen.recognisers:
@@ -218,17 +218,23 @@ def _status(arguments: argparse.Namespace) -> int:
     return 0
 
 
-def main(argv: Sequence[str] | None = None, *, fetcher: Fetcher | None = None) -> int:
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    fetcher: Fetcher | None = None,
+    paths: AppPaths | None = None,
+) -> int:
     """Run one models subcommand; a refusal is exit 1, a bad invocation exit 2."""
     arguments = _parser().parse_args(list(sys.argv[1:] if argv is None else argv))
-    configure_model_cache(app_paths())
+    resolved = paths if paths is not None else app_paths()
+    configure_model_cache(resolved)
     if arguments.command == "dir":
-        print(_directory(arguments.models_dir))
+        print(_directory(arguments.models_dir, resolved))
         return 0
     try:
         if arguments.command == "status":
-            return _status(arguments)
-        return _install(arguments, fetcher)
+            return _status(arguments, resolved)
+        return _install(arguments, fetcher, resolved)
     except ModelError as error:
         print(f"models: {error}", file=sys.stderr)
         return 1
