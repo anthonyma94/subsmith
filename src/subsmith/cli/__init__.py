@@ -1,9 +1,12 @@
 """The `subsmith-cli` entry point: two global flags, then one verb.
 
 `run` turns a video or a job description into deliverables, `settings` writes, validates and
-prints the settings file, and `models` installs the weights a run needs. `--home <dir>` moves
-config, data and state under one directory, which is the container layout, and `--verbose`
-widens the log; both come before the verb.
+prints the settings file, and `models` installs the weights a run needs. `languages` lists
+the source-target pairs this build can run, `probe` reads a video's streams and skip verdict
+without a job, `inspect` reports a job directory's artifacts and QA fields, and `status`
+answers whether the watch loop is fresh. `--home <dir>` moves config, data and state under
+one directory, which is the container layout, and `--verbose` widens the log; both come
+before the verb.
 
 The verbs are imported inside `main` so that the settings and model commands do not load the
 pipeline's heavy modules: a machine is provisioned and a file validated without importing a
@@ -86,6 +89,28 @@ def main(
         from subsmith.models_cli import main as models_main
 
         return models_main(arguments[1:], fetcher=fetcher, paths=paths)
+    if verb == ["languages"]:
+        from subsmith.cli.languages import main as languages_main
+
+        return languages_main(arguments[1:], registry=registry)
+    if verb == ["inspect"]:
+        from subsmith.cli.inspect import main as inspect_main
+
+        return inspect_main(arguments[1:])
+    if verb == ["probe"]:
+        from subsmith.cli.probe import main as probe_main
+
+        return probe_main(
+            arguments[1:],
+            paths=layout,
+            environ=environ,
+            runner=runner,
+            registry=registry,
+        )
+    if verb == ["status"]:
+        from subsmith.cli.status import main as status_main
+
+        return status_main(arguments[1:], paths=layout, environ=environ)
     if verb == ["run"]:
         from subsmith.cli.run import main as run_main
 
@@ -100,7 +125,10 @@ def main(
             onscreen=onscreen,
             registry=registry,
         )
-    print("subsmith-cli: name a verb: run, settings or models", file=sys.stderr)
+    print(
+        "subsmith-cli: name a verb: run, settings, models, languages, probe, inspect or status",
+        file=sys.stderr,
+    )
     return 2
 
 

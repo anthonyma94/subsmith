@@ -249,6 +249,18 @@ or without a rendering; only a row with a rendering is injected into the transla
 
 Where: `src/subsmith/pipeline/glossary.py`, `src/subsmith/pipeline/transcribe.py`
 
+## inspect
+
+The CLI verb that reads one job directory without running a stage: it reports each artifact
+of the job (`job.json`, `probe.json`, `audio.wav`, `segments.json`, `glossary.tsv`, and one
+target's `translated.json`, `cues.json` and `qa.json`) as valid, missing or invalid, then
+prints every field of each target's `qa.json`. Valid means the file parses back through the
+type or loader the pipeline writes it with, and an optional `onscreen.json` is checked when
+present. A path that is not a directory exits 2; a missing or invalid artifact is a reported
+finding with exit 0.
+
+Where: `src/subsmith/cli/inspect.py` (`inspect_job`, `Check`)
+
 ## job
 
 One video with one source language and a list of target languages, run into one job
@@ -302,6 +314,16 @@ with the tag it declares. A stage whose rules differ per language reads a slot f
 profile and holds no vocabulary of its own.
 
 Where: `src/subsmith/languages/profile.py`, `src/subsmith/languages/profiles/`
+
+## languages
+
+The CLI verb that lists the source-target pairs the shipped profiles can run: a profile can
+be a source when it carries `prompt.source_rules` and a target when it carries
+`prompt.target_rules`, which is the pair check a run performs before it starts. Naming a
+target filters the list to that target; an unknown tag, or a profile that cannot be a
+target, exits 2 with the tag in the message.
+
+Where: `src/subsmith/cli/languages.py` (`runnable_pairs`, `main`)
 
 ## model install
 
@@ -401,10 +423,11 @@ track muxed without that tag records a null IETF field and the marker falls back
 `language` and `title`. It is stored as
 `probe.json` beside the extracted audio and exists only when the audio passed verification.
 A file that cannot be read, or that carries no audio, fails here with the file named before
-any recognition is attempted.
+any recognition is attempted. The `probe` verb prints this reading's stream inventory and
+the skip rule's verdict for each target, creating no job directory and extracting no audio.
 
 Where: `src/subsmith/pipeline/ingest.py`, `src/subsmith/pipeline/types.py` (`Probe`,
-`Stream`)
+`Stream`), `src/subsmith/cli/probe.py`
 
 ## provider refusal
 
@@ -559,6 +582,16 @@ mutated.
 
 Where: `src/subsmith/pipeline/srt.py`
 
+## status
+
+The CLI verb that reads the watch state files under `<home>/state/watch` and reports each
+root's last reconcile age, queue depth and per-verdict counts. Queue depth is the count of
+records still `queued`, and it exits 0 only while every root's last reconcile is within two
+`watch.reconcile_interval_s` intervals. A stale root exits 1 with its age; no state file
+exits 1 because the loop has never reconciled.
+
+Where: `src/subsmith/cli/status.py` (`read_state`, `main`)
+
 ## tag
 
 The canonical BCP 47 tag, which is a language's identity: it names the profile module, keys
@@ -610,6 +643,15 @@ config, a detector installs the ONNX file only. The recogniser's crop cap follow
 variant, because a server model is dynamic to a larger input.
 
 Where: `models.toml`, `src/subsmith/model_lock.py`, `src/subsmith/models.py`
+
+## watch state
+
+The JSON files under `<home>/state/watch` that `status` reads, one per watched root: a
+`root` path, a `last_reconcile` ISO 8601 timestamp, and `files`, a map from a relative video
+path to a record whose `verdict` is `queued`, `skip`, `done` or `failed`. The other per-file
+fields a watcher may write are not required by the reader.
+
+Where: `src/subsmith/cli/status.py` (`read_state`, `WATCH_STATE_DIR`)
 
 ## word
 
