@@ -6,16 +6,14 @@ exists: is there a sidecar beside the video, is the same name inside `Subs/` or
 target. A target with any of them is not missing, so its job is not run; the remaining
 targets are what the caller queues.
 
-The vocabulary is the language resolver's (lane 11): the tag's language subtag, the
-profile's declared aliases and its English name, matched on whole tokens. Nothing in this
-module names a language, so the rule answers for a profile added tomorrow.
+The vocabulary is the language resolver's: the tag's language subtag, the profile's
+declared aliases and its English name, matched on whole tokens. Nothing in this module
+names a language, so the rule answers for a profile added tomorrow.
 
 Evidence is part of the verdict, not a formatting detail. Every skip line carries the raw
 value that was read and the tag it resolved to (`language="eng" -> en`), because a silent
 skip is indistinguishable from a bug. `force` returns every target as missing while still
 recording what the rule saw, which is what `--force` means: process the file anyway.
-
-W13.13, W13.14, W13.15 and W13.18 in `lanes/watch.md` are the assertions behind this file.
 """
 
 from collections.abc import Sequence

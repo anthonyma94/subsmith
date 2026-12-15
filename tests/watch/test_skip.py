@@ -1,13 +1,10 @@
 """The skip rule: a target that already exists beside the video or inside the container.
 
-W13.13: each accepted sidecar style is recognised, beside the video and inside `Subs/`
-or `Subtitles/`.
-W13.14: an embedded track whose IETF tag, `language` element or title resolves to the
-target satisfies the rule, text or bitmap; an untagged or unresolved stream does not.
-W13.15: a `forced` track and a `commentary` track do not satisfy; an `sdh` or `cc` track
-does.
-W13.18: every skip logs the raw value and its interpretation, and `force` processes a
-file the rule would skip.
+Each accepted sidecar style is recognised beside the video and inside `Subs/` or
+`Subtitles/`. An embedded track counts when its IETF tag, `language` element or title
+resolves to the target, text or bitmap; an untagged or unresolved stream does not. A
+`forced` or `commentary` track does not count, while `sdh` and `cc` do. Every skip logs the
+raw value and its interpretation, and `force` processes a file the rule would skip.
 
 The shipped `en` profile is the target throughout, with one inline regional profile for
 the near-miss case: the rule reads its vocabulary from the profile it is handed.
@@ -84,7 +81,7 @@ def make_probe(*streams: Stream) -> Probe:
     ],
 )
 def test_each_accepted_sidecar_style_satisfies_the_target(tmp_path: Path, name: str) -> None:
-    """W13.13: the marker between the video stem and the extension is read."""
+    """the marker between the video stem and the extension is read."""
     video = make_video(tmp_path)
     (tmp_path / name).write_bytes(b"")
 
@@ -110,7 +107,7 @@ def test_each_accepted_sidecar_style_satisfies_the_target(tmp_path: Path, name: 
 def test_a_sidecar_that_does_not_name_the_target_leaves_it_missing(
     tmp_path: Path, name: str
 ) -> None:
-    """W13.13: recognition is bounded to the accepted names, not a substring search."""
+    """recognition is bounded to the accepted names, not a substring search."""
     video = make_video(tmp_path)
     (tmp_path / name).write_bytes(b"")
 
@@ -122,7 +119,7 @@ def test_a_sidecar_that_does_not_name_the_target_leaves_it_missing(
 
 @pytest.mark.parametrize("folder", ["Subs", "Subtitles"])
 def test_a_sidecar_in_a_subtitle_folder_satisfies_the_target(tmp_path: Path, folder: str) -> None:
-    """W13.13: the same names inside Subs/ or Subtitles/ count."""
+    """the same names inside Subs/ or Subtitles/ count."""
     video = make_video(tmp_path)
     (tmp_path / folder).mkdir()
     sidecar = tmp_path / folder / "Movie.eng.srt"
@@ -162,7 +159,7 @@ def test_an_unreadable_subtitle_folder_is_a_miss_and_the_track_still_decides(
 def test_an_embedded_track_satisfies_from_each_field_in_turn(
     tmp_path: Path, field: str, stream: Stream
 ) -> None:
-    """W13.14: the IETF tag, the language element and the title all resolve."""
+    """the IETF tag, the language element and the title all resolve."""
     video = make_video(tmp_path)
     value = getattr(stream, field)
 
@@ -173,7 +170,7 @@ def test_an_embedded_track_satisfies_from_each_field_in_turn(
 
 
 def test_a_bitmap_track_still_satisfies_the_target(tmp_path: Path) -> None:
-    """W13.14: PGS and VobSub count, because the viewer still has subtitles."""
+    """PGS and VobSub count, because the viewer still has subtitles."""
     video = make_video(tmp_path)
     stream = Stream(
         index=3,
@@ -199,7 +196,7 @@ def test_a_bitmap_track_still_satisfies_the_target(tmp_path: Path) -> None:
     ids=["untagged", "und", "unresolved-title"],
 )
 def test_an_untagged_or_unresolved_track_does_not_satisfy(tmp_path: Path, stream: Stream) -> None:
-    """W13.14: guessing is a silent skip, so unknown never counts."""
+    """guessing is a silent skip, so unknown never counts."""
     video = make_video(tmp_path)
 
     decision = decide(video, [EN], probe=make_probe(stream))
@@ -209,7 +206,7 @@ def test_an_untagged_or_unresolved_track_does_not_satisfy(tmp_path: Path, stream
 
 
 def test_a_bare_language_against_a_regional_target_is_a_near_miss(tmp_path: Path) -> None:
-    """W13.14: pt is not evidence of pt-BR; the raw value is kept for the log."""
+    """pt is not evidence of pt-BR; the raw value is kept for the log."""
     video = make_video(tmp_path)
     stream = make_stream(language="por")
 
@@ -234,7 +231,7 @@ def test_a_bare_language_against_a_regional_target_is_a_near_miss(tmp_path: Path
     ids=["forced", "commentary"],
 )
 def test_a_flagged_track_does_not_satisfy(tmp_path: Path, stream: Stream) -> None:
-    """W13.15: a flag on the stream refuses it whatever its language says."""
+    """a flag on the stream refuses it whatever its language says."""
     video = make_video(tmp_path)
 
     decision = decide(video, [EN], probe=make_probe(stream))
@@ -254,7 +251,7 @@ def test_a_flagged_track_does_not_satisfy(tmp_path: Path, stream: Stream) -> Non
 def test_a_title_that_names_part_of_the_dialogue_refuses_the_whole_track(
     tmp_path: Path, title: str
 ) -> None:
-    """W13.15: the language element still matches, but the title says it is not the dialogue."""
+    """the language element still matches, but the title says it is not the dialogue."""
     video = make_video(tmp_path)
     stream = make_stream(language="eng", title=title)
 
@@ -273,7 +270,7 @@ def test_a_title_that_names_part_of_the_dialogue_refuses_the_whole_track(
     ],
 )
 def test_an_sdh_or_cc_title_satisfies_the_target(tmp_path: Path, title: str) -> None:
-    """W13.15: SDH and CC are the whole dialogue and do count."""
+    """SDH and CC are the whole dialogue and do count."""
     video = make_video(tmp_path)
     stream = make_stream(title=title)
 
@@ -284,7 +281,7 @@ def test_an_sdh_or_cc_title_satisfies_the_target(tmp_path: Path, title: str) -> 
 
 
 def test_every_skip_line_names_the_raw_value_and_its_interpretation(tmp_path: Path) -> None:
-    """W13.18: a sidecar skip line carries the file, the marker read and the tag it resolved to."""
+    """a sidecar skip line carries the file, the marker read and the tag it resolved to."""
     video = make_video(tmp_path)
     sidecar = tmp_path / "Movie.eng.srt"
     sidecar.write_bytes(b"")
@@ -295,7 +292,7 @@ def test_every_skip_line_names_the_raw_value_and_its_interpretation(tmp_path: Pa
 
 
 def test_a_skip_line_names_the_target_and_leaves_the_other_target_missing(tmp_path: Path) -> None:
-    """W13.18: the log line names the target that was skipped, not the video as a whole."""
+    """the log line names the target that was skipped, not the video as a whole."""
     video = make_video(tmp_path)
     (tmp_path / "Movie.eng.srt").write_bytes(b"")
 
@@ -307,7 +304,7 @@ def test_a_skip_line_names_the_target_and_leaves_the_other_target_missing(tmp_pa
 
 
 def test_force_processes_a_file_the_rule_would_skip(tmp_path: Path) -> None:
-    """W13.18: `--force` runs the job anyway and still records what the rule saw."""
+    """`--force` runs the job anyway and still records what the rule saw."""
     video = make_video(tmp_path)
     sidecar = tmp_path / "Movie.eng.srt"
     sidecar.write_bytes(b"")
