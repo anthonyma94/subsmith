@@ -19,7 +19,9 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
+from typing import TextIO
 
+from subsmith.cli.interrupts import InterruptGuard
 from subsmith.languages import LanguagePair, LanguageRegistry, ProfileError
 from subsmith.languages.profile import (
     CueSettings,
@@ -52,6 +54,7 @@ from subsmith.pipeline.output import OutputError
 from subsmith.pipeline.protocols import TermNominator, Transcriber, Translator
 from subsmith.pipeline.run import (
     Deliverables,
+    JobHeldError,
     RunError,
     StageCallback,
     run_targets,
@@ -122,7 +125,11 @@ def load_job(path: Path) -> JobConfig:
 
 
 def build_onscreen(
-    pair: LanguagePair, job: JobConfig, paths: AppPaths | None = None
+    pair: LanguagePair,
+    job: JobConfig,
+    paths: AppPaths | None = None,
+    *,
+    stream: TextIO | None = None,
 ) -> OnscreenStage:
     """The local on-screen stage for one job, after stating what it installed.
 
@@ -130,6 +137,8 @@ def build_onscreen(
     user to choose or fetch a file; each pinned file gets one line saying whether this run
     wrote it. `paths` is the resolved app layout, so `--home` puts the models where the rest
     of the run keeps its state. The frame source decodes stills from the job's own video.
+    `stream` is where those human lines go: stdout by default, stderr when stdout carries
+    JSON.
     """
     layout = paths if paths is not None else app_paths()
     try:
@@ -144,8 +153,9 @@ def build_onscreen(
         )
     except (ModelError, OnscreenError) as error:
         raise ConfigurationError(str(error)) from error
+    destination = sys.stdout if stream is None else stream
     for line in resolved.lines():
-        print(line)
+        print(line, file=destination)
     return stage
 
 
@@ -180,15 +190,46 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="replace an existing deliverable, keeping the previous file as .bak",
     )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="emit one JSON object per event on stdout; human lines move to stderr",
+    )
     return parser
 
 
-def _stage_printer() -> StageCallback:
+class _Events:
+    """The run's line writer: plain lines on stdout, or JSON events plus human stderr.
+
+    Under `--json` stdout carries nothing but the event stream, so a script can parse every
+    line as one object; the human rendering still goes out, on stderr, for an operator
+    watching a terminal.
+    """
+
+    def __init__(self, *, json_mode: bool) -> None:
+        self._json_mode = json_mode
+
+    def stage(self, stage: str, status: str) -> None:
+        self._emit({"event": "stage", "stage": stage, "status": status}, f"{stage}: {status}")
+
+    def wrote(self, path: Path) -> None:
+        self._emit({"event": "wrote", "path": str(path)}, f"wrote {path}")
+
+    def _emit(self, payload: dict[str, str], human: str) -> None:
+        if self._json_mode:
+            print(json.dumps(payload, ensure_ascii=False))
+            print(human, file=sys.stderr)
+        else:
+            print(human)
+
+
+def _stage_printer(events: _Events, interrupts: InterruptGuard) -> StageCallback:
     """The event stream: one `transcribe` line, three `translate`/`fit`/`write` for three.
 
     Recognition runs twice inside the transcribe stage (raw, then biased by the glossary).
     The lane's stream names that stage once, so the glossary-biased pass is reported under
-    the same stage rather than as a second one.
+    the same stage rather than as a second one. After each stage the guard is checked, so a
+    SIGINT that arrived during the stage stops the run before the next one starts.
     """
     seen_transcribe = False
 
@@ -196,9 +237,11 @@ def _stage_printer() -> StageCallback:
         nonlocal seen_transcribe
         if stage == "transcribe":
             if seen_transcribe:
+                interrupts.check()
                 return
             seen_transcribe = True
-        print(f"{stage}: {status}")
+        events.stage(stage, status)
+        interrupts.check()
 
     return report
 
@@ -273,6 +316,8 @@ def _execute(
     settings: Settings,
     paths: AppPaths,
     options: argparse.Namespace,
+    events: _Events,
+    interrupts: InterruptGuard,
     registry: LanguageRegistry,
     transcriber: Transcriber | None,
     translator_for: TranslatorFactory | None,
@@ -300,7 +345,12 @@ def _execute(
     # `off` is the one engine that reads nothing: the stage is absent rather than built and
     # then skipped, so a run with it resolves no model. Settings load already refused `llm`.
     if onscreen is None and settings.onscreen.engine != EngineName.OFF:
-        onscreen = build_onscreen(LanguagePair(source=source, target=targets[0]), job, paths)
+        onscreen = build_onscreen(
+            LanguagePair(source=source, target=targets[0]),
+            job,
+            paths,
+            stream=sys.stderr if options.json else sys.stdout,
+        )
     try:
         result = run_targets(
             job,
@@ -311,7 +361,7 @@ def _execute(
             nominator=nominator,
             cue_for=lambda target: _cue_for(settings, target),
             runner=runner,
-            on_stage=_stage_printer(),
+            on_stage=_stage_printer(events, interrupts),
             onscreen=onscreen,
             source_path=options.job,
             deliverables=_deliverables(settings, job.input_path),
@@ -347,18 +397,21 @@ def main(
     except SystemExit as exit_request:  # argparse already printed the usage problem
         return int(exit_request.code or 0)
     try:
-        return _run(
-            options,
-            paths=paths,
-            environ=environ,
-            transcriber=transcriber,
-            translator_for=translator_for,
-            nominator=nominator,
-            runner=runner,
-            onscreen=onscreen,
-            registry=registry,
-        )
-    except (ConfigurationError, SettingsError, ProfileError, FieldError) as error:
+        with InterruptGuard() as interrupts:
+            return _run(
+                options,
+                paths=paths,
+                environ=environ,
+                events=_Events(json_mode=bool(options.json)),
+                interrupts=interrupts,
+                transcriber=transcriber,
+                translator_for=translator_for,
+                nominator=nominator,
+                runner=runner,
+                onscreen=onscreen,
+                registry=registry,
+            )
+    except (ConfigurationError, SettingsError, ProfileError, FieldError, JobHeldError) as error:
         print(f"subsmith-cli: {error}", file=sys.stderr)
         return 2
     except ProviderRefusal as error:
@@ -383,6 +436,8 @@ def _run(
     *,
     paths: AppPaths,
     environ: Mapping[str, str] | None,
+    events: _Events,
+    interrupts: InterruptGuard,
     transcriber: Transcriber | None,
     translator_for: TranslatorFactory | None,
     nominator: TermNominator | None,
@@ -418,6 +473,8 @@ def _run(
             settings=settings,
             paths=paths,
             options=options,
+            events=events,
+            interrupts=interrupts,
             registry=registry,
             transcriber=transcriber,
             translator_for=translator_for,
@@ -426,7 +483,7 @@ def _run(
             onscreen=onscreen,
         )
         for deliverable in written:
-            print(f"wrote {deliverable}")
+            events.wrote(deliverable)
     return 0
 
 

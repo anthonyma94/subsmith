@@ -18,6 +18,11 @@ interrupted. Every seam is injectable, so no test needs a model, a socket or a m
 from __future__ import annotations
 
 import json
+import os
+import signal
+import threading
+import time
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -32,9 +37,11 @@ from subsmith.languages.profiles._defaults import CUE_DEFAULTS
 from subsmith.languages.tags import Tag
 from subsmith.models import ModelFiles, ModelInstall, ModelSpec
 from subsmith.onscreen import OnscreenStage
+from subsmith.paths import JobLock
 from subsmith.pipeline.glossary import NominatedTerm
+from subsmith.pipeline.protocols import ProgressCallback
 from subsmith.pipeline.translate import ProviderRefusal
-from subsmith.pipeline.types import PASS_ONE, PASS_TWO, EngineName, JobConfig
+from subsmith.pipeline.types import PASS_ONE, PASS_TWO, EngineName, JobConfig, Segment
 from tests.fakes import FakeMediaRunner, FakeNominator, FakeTranscriber, FakeTranslator
 from tests.onscreen.fakes import FakeEngine, FakeFrameSource, fragment
 
@@ -372,6 +379,69 @@ def test_each_target_gets_its_own_working_directory_in_one_job(
         assert (job_dir / tag / "cues.json").is_file(), tag
 
 
+# --- CLI12.4: `--json` streams one JSON object per line on stdout -----------------------
+
+
+def test_json_streams_one_json_object_per_line_on_stdout_and_human_text_on_stderr(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+
+    code, out, err = run_cli(home, [str(video), "--source", "ko", "--json"], capsys)
+
+    assert code == 0, err
+    lines = out.splitlines()
+    assert lines
+    events = [json.loads(line) for line in lines]
+    assert all(isinstance(event, dict) for event in events)
+    assert [event for event in events if event["event"] == "stage"] == [
+        {"event": "stage", "stage": stage, "status": "ok"}
+        for stage in (
+            "probe",
+            "extract",
+            "transcribe",
+            "glossary",
+            "onscreen",
+            "translate",
+            "fit",
+            "write",
+        )
+    ]
+    assert [event["path"] for event in events if event["event"] == "wrote"] == [
+        str(video.parent / "input.en.srt"),
+        str(video.parent / "input.en.ass"),
+    ]
+    assert sum(1 for event in events if event["event"] == "wrote") == 2
+    # The human rendering still exists, on stderr only.
+    assert "probe: ok" in err
+    assert f"wrote {video.parent / 'input.en.srt'}" in err
+    assert "probe: ok" not in out
+
+
+def test_json_keeps_the_model_install_lines_off_stdout(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = write_home(tmp_path, engine="local")
+    video = write_video(tmp_path)
+    install = model_install(tmp_path)
+    monkeypatch.setattr(subsmith.cli.run, "resolve_for_pair", lambda pair, **kw: install)
+    monkeypatch.setattr(
+        subsmith.cli.run.OnnxOcrEngine,
+        "for_language",
+        staticmethod(lambda *args, **kwargs: FakeEngine()),
+    )
+    monkeypatch.setattr(subsmith.cli.run, "FfmpegFrameSource", lambda path: FakeFrameSource())
+
+    code, out, err = run_cli(home, [str(video), "--source", "ko", "--json"], capsys, onscreen=None)
+
+    assert code == 0, err
+    for line in out.splitlines():
+        assert isinstance(json.loads(line), dict)
+    assert "installed rec.onnx" in err
+    assert "installed rec.onnx" not in out
+
+
 # --- CLI12.5: the exit codes ------------------------------------------------------------
 
 
@@ -599,6 +669,153 @@ def test_exit_130_when_the_run_is_interrupted(
     assert code == 130
     assert "interrupted" in err
     assert "Traceback" not in err
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal delivery")
+def test_one_sigint_finishes_the_stage_and_exits_130_with_a_resumable_job_directory(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class Interrupting(FakeTranscriber):
+        def transcribe(
+            self,
+            audio_path: Path,
+            *,
+            language: str,
+            hotwords: Sequence[str] = (),
+            pass_index: int = PASS_ONE,
+            on_progress: ProgressCallback | None = None,
+        ) -> list[Segment]:
+            if pass_index == PASS_ONE:
+                os.kill(os.getpid(), signal.SIGINT)
+            return super().transcribe(
+                audio_path,
+                language=language,
+                hotwords=hotwords,
+                pass_index=pass_index,
+                on_progress=on_progress,
+            )
+
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    chosen = tmp_path / "out"
+    transcriber = Interrupting()
+
+    code, _, err = run_cli(
+        home,
+        [str(video), "--source", "ko", "--job-dir", str(chosen)],
+        capsys,
+        transcriber=transcriber,
+    )
+
+    assert code == 130
+    assert "interrupted" in err
+    assert "Traceback" not in err
+    # The stage that was running finished and reported its artifacts; the next never began.
+    assert (chosen / "job.json").is_file()
+    assert (chosen / "probe.json").is_file()
+    assert (chosen / "audio.wav").is_file()
+    assert not (chosen / "segments.json").exists()
+    assert [call.pass_index for call in transcriber.calls] == [PASS_ONE]
+    assert not list(chosen.glob("*.part"))
+    assert not list(chosen.glob("*.tmp"))
+    assert not (tmp_path / "input.en.srt").exists()
+    # Resumable: the lock was released, and another run on the same directory completes.
+    second_code, _, second_err = run_cli(
+        home,
+        [str(video), "--source", "ko", "--job-dir", str(chosen)],
+        capsys,
+        transcriber=FakeTranscriber(),
+    )
+    assert second_code == 0, second_err
+    assert (tmp_path / "input.en.srt").is_file()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal delivery")
+def test_a_second_sigint_exits_without_waiting_for_the_stage(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    entered = threading.Event()
+    finished = threading.Event()
+
+    class Blocking(FakeTranscriber):
+        def transcribe(
+            self,
+            audio_path: Path,
+            *,
+            language: str,
+            hotwords: Sequence[str] = (),
+            pass_index: int = PASS_ONE,
+            on_progress: ProgressCallback | None = None,
+        ) -> list[Segment]:
+            entered.set()
+            finished.wait(timeout=10)
+            finished.set()
+            return super().transcribe(
+                audio_path,
+                language=language,
+                hotwords=hotwords,
+                pass_index=pass_index,
+                on_progress=on_progress,
+            )
+
+    def interrupt_twice() -> None:
+        entered.wait(timeout=5)
+        os.kill(os.getpid(), signal.SIGINT)
+        time.sleep(0.1)
+        os.kill(os.getpid(), signal.SIGINT)
+
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    sender = threading.Thread(target=interrupt_twice)
+    sender.start()
+    try:
+        started = time.monotonic()
+        code, _, err = run_cli(home, [str(video), "--source", "ko"], capsys, transcriber=Blocking())
+        elapsed = time.monotonic() - started
+    finally:
+        sender.join()
+
+    assert code == 130
+    assert "interrupted" in err
+    assert "Traceback" not in err
+    assert not finished.is_set()
+    assert elapsed < 5
+
+
+# --- CLI12.16: a held job directory is refused with exit 2 ------------------------------
+
+
+def test_a_second_run_on_a_held_job_directory_exits_two_naming_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    chosen = tmp_path / "job"
+    chosen.mkdir()
+    first_artifacts = {
+        "job.json": '{"source_lang": "ko"}',
+        "segments.json": '{"segments": []}',
+    }
+    for name, text in first_artifacts.items():
+        (chosen / name).write_text(text, encoding="utf-8")
+    held = JobLock(chosen)
+    held.acquire()
+    try:
+        code, _, err = run_cli(
+            home, [str(video), "--source", "ko", "--job-dir", str(chosen)], capsys
+        )
+        names = sorted(path.name for path in chosen.iterdir())
+    finally:
+        held.release()
+
+    assert code == 2
+    assert str(chosen) in err
+    assert "another run holds" in err
+    assert "Traceback" not in err
+    assert names == [".lock", "job.json", "segments.json"]
+    for name, text in first_artifacts.items():
+        assert (chosen / name).read_text(encoding="utf-8") == text
+    assert not (tmp_path / "input.en.srt").exists()
 
 
 # --- The wiring the command itself performs --------------------------------------------

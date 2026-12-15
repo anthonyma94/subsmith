@@ -43,6 +43,10 @@ class PathError(ValueError):
 class JobLockedError(Exception):
     """Another process holds the job directory."""
 
+    def __init__(self, directory: Path) -> None:
+        self.directory = Path(directory)
+        super().__init__(f"another run holds the job directory {self.directory}")
+
 
 @dataclass(frozen=True, slots=True)
 class AppPaths:
@@ -185,7 +189,7 @@ class JobLock:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as error:
             os.close(handle)
-            raise JobLockedError(f"another run holds {self.path}") from error
+            raise JobLockedError(self._directory) from error
         self._handle = handle
 
     def release(self) -> None:

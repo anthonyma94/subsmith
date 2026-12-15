@@ -173,6 +173,14 @@ it, so the same sentence is not carried twice, once as speech and once as an on-
 
 Where: `src/subsmith/onscreen/classify.py`
 
+## event stream
+
+The lines a run writes as its stages and deliverables complete: `<stage>: ok` per stage and
+`wrote <path>` per deliverable on stdout, or with `--json` one JSON object per line on
+stdout and the human rendering on stderr, so stdout holds nothing but parseable objects.
+
+Where: `src/subsmith/cli/run.py` (`_Events`, `_stage_printer`)
+
 ## execution provider
 
 The backend that actually ran the on-screen models: `cpu` or `cuda` for the local ONNX
@@ -267,7 +275,8 @@ and `qa.json` when the job has several targets; a single-target job writes those
 the job directory itself. Its name is a generated 32 character hex id, never a user string,
 so no user text can collide with another job or hit a reserved name, and `--job-dir` names
 it for one video instead of generating one. It carries a `.lock` file held for the run, so
-a second run on the same directory refuses instead of interleaving writes.
+a second run on the same directory refuses instead of interleaving writes: it exits 2 with
+the directory named and leaves the first run's artifacts untouched.
 
 Where: `src/subsmith/paths.py` (`JobLock`, `JOB_ID`), `src/subsmith/pipeline/run.py`,
 `src/subsmith/cli/run.py`
@@ -476,7 +485,9 @@ The CLI verb that turns videos or one job file into deliverables: `run <video>` 
 from the settings file and the flags, `run --job <file>` reads a `job.json`, and a named
 video can be repeated to run several in one invocation. A run accepts several target
 languages, recognizing once and translating, fitting and writing each target in turn, and
-exits 0 when every target is written.
+exits 0 when every target is written. `--json` makes stdout one JSON object per event with
+human lines on stderr; one SIGINT stops the run after the stage it is in and exits 130, and
+a second SIGINT ends it at once.
 
 Where: `src/subsmith/cli/run.py` (`main`), `src/subsmith/cli/__init__.py`
 

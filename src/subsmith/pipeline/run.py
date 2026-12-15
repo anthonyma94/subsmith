@@ -92,6 +92,10 @@ class RunError(RuntimeError):
     """A job cannot produce a subtitle file a person should receive."""
 
 
+class JobHeldError(RunError):
+    """Another run holds the job directory, so this one must not write into it."""
+
+
 class EmptyTranscriptError(RunError):
     """Recognition returned nothing, so there is no cue to write."""
 
@@ -518,7 +522,7 @@ def run_targets(
                 targets=tuple(results),
             )
     except JobLockedError as error:
-        raise RunError(str(error)) from error
+        raise JobHeldError(str(error)) from error
 
 
 def run_job(
@@ -574,7 +578,7 @@ def run_job(
                 deliverables=Deliverables(job.job_dir, ("srt",)),
             )
     except JobLockedError as error:
-        raise RunError(str(error)) from error
+        raise JobHeldError(str(error)) from error
 
 
 __all__ = [
@@ -583,6 +587,7 @@ __all__ = [
     "STAGES",
     "Deliverables",
     "EmptyTranscriptError",
+    "JobHeldError",
     "RunError",
     "RunResult",
     "RunSet",
