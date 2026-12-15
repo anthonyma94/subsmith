@@ -578,6 +578,40 @@ def test_settings_check_refuses_two_language_tables_that_differ_only_in_case(
     assert "line 5" in err
 
 
+@pytest.mark.parametrize(
+    ("text", "reported"),
+    [
+        pytest.param(
+            '[translate]\nbase_url = "https://x.test/v1"\nmodel = "m"\n\n'
+            "[watch]\nsettle_s = 60\n\n[Watch.burned_in]\nenabled = true\n",
+            ":8: Watch: duplicate table: watch is also defined at line 5",
+            id="nested-header-names-the-later-line",
+        ),
+        pytest.param(
+            '[translate]\nbase_url = "https://x.test/v1"\nmodel = "m"\n\n'
+            '[language.en.prompt]\nsource_rules = "x"\n\n'
+            '[language.EN.prompt]\nsource_rules = "y"\n',
+            ":8: language.EN: duplicate key: language.en is also set at line 5",
+            id="language-subtable-names-the-later-line",
+        ),
+        pytest.param(
+            'watch.settle_s = 60\n\n[translate]\nbase_url = "https://x.test/v1"\nmodel = "m"\n\n'
+            "[Watch]\nburned_in = true\n",
+            ":7: Watch: duplicate table: watch is also defined at line 1",
+            id="dotted-key-and-header-name-both-lines",
+        ),
+    ],
+)
+def test_settings_check_names_two_distinct_lines_for_an_implicit_case_variant(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], text: str, reported: str
+) -> None:
+    home = tmp_path / "home"
+    write_settings(home, text)
+    code, _, err = run_cli(["--home", str(home), "settings", "check"], capsys)
+    assert code == 2
+    assert reported in err, err
+
+
 def test_settings_check_refuses_a_table_that_matches_a_real_one_only_in_case(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

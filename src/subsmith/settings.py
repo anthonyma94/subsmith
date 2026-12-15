@@ -507,12 +507,12 @@ def _key_line(text: str, location: tuple[Any, ...]) -> int | None:
     """The line that defines the key a validation error names, or the nearest table holding it.
 
     A path spelled exactly as the file spells it wins over one that matches only in case, so
-    a key that collides with a sibling's case is named at its own line. A location may name
-    a key the file never spells out as its own assignment: an inline table's member, the
-    member of a table the file names with a typo, or a location one segment above the
-    offending text. An exact key or header wins, then the nearest enclosing assignment, then
-    the shortest recorded path below the location (the header the error is about), then the
-    deepest enclosing header.
+    a key that collides with a sibling's case is named at its own line and never at the
+    sibling's. A location may name a key the file never spells out as its own assignment: an
+    inline table's member, the member of a table the file names with a typo, or a location
+    one segment above the offending text. The exact spelling answers first (the key or
+    header, then a recorded path below the location, then the deepest enclosing one), and the
+    case-folded spelling repeats that search only when the file never spells the path.
     """
     if not text:
         return None
@@ -540,49 +540,56 @@ def _key_line(text: str, location: tuple[Any, ...]) -> int | None:
         folded_key_lines.setdefault(_fold(key_path), number)
     path = tuple(segments)
     folded = _fold(path)
-    if path in raw_key_lines:
-        return raw_key_lines[path]
-    if path in raw_header_lines:
-        return raw_header_lines[path]
-    if folded in folded_key_lines:
-        return folded_key_lines[folded]
-    if folded in folded_header_lines:
-        return folded_header_lines[folded]
-    enclosing: int | None = None
-    for depth in range(len(path) - 1, 0, -1):
-        prefix = path[:depth]
-        if prefix in raw_key_lines:
-            return raw_key_lines[prefix]
-        if prefix in raw_header_lines:
-            enclosing = raw_header_lines[prefix]
-            break
-        folded_prefix = folded[:depth]
-        if folded_prefix in folded_key_lines:
-            return folded_key_lines[folded_prefix]
-        if folded_prefix in folded_header_lines:
-            enclosing = folded_header_lines[folded_prefix]
-            break
-    descendant = _descendant_line(path, folded, raw_key_lines, raw_header_lines)
-    if descendant is None:
-        descendant = _descendant_line(folded, folded, folded_key_lines, folded_header_lines)
+    for candidate, key_lines, header_lines in (
+        (path, raw_key_lines, raw_header_lines),
+        (folded, folded_key_lines, folded_header_lines),
+    ):
+        line = _recorded_line(candidate, key_lines, header_lines)
+        if line is not None:
+            return line
+    return None
+
+
+def _recorded_line(
+    path: tuple[str, ...],
+    key_lines: Mapping[tuple[str, ...], int],
+    header_lines: Mapping[tuple[str, ...], int],
+) -> int | None:
+    """The line for ``path`` inside one spelling table: key, descendant, then enclosing header.
+
+    A key or header the file spells exactly as the location names it answers first. When the
+    location is a prefix of a recorded path (an error one segment above a dotted key or a
+    nested table), the shortest recorded path below it is the text the error is about and
+    wins over the enclosing header it sits in. The deepest enclosing assignment or header
+    answers last.
+    """
+    if path in key_lines:
+        return key_lines[path]
+    if path in header_lines:
+        return header_lines[path]
+    descendant = _descendant_line(path, key_lines, header_lines)
     if descendant is not None:
         return descendant
-    return enclosing
+    for depth in range(len(path) - 1, 0, -1):
+        prefix = path[:depth]
+        if prefix in key_lines:
+            return key_lines[prefix]
+        if prefix in header_lines:
+            return header_lines[prefix]
+    return None
 
 
 def _descendant_line(
     path: tuple[str, ...],
-    folded: tuple[str, ...],
     key_lines: Mapping[tuple[str, ...], int],
     header_lines: Mapping[tuple[str, ...], int],
 ) -> int | None:
-    """The line of the shortest recorded path that extends ``path`` or its case fold."""
+    """The line of the shortest recorded path that extends ``path``."""
     recorded = [*key_lines.items(), *header_lines.items()]
     below = [
         (len(entry), line)
         for entry, line in recorded
-        if (len(entry) > len(path) and entry[: len(path)] == path)
-        or (len(entry) > len(folded) and entry[: len(folded)] == folded)
+        if len(entry) > len(path) and entry[: len(path)] == path
     ]
     return min(below)[1] if below else None
 
