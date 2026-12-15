@@ -33,7 +33,7 @@ from subsmith.pipeline.openai_client import (
     chat_client_from_settings,
 )
 from subsmith.pipeline.protocols import TranslationRequest, TranslationUnit
-from subsmith.pipeline.translate import RequestFailed, ResponseRejected
+from subsmith.pipeline.translate import ProviderRefusal, RequestFailed, ResponseRejected
 from subsmith.settings import load_settings
 from tests.fakes import GOLDEN_SEGMENTS, GOLDEN_TRANSLATIONS
 
@@ -404,3 +404,53 @@ def test_an_empty_answer_is_a_request_failure() -> None:
 
     with pytest.raises(RequestFailed, match="empty"):
         client.complete(({"role": "user", "content": "{}"},), response_format=JSON_OBJECT)
+
+
+# --- a provider refusal on content policy stops the run -------------------------------
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "refused"),
+    [
+        (400, {"error": {"code": "content_policy_violation", "message": "refused"}}, True),
+        (403, {"error": {"message": "This request violates our content policy."}}, True),
+        (400, {"error": {"code": "invalid_request_error", "message": "bad json"}}, False),
+        (429, {"error": {"message": "rate limit reached"}}, False),
+        (500, {"error": {"message": "upstream error"}}, False),
+    ],
+)
+def test_only_a_content_policy_answer_is_a_refusal(
+    status: int, body: dict[str, Any], refused: bool
+) -> None:
+    def handler(request: Any) -> Any:
+        return httpx2.Response(status, json=body)
+
+    client = OpenAIChatClient(
+        base_url="http://127.0.0.1:8080/v1",
+        api_key="test-key",
+        model="test-model",
+        client_factory=sdk_factory(handler),
+    )
+
+    with pytest.raises(ProviderRefusal if refused else RequestFailed):
+        client.complete(({"role": "user", "content": "{}"},), response_format=JSON_OBJECT)
+
+
+def test_a_refusal_from_the_translator_names_the_translation_call() -> None:
+    client = ScriptedChatClient([ProviderRefusal("content_policy_violation", call="chat")])
+    translator = OpenAITranslator(client=client, source=ko(), target=en())
+
+    with pytest.raises(ProviderRefusal) as refusal:
+        translator.translate(request())
+
+    assert refusal.value.call == "translate"
+
+
+def test_a_refusal_from_the_nominator_names_the_glossary_call() -> None:
+    client = ScriptedChatClient([ProviderRefusal("content_policy_violation", call="chat")])
+    nominator = OpenAITermNominator(client=client, source=ko())
+
+    with pytest.raises(ProviderRefusal) as refusal:
+        nominator.nominate(GOLDEN_SEGMENTS)
+
+    assert refusal.value.call == "glossary"

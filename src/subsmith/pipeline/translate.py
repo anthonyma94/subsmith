@@ -70,6 +70,20 @@ class ResponseRejected(TranslationError):
     """The answer reached us but is not the exact id set with string values."""
 
 
+class ProviderRefusal(TranslationError):
+    """The provider refused a request on content policy.
+
+    Not a transport failure: retrying or rephrasing asks the same question again, so this
+    propagates out of the chunk retry and the per-id fallback and stops the run. `call`
+    names the kind of request (`translate`, `glossary`, `onscreen`), filled in by the stage
+    that made it.
+    """
+
+    def __init__(self, message: str, *, call: str = "") -> None:
+        super().__init__(message)
+        self.call = call
+
+
 @dataclass(frozen=True, slots=True)
 class Chunk:
     """A slice of the segment list, ids preserved in input order."""
@@ -450,6 +464,7 @@ __all__ = [
     "UNTRANSLATED",
     "Chunk",
     "ChunkRecord",
+    "ProviderRefusal",
     "RequestFailed",
     "ResponseRejected",
     "TranslationEntry",
