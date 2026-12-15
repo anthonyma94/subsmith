@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from subsmith.cli import main
+from subsmith.languages.profile import LanguageProfile
 from subsmith.languages.profiles import REGISTRY
 from subsmith.paths import PathError, app_paths
 from subsmith.settings import load_settings, resolve_references
@@ -699,15 +700,34 @@ def test_settings_check_prints_a_key_the_file_can_contain(
 BASE = '[translate]\nbase_url = "https://x.test/v1"\nmodel = "m"\n'
 
 
-def test_cue_numbers_are_seeded_from_the_shipped_profile(tmp_path: Path) -> None:
-    """A language gets its profile's four numbers, named in the file or not."""
+def test_cue_numbers_are_seeded_from_the_shipped_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A language gets its profile's four numbers, named in the file or not.
+
+    Both shipped profiles currently carry the default numbers, so an English profile is
+    given a line width the default does not have: seeding from a constant then disagrees
+    with the profile instead of passing by coincidence.
+    """
     path = write_settings(
         tmp_path / "home",
         BASE + '\n[language.en.prompt]\ntarget_rules = "Keep it spoken."\n',
     )
+    shipped_cue = REGISTRY.profile("en").cue
+    divergent = REGISTRY.profile("en").model_copy(
+        update={"cue": shipped_cue.model_copy(update={"max_chars_per_line": 38})}
+    )
+    lookup = REGISTRY.profile
+
+    def profile(tag: str) -> LanguageProfile:
+        return divergent if tag == "en" else lookup(tag)
+
+    monkeypatch.setattr(REGISTRY, "profile", profile)
 
     settings = load_settings(path)
 
+    assert settings.cue_for("en") == divergent.cue
+    assert settings.cue_for("en") != shipped_cue
     for tag in REGISTRY.supported():
         assert settings.cue_for(tag) == REGISTRY.profile(tag).cue, tag
 
