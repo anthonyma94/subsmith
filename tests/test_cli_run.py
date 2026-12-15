@@ -535,6 +535,23 @@ def test_exit_two_when_one_job_dir_is_named_with_several_videos(
     assert "wrote" not in out
 
 
+def test_one_video_with_a_job_dir_keeps_state_there_and_deliverables_beside_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path, "single.mkv")
+    chosen = tmp_path / "out"
+
+    code, out, err = run_cli(home, [str(video), "--source", "ko", "--job-dir", str(chosen)], capsys)
+
+    assert code == 0, err
+    assert (chosen / "job.json").is_file()
+    assert (chosen / "segments.json").is_file()
+    assert (tmp_path / "single.en.srt").is_file()
+    assert f"wrote {tmp_path / 'single.en.srt'}" in out
+    assert not (chosen / "single.en.srt").exists()
+
+
 def test_several_videos_run_with_a_job_directory_each(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
