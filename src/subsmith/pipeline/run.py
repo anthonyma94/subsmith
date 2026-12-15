@@ -324,7 +324,7 @@ def run_job(
     `cue` is the four numbers the fit stage fits against: the caller passes the target
     language's table from the in-memory settings (`settings.cue_for(job.target_lang)`),
     and the target profile's own numbers stand in when it passes none.
-    
+
     An engine this build does not run is refused here, before the job directory exists and
     before a frame is decoded, so a refused setting costs nothing and sends no picture
     anywhere.

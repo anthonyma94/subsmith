@@ -36,8 +36,8 @@ from subsmith.pipeline.output import CUES_FILENAME, QA_FILENAME, SEGMENTS_FILENA
 from subsmith.pipeline.run import EmptyTranscriptError, RunError, RunResult, merge_passes, run_job
 from subsmith.pipeline.srt import SrtExistsError
 from subsmith.pipeline.transcribe import FasterWhisperTranscriber
-from subsmith.settings import load_settings
 from subsmith.pipeline.types import PASS_ONE, PASS_TWO, EngineName, JobConfig, Segment
+from subsmith.settings import load_settings
 from tests.fakes import (
     GOLDEN_SEGMENTS,
     GOLDEN_SEGMENTS_PASS_TWO,
@@ -100,8 +100,6 @@ def run(
         nominator=nominator,
         pair=pair or load_pair("ko", "en"),
         cue=cue,
-        runner=FakeMediaRunner(),
-        pair=load_pair("ko", "en"),
         runner=media if media is not None else FakeMediaRunner(),
         on_stage=lambda stage, status: stages.append(stage),
         onscreen=onscreen,
