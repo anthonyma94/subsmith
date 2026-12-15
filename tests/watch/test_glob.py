@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from subsmith.settings import DEFAULT_EXCLUDES
 from subsmith.watch.glob import compile_pattern, select
 
 
@@ -61,6 +62,9 @@ def test_star_never_reaches_a_leading_dot(tmp_path: Path) -> None:
     recursive = compile_pattern(f"{tv}/**")
     assert not recursive.matches(tv / ".cache")
     assert not recursive.matches(tv / ".cache" / "ep3.mkv")
+    bare = compile_pattern(str(tv))
+    assert not bare.matches(tv / ".hidden.mkv")
+    assert not bare.matches(tv / ".cache")
 
 
 # --- W13.1, W13.2: selection is depth-bounded and a directory selects its entries -------
@@ -153,3 +157,67 @@ def test_a_relative_exclude_is_anchored_at_the_watched_root(tmp_path: Path) -> N
     }
     assert set(selection.prunes) == {tv / "Subs", tv / ".cache"}
     assert set(pruned) == {tv / "Subs", tv / ".cache"}
+
+
+# --- W13.4: an include root inside an excluded tree is refused, not silently watched ----
+
+
+def test_an_include_root_inside_an_excluded_tree_is_pruned(tmp_path: Path) -> None:
+    tv = tree(tmp_path)
+    subs = tv / "Subs"
+    subs.mkdir()
+    (subs / "keep.mkv").write_bytes(b"")
+    pruned: list[Path] = []
+    selection = select([compile_pattern(str(subs))], DEFAULT_EXCLUDES, on_prune=pruned.append)
+    assert selection.paths == ()
+    assert selection.prunes == (subs,)
+    assert pruned == [subs]
+
+
+def test_a_named_file_inside_an_excluded_tree_is_not_selected_as_the_only_root(
+    tmp_path: Path,
+) -> None:
+    tv = tree(tmp_path)
+    subs = tv / "Subs"
+    subs.mkdir()
+    named = subs / "keep.mkv"
+    named.write_bytes(b"")
+    selection = select([compile_pattern(str(named))], DEFAULT_EXCLUDES)
+    assert selection.paths == ()
+    assert selection.prunes == ()
+
+
+def test_a_dot_directory_as_the_only_include_root_is_pruned(tmp_path: Path) -> None:
+    tv = tree(tmp_path)
+    cache = tv / ".cache"
+    cache.mkdir()
+    (cache / "ep3.mkv").write_bytes(b"")
+    pruned: list[Path] = []
+    selection = select([compile_pattern(str(cache))], DEFAULT_EXCLUDES, on_prune=pruned.append)
+    assert selection.paths == ()
+    assert selection.prunes == (cache,)
+    assert pruned == [cache]
+
+
+def test_an_include_root_covered_by_an_exclude_is_pruned_and_reported(tmp_path: Path) -> None:
+    tv = tree(tmp_path)
+    private = tv / "private"
+    private.mkdir()
+    (private / "secret.mkv").write_bytes(b"")
+    pruned: list[Path] = []
+    selection = select([compile_pattern(str(private))], [f"{private}/**"], on_prune=pruned.append)
+    assert selection.paths == ()
+    assert selection.prunes == (private,)
+    assert pruned == [private]
+
+
+def test_a_one_level_include_does_not_prune_below_its_depth(tmp_path: Path) -> None:
+    tv = tree(tmp_path)
+    deeper = tv / "season" / "Subs"
+    deeper.mkdir()
+    (deeper / "ep4.mkv").write_bytes(b"")
+    pruned: list[Path] = []
+    selection = select([compile_pattern(str(tv))], ["**/Subs/**"], on_prune=pruned.append)
+    assert set(selection.paths) == {tv / "show1.mkv", tv / "show1.en.srt", tv / "season"}
+    assert selection.prunes == ()
+    assert pruned == []

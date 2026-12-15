@@ -50,7 +50,7 @@ def test_no_pattern_and_no_argument_exits_two_naming_watch_include(
     assert "Traceback" not in captured.err
 
 
-@pytest.mark.parametrize("pattern", ["**/*.mkv", "media/tv/**", "*.mkv"])
+@pytest.mark.parametrize("pattern", ["**/*.mkv", "*.mkv"])
 def test_a_pattern_with_no_static_root_is_refused_at_load_naming_the_pattern(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], pattern: str
 ) -> None:
@@ -61,6 +61,32 @@ def test_a_pattern_with_no_static_root_is_refused_at_load_naming_the_pattern(
     assert code == 2
     assert pattern in captured.err
     assert "static root" in captured.err
+
+
+@pytest.mark.parametrize("pattern", ["media/tv/**", "tv", "./tv"])
+def test_a_relative_include_is_refused_as_not_absolute(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], pattern: str
+) -> None:
+    home = tmp_path / "home"
+    write_settings(home, f"[watch]\ninclude = [{json.dumps(pattern)}]\n")
+    code = main([], paths=app_paths(home=home))
+    captured = capsys.readouterr()
+    assert code == 2
+    assert pattern in captured.err
+    assert "absolute" in captured.err
+    assert "wildcard" not in captured.err
+
+
+def test_an_unusable_exclude_exits_two_naming_watch_exclude(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = tmp_path / "home"
+    write_settings(home, '[watch]\ninclude = ["/media/tv"]\nexclude = [""]\n')
+    code = main([], paths=app_paths(home=home))
+    captured = capsys.readouterr()
+    assert code == 2
+    assert "watch.exclude" in captured.err
+    assert "Traceback" not in captured.err
 
 
 def test_a_configured_include_resolves_and_exits_zero(

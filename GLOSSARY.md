@@ -548,6 +548,20 @@ variant, because a server model is dynamic to a larger input.
 
 Where: `models.toml`, `src/subsmith/model_lock.py`, `src/subsmith/models.py`
 
+## watch
+
+One run of the directory watcher: `watch.include` plus the paths given on the command line,
+matched against the tree by globs in which `*` stays inside one segment and never reaches a
+leading dot, `**` as a whole segment crosses separators, a bare directory selects its
+immediate entries rather than the directory node, and a trailing `**` requires at least one
+segment so no root selects itself. An exclude wins over an include, and an excluded
+directory is pruned with its subtree and logged once. Include patterns must be absolute;
+relative excludes (the shipped defaults are relative) are anchored at each watched root, and
+an include root that itself sits inside an excluded tree is pruned too. A command-line path
+joins `watch.include` for that run and is never written back to the settings file.
+
+Where: `src/subsmith/watch/glob.py`, `src/subsmith/watch/settings.py`
+
 ## word
 
 One recognized word with its own start and end time in milliseconds. Word times, not segment

@@ -2,10 +2,10 @@
 
 The settings file is read once. A path passed to the command is appended as typed and is
 never written back, so a one-off run against another directory leaves the file alone.
-An empty include with no argument, and an include pattern with no static root, are both
-configuration errors: they exit 2 naming `watch.include` or the pattern. Exclude patterns
-may be relative (the shipped defaults are), so only include patterns are required to be
-absolute.
+An empty include with no argument, an include pattern that is not absolute, and an exclude
+that cannot be compiled are all configuration errors: they exit 2 naming `watch.include`,
+the pattern or `watch.exclude`. Exclude patterns may be relative (the shipped defaults
+are), so only include patterns are required to be absolute.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from subsmith.settings import Settings, SettingsError, WatchSettings, load_setti
 from subsmith.watch.glob import GlobError, compile_pattern
 
 INCLUDE_KEY = "watch.include"
+EXCLUDE_KEY = "watch.exclude"
 
 
 class WatchConfigError(Exception):
@@ -47,6 +48,11 @@ def resolve(watch: WatchSettings, arguments: Sequence[str]) -> tuple[str, ...]:
             compile_pattern(pattern)
         except GlobError as error:
             raise WatchConfigError(str(error)) from error
+    for exclude in watch.exclude:
+        try:
+            compile_pattern(exclude, root=Path("/"))
+        except GlobError as error:
+            raise WatchConfigError(f"{EXCLUDE_KEY}: {error}") from error
     return patterns
 
 

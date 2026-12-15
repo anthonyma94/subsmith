@@ -34,9 +34,10 @@ class _Segment:
         return self.regex.fullmatch(name) is not None
 
 
-# `None` in a tail is `**`; a bare directory pattern has a one-entry tail that matches any name.
+# `None` in a tail is `**`; a bare directory pattern has a one-entry tail that matches any
+# name a star would, so a leading dot is refused the same way `*` refuses it.
 Tail = tuple[_Segment | None, ...]
-_ANY = _Segment(pattern="*", regex=re.compile(r".*", re.DOTALL))
+_ANY = _Segment(pattern="*", regex=re.compile(r"(?!\.).*", re.DOTALL))
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,9 +87,13 @@ def compile_pattern(pattern: str, *, root: Path | None = None) -> Glob:
     path = Path(pattern)
     if not path.is_absolute():
         if root is None:
+            if WILDCARD in path.parts[0]:
+                raise GlobError(
+                    f"watch pattern {pattern!r} has no static root; "
+                    "include an absolute directory before the first wildcard"
+                )
             raise GlobError(
-                f"watch pattern {pattern!r} has no static root; "
-                "include an absolute directory before the first wildcard"
+                f"watch pattern {pattern!r} is relative; watch.include patterns must be absolute"
             )
         path = root / path
     parts = path.parts
@@ -166,32 +171,44 @@ def select(
 
     Relative exclude patterns are anchored at each include's static root, which is how the
     shipped defaults (`**/.*`, `**/*.sample*`, `**/Subs/**`) apply to every watched tree. An
-    excluded directory is reported once through ``on_prune`` and its subtree is never read.
+    include root is also tested against the excludes anchored at its ancestors, so a path
+    named directly inside an excluded tree is refused and a directory root is pruned like
+    any other excluded directory. An excluded directory is reported once through
+    ``on_prune`` and its subtree is never read.
     """
     selected: dict[Path, None] = {}
     pruned: dict[Path, None] = {}
     anchored = _anchor_excludes(includes, excludes)
+    covering = _anchor_excludes(includes, excludes, ancestors=True)
     for include in includes:
-        if include.root.is_file():
-            if not _excluded(include.root, anchored):
-                selected.setdefault(include.root)
+        if _excluded(include.root, covering):
+            if include.root.is_dir() and not include.root.is_symlink():
+                _prune(include.root, pruned, on_prune)
             continue
-        if _excluded(include.root, anchored):
-            _prune(include.root, pruned, on_prune)
+        if include.root.is_file():
+            selected.setdefault(include.root)
             continue
         _walk(include, include.root, 1, includes, anchored, selected, pruned, on_prune)
     return Selection(tuple(sorted(selected)), tuple(sorted(pruned)))
 
 
-def _anchor_excludes(includes: Sequence[Glob], excludes: Sequence[str]) -> tuple[Glob, ...]:
-    """Compile every exclude for every distinct include root, so no include bypasses one."""
+def _anchor_excludes(
+    includes: Sequence[Glob], excludes: Sequence[str], *, ancestors: bool = False
+) -> tuple[Glob, ...]:
+    """Compile every exclude for every distinct include root, so no include bypasses one.
+
+    With ``ancestors`` the exclude is compiled at the include root's parent directories as
+    well, which is what catches an include root that already sits inside an excluded tree.
+    """
     anchored: list[Glob] = []
     roots: set[Path] = set()
     for include in includes:
-        if include.root in roots:
-            continue
-        roots.add(include.root)
-        anchored.extend(compile_pattern(pattern, root=include.root) for pattern in excludes)
+        directories = (include.root, *include.root.parents) if ancestors else (include.root,)
+        for directory in directories:
+            if directory in roots:
+                continue
+            roots.add(directory)
+            anchored.extend(compile_pattern(pattern, root=directory) for pattern in excludes)
     return tuple(anchored)
 
 
