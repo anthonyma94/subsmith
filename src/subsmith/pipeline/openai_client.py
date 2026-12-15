@@ -30,6 +30,7 @@ from subsmith.pipeline.prompt import compose_prompt
 from subsmith.pipeline.protocols import TranslationRequest
 from subsmith.pipeline.translate import RequestFailed, ResponseRejected
 from subsmith.pipeline.types import FieldError, Segment
+from subsmith.settings import TranslateSettings
 
 # The one response format this stage asks for: a JSON object, because the answer arrives
 # keyed by cue id.
@@ -142,6 +143,26 @@ class OpenAIChatClient:
         except ImportError as error:
             raise RequestFailed("the openai package is not installed") from error
         return sdk.OpenAI(base_url=self.base_url, api_key=self.api_key, timeout=self.timeout_s)
+
+
+def chat_client_from_settings(
+    translate: TranslateSettings,
+    *,
+    client_factory: Callable[..., Any] | None = None,
+) -> OpenAIChatClient:
+    """Build the chat client from the loaded `[translate]` table, references already expanded.
+
+    References are resolved when the settings file is loaded, so the connection the first
+    request uses is the object read once at start and never the process environment.
+    `client_factory` is the same test seam `OpenAIChatClient` documents, not a setting.
+    """
+    return OpenAIChatClient(
+        base_url=translate.base_url,
+        api_key=translate.api_key.get_secret_value(),
+        model=translate.model,
+        timeout_s=translate.timeout_s,
+        client_factory=client_factory,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -291,4 +312,5 @@ __all__ = [
     "OpenAIChatClient",
     "OpenAITermNominator",
     "OpenAITranslator",
+    "chat_client_from_settings",
 ]

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 import httpx2
@@ -29,9 +30,11 @@ from subsmith.pipeline.openai_client import (
     OpenAIChatClient,
     OpenAITermNominator,
     OpenAITranslator,
+    chat_client_from_settings,
 )
 from subsmith.pipeline.protocols import TranslationRequest, TranslationUnit
 from subsmith.pipeline.translate import RequestFailed, ResponseRejected
+from subsmith.settings import load_settings
 from tests.fakes import GOLDEN_SEGMENTS, GOLDEN_TRANSLATIONS
 
 
@@ -284,6 +287,93 @@ def test_the_sdk_posts_to_the_base_url_with_its_path_prefix() -> None:
     assert seen["body"]["model"] == "test-model"
     assert seen["body"]["messages"] == [{"role": "user", "content": "{}"}]
     assert seen["body"]["response_format"] == {"type": "json_object"}
+
+
+@pytest.mark.parametrize("kind", ["env", "file"])
+def test_the_first_request_carries_the_translate_table_resolved_from_a_reference(
+    tmp_path: Path, kind: str
+) -> None:
+    """Every connection string of `[translate]` arrives at the first call already resolved.
+
+    Both reference spellings are exercised over the same three values, so the base URL with
+    its `/v1` prefix, the model and the key are each proven from the settings file rather
+    than from a process variable or a literal.
+    """
+    values = {
+        "base_url": "https://gateway.test/v1",
+        "model": "gateway-model",
+        "api_key": "***",
+    }
+    environ: dict[str, str] = {}
+    lines: list[str] = []
+    for name, value in values.items():
+        if kind == "env":
+            variable = f"SUBSMITH_TEST_{name.upper()}"
+            environ[variable] = value
+            lines.append(f'{name} = "{{env:{variable}}}"')
+        else:
+            source = tmp_path / name
+            source.write_text(f"{value}\n", encoding="utf-8")
+            lines.append(f'{name} = "{{file:{source}}}"')
+    lines.append("timeout_s = 30")
+    settings_file = tmp_path / "settings.toml"
+    settings_file.write_text("[translate]\n" + "\n".join(lines) + "\n", encoding="utf-8")
+    settings = load_settings(settings_file, environ=environ)
+
+    seen: dict[str, Any] = {}
+
+    def handler(request: Any) -> Any:
+        seen["url"] = str(request.url)
+        seen["authorization"] = request.headers.get("authorization")
+        seen["body"] = json.loads(request.content)
+        return httpx2.Response(200, json=answer('{"1": "one"}'))
+
+    sdk = sdk_factory(handler)
+
+    def factory(**kwargs: Any) -> Any:
+        seen["timeout"] = kwargs.get("timeout")
+        return sdk(**kwargs)
+
+    client = chat_client_from_settings(settings.translate, client_factory=factory)
+
+    content = client.complete(({"role": "user", "content": "{}"},), response_format=JSON_OBJECT)
+
+    assert content == '{"1": "one"}'
+    assert seen["url"] == "https://gateway.test/v1/chat/completions"
+    assert seen["authorization"] == "Bearer ***"
+    assert seen["body"]["model"] == "gateway-model"
+    # The seam copies timeout_s like the other connection strings; dropping it would
+    # silently fall back to the client's own default, so the value is asserted too.
+    assert seen["timeout"] == 30.0
+
+
+def test_a_table_without_a_timeout_sends_the_settings_default_to_the_sdk(tmp_path: Path) -> None:
+    settings_file = tmp_path / "settings.toml"
+    settings_file.write_text(
+        "[translate]\n"
+        'base_url = "https://gateway.test/v1"\n'
+        'model = "gateway-model"\n'
+        'api_key = "***"\n',
+        encoding="utf-8",
+    )
+    settings = load_settings(settings_file, environ={})
+    seen: dict[str, Any] = {}
+
+    def handler(request: Any) -> Any:
+        return httpx2.Response(200, json=answer('{"1": "one"}'))
+
+    sdk = sdk_factory(handler)
+
+    def factory(**kwargs: Any) -> Any:
+        seen["timeout"] = kwargs.get("timeout")
+        return sdk(**kwargs)
+
+    client = chat_client_from_settings(settings.translate, client_factory=factory)
+
+    client.complete(({"role": "user", "content": "{}"},), response_format=JSON_OBJECT)
+
+    assert settings.translate.timeout_s == 120.0
+    assert seen["timeout"] == 120.0
 
 
 def test_a_rejected_key_is_a_request_failure() -> None:
