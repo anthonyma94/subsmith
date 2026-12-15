@@ -28,6 +28,10 @@ from pathlib import Path
 
 from subsmith.languages import LanguagePair, ProfileError, load_pair
 from subsmith.model_lock import Fetcher
+from subsmith.models import ModelError, prefer_server, resolve_for_pair
+from subsmith.onscreen.frames import FfmpegFrameSource
+from subsmith.onscreen.onnx_engine import OnnxOcrEngine
+from subsmith.onscreen.run import OnscreenError, OnscreenStage
 from subsmith.paths import app_paths, configure_model_cache, resolve_user_path
 from subsmith.pipeline.cues import FitError
 from subsmith.pipeline.glossary import GlossaryError
@@ -54,6 +58,7 @@ ENDPOINT_ENV = (BASE_URL_ENV, API_KEY_ENV, MODEL_ENV)
 PIPELINE_ERRORS = (
     RunError,
     IngestError,
+    OnscreenError,
     SrtError,
     TranslationError,
     OutputError,
@@ -122,6 +127,26 @@ def build_nominator(pair: LanguagePair, environ: Mapping[str, str]) -> TermNomin
     return OpenAITermNominator(client=build_endpoint(environ), source=pair.source)
 
 
+def build_onscreen(pair: LanguagePair, job: JobConfig) -> OnscreenStage:
+    """The local on-screen stage for one job, after stating what it installed.
+
+    The pair names the models and this machine picks the variant, so nothing here asks the
+    user to choose or fetch a file; each pinned file gets one line saying whether this run
+    wrote it. The frame source decodes stills from the job's own video.
+    """
+    try:
+        resolved = resolve_for_pair(pair)
+        ocr = OnnxOcrEngine.for_language(
+            pair.source.tag, files=resolved.files, server=prefer_server()
+        )
+        stage = OnscreenStage(engine="local", ocr=ocr, frames=FfmpegFrameSource(job.input_path))
+    except (ModelError, OnscreenError) as error:
+        raise ConfigurationError(str(error)) from error
+    for line in resolved.lines():
+        print(line)
+    return stage
+
+
 def _parse(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="subsmith-cli",
@@ -145,11 +170,14 @@ def main(
     runner: Runner | None = None,
     environ: Mapping[str, str] | None = None,
     fetcher: Fetcher | None = None,
+    onscreen: OnscreenStage | None = None,
 ) -> int:
     """Run one job. The seams are injectable so the wiring itself is testable.
 
     `models` before the job path is the model command (`subsmith-cli models status`), so a
     machine can be provisioned without a job; every other first argument is a job path.
+    `onscreen` is the on-screen stage; left out, the command builds the local one over the
+    pair's models, which is the engine this build runs by default.
     """
     arguments = list(sys.argv[1:] if argv is None else argv)
     if arguments[:1] == ["models"]:
@@ -162,6 +190,8 @@ def main(
         if parsed.overwrite and not job.overwrite:
             job = replace(job, overwrite=True)
         pair = load_pair(job.source_lang, job.target_lang)
+        if onscreen is None:
+            onscreen = build_onscreen(pair, job)
         if transcriber is not None:
             engine = transcriber
         else:
@@ -181,6 +211,7 @@ def main(
             nominator=nominator,
             pair=pair,
             runner=runner,
+            onscreen=onscreen,
             on_stage=lambda stage, status: print(f"{stage}: {status}"),
             source_path=parsed.job,
         )
@@ -212,6 +243,7 @@ __all__ = [
     "ConfigurationError",
     "build_endpoint",
     "build_nominator",
+    "build_onscreen",
     "build_translator",
     "load_job",
     "main",

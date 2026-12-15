@@ -26,7 +26,7 @@ from subsmith.onscreen import (
     sample_times,
     translated_cards,
 )
-from subsmith.onscreen.run import OnscreenResult
+from subsmith.onscreen.run import OnscreenError, OnscreenResult, OnscreenStage
 from subsmith.onscreen.run import run_onscreen as run_lane
 from subsmith.onscreen.types import Box
 from subsmith.pipeline.types import Probe, Segment
@@ -353,3 +353,60 @@ def test_a_frame_with_no_text_produces_no_card_and_no_error(tmp_path: Path) -> N
     assert onscreen_json(tmp_path) == []
     assert result.qa.cards == 0
     assert len(engine.frames) == len(sample_times(DURATION_MS))
+
+
+# --- the QA block and the engines this build runs -------------------------------------
+
+
+def test_the_qa_block_carries_the_provider_the_engine_ran_on(tmp_path: Path) -> None:
+    engine = FakeEngine({0: (fragment(NOTICE_TEXT),)}, provider="cuda")
+
+    result = run_onscreen(
+        probe(), (), tmp_path, engine="local", ocr=engine, frames=FakeFrameSource()
+    )
+
+    assert result.qa.engine == "local"
+    assert result.qa.provider == "cuda"
+    assert result.qa.to_dict()["provider"] == "cuda"
+    assert result.qa.notes == ()
+
+
+def test_a_cpu_run_says_once_that_it_ran_on_the_cpu(tmp_path: Path) -> None:
+    engine = FakeEngine({0: (fragment(NOTICE_TEXT),)}, provider="cpu")
+
+    result = run_onscreen(
+        probe(), (), tmp_path, engine="local", ocr=engine, frames=FakeFrameSource()
+    )
+
+    assert result.qa.provider == "cpu"
+    assert len(result.qa.notes) == 1
+    assert "CPU" in result.qa.notes[0]
+
+
+def test_the_vision_engine_is_refused_before_a_frame_is_read(tmp_path: Path) -> None:
+    engine = FakeEngine({0: (fragment(NOTICE_TEXT),)})
+    frames = FakeFrameSource()
+
+    with pytest.raises(OnscreenError) as refusal:
+        run_onscreen(probe(), (), tmp_path, engine="llm", ocr=engine, frames=frames)
+
+    assert '"llm"' in str(refusal.value)
+    assert "not in this build" in str(refusal.value)
+    assert frames.times == []
+    assert engine.frames == []
+    assert not (tmp_path / ONSCREEN_FILENAME).exists()
+
+
+def test_an_engine_name_this_build_does_not_know_is_refused_by_name(tmp_path: Path) -> None:
+    with pytest.raises(OnscreenError, match="must be one of"):
+        run_onscreen(
+            probe(), (), tmp_path, engine="cloud", ocr=FakeEngine(), frames=FakeFrameSource()
+        )
+
+
+def test_a_stage_needs_an_engine_and_frames_only_when_it_reads() -> None:
+    assert OnscreenStage(engine="off").ocr is None
+    with pytest.raises(OnscreenError, match="needs an OcrEngine and a FrameSource"):
+        OnscreenStage(engine="local")
+    with pytest.raises(OnscreenError, match="not in this build"):
+        OnscreenStage(engine="llm", ocr=FakeEngine(), frames=FakeFrameSource())

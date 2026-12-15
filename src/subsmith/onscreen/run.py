@@ -13,7 +13,7 @@ import os
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from subsmith.languages.profile import LanguageProfile
 from subsmith.onscreen.classify import is_dialogue_caption
@@ -36,9 +36,49 @@ CPU_PROVIDER_NOTE = (
     "was read on the CPU"
 )
 
+# `llm` stays in the schema so a settings file written today survives a later build. This
+# build sends no picture anywhere, so the value is refused wherever it is read, in the
+# words below, and no frame is decoded first.
+LLM_REFUSAL = (
+    'onscreen engine "llm" is not in this build: it sends every sampled frame to a vision '
+    'endpoint, and this build reads the picture locally or not at all; use "local" or "off"'
+)
+
 
 class OnscreenError(Exception):
     """The stage cannot produce cards it can stand behind, and says why."""
+
+
+def resolve_engine(value: str) -> EngineName:
+    """One engine name, checked once, with the refusal it earns.
+
+    This is the only place the engine vocabulary is decided, so settings load, the job
+    description and the stage itself cannot disagree about what this build runs.
+    """
+    if value == "llm":
+        raise OnscreenError(LLM_REFUSAL)
+    if value not in ENGINES:
+        raise OnscreenError(f"onscreen engine must be one of {ENGINES}, got {value!r}")
+    return cast(EngineName, value)
+
+
+@dataclass(frozen=True, slots=True)
+class OnscreenStage:
+    """What one job reads the picture through: the engine, its OCR and its frames.
+
+    `off` needs neither an engine nor a frame source, because it reads nothing; `local`
+    refuses one that is missing at construction rather than at the first frame.
+    """
+
+    engine: EngineName = "local"
+    ocr: OcrEngine | None = None
+    frames: FrameSource | None = None
+
+    def __post_init__(self) -> None:
+        engine = resolve_engine(self.engine)
+        object.__setattr__(self, "engine", engine)
+        if engine != "off" and (self.ocr is None or self.frames is None):
+            raise OnscreenError(f"engine {engine!r} needs an OcrEngine and a FrameSource")
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,11 +156,9 @@ def run_onscreen(
     `segments` is speech recognition's output for the same video: it is what a caption
     fragment is compared against. `profile` is the source language profile, which
     supplies the attribution rule. `frames` is the seam the real extractor sits
-    behind, and `ocr` the engine; both are required for `local` and `llm` and ignored for
-    `off`.
+    behind, and `ocr` the engine; the local engine needs both and `off` ignores them.
     """
-    if engine not in ENGINES:
-        raise OnscreenError(f"engine must be one of {ENGINES}, got {engine!r}")
+    engine = resolve_engine(engine)
     directory = Path(job_dir)
     cards: tuple[Card, ...] = ()
 

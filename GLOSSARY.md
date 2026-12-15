@@ -172,8 +172,8 @@ Where: `src/subsmith/onscreen/classify.py`
 ## execution provider
 
 The backend that actually ran the on-screen models: `cpu` or `cuda` for the local ONNX
-engine, reported as `provider` on the stage's QA block. The job chain does not run the
-on-screen stage, so no job writes a provider into `qa.json` today.
+engine, reported as `provider` on the stage's QA block. The job merges that block into
+`qa.json`, so a run states the provider it used.
 
 Where: `src/subsmith/onscreen/engine.py` (`OcrEngine`), `src/subsmith/onscreen/run.py`
 (`OnscreenQa`)
@@ -200,9 +200,12 @@ Where: `src/subsmith/onscreen/types.py` (`Fragment`, `Box`)
 
 One picture sampled from the video, one per whole second from zero, stopping before the
 duration is reached. Sampling is pure arithmetic, and the extractor sits behind a seam so
-the tests need no ffmpeg binary and no video file.
+the tests need no ffmpeg binary and no video file. The real extractor seeks to each sampled
+time, decodes one binary PPM still on standard output, and reads the picture's size from
+the still's own header, so no frame is written to disk.
 
-Where: `src/subsmith/onscreen/sampling.py`
+Where: `src/subsmith/onscreen/sampling.py` (`FrameSource`),
+`src/subsmith/onscreen/frames.py` (`FfmpegFrameSource`)
 
 ## glossary
 
@@ -279,6 +282,15 @@ profile and holds no vocabulary of its own.
 
 Where: `src/subsmith/languages/profile.py`, `src/subsmith/languages/profiles/`
 
+## model install
+
+The result of resolving a job's on-screen models: the pinned files the language pair names,
+and which of them this run wrote because they were missing or damaged. The report prints
+one line per file, so what a run installed is stated rather than implied, and a second run
+reports every file as already installed.
+
+Where: `src/subsmith/models.py` (`ModelInstall`, `resolve_for_pair`)
+
 ## models.lock
 
 The generated pin file, and the only model file the app reads at run time. It holds one
@@ -311,8 +323,9 @@ Where: `src/subsmith/pipeline/glossary.py`
 
 The file the on-screen stage writes: the cards read from the picture, in time order. An
 empty list is written when the engine is off, and the stage returns a note saying the
-picture's text is missing from the job. A job run never calls the stage, so `run_job` writes
-neither the file nor the note.
+picture's text is missing from the job. A job runs the stage when it is given one, between
+the glossary pass's merge and translation, and merges the stage's QA block into `qa.json`;
+a job with no stage writes neither the file nor the block.
 
 Where: `src/subsmith/onscreen/run.py`, `src/subsmith/onscreen/types.py`
 
@@ -358,13 +371,17 @@ Where: `src/subsmith/pipeline/ingest.py`, `src/subsmith/pipeline/types.py` (`Pro
 The report a run leaves behind: cue count, covered duration, reading speed, longest line,
 overlap count, the furthest cue-to-word delta, trim and condense counts, glossary warnings,
 the audio onset against the first cue, the count of untranslated ids (the ids stay in
-`translated.json`), pass disagreements, the container offset, and the device and model that
-ran. The cue measurements are recomputed from the finished cues and the recognized words;
-the untranslated count is what the translate stage recorded, the disagreements are what the
-pass merge recorded, the onset is measured from the audio, and the offset, device and model
-come from the probe and the transcriber.
+`translated.json`), pass disagreements, the container offset, the device and model that ran,
+and the on-screen block when the job ran that stage. The cue measurements are recomputed
+from the finished cues and the recognized words; the untranslated count is what the
+translate stage recorded, the disagreements are what the pass merge recorded, the onset is
+measured from the audio, and the offset, device and model come from the probe and the
+transcriber. The on-screen block is what the stage returned: the engine, the provider it
+ran on, the sampled frames, the fragments read, the discarded dialogue captions, the card
+count, the attribution texts and any note.
 
-Where: `src/subsmith/pipeline/output.py` (`measure_qa`)
+Where: `src/subsmith/pipeline/output.py` (`measure_qa`), `src/subsmith/onscreen/run.py`
+(`OnscreenQa`)
 
 ## recogniser
 

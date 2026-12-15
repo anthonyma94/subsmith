@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 
 from subsmith.languages import load_pair
+from subsmith.onscreen import OnscreenError, OnscreenStage, translated_cards
 from subsmith.paths import JobLock
 from subsmith.pipeline.glossary import (
     GLOSSARY_FILENAME,
@@ -43,6 +44,7 @@ from tests.fakes import (
     FakeTranscriber,
     FakeTranslator,
 )
+from tests.onscreen.fakes import FakeEngine, FakeFrameSource, fragment
 
 JOB_FILES = (
     "job.json",
@@ -82,6 +84,7 @@ def run(
     translator: FakeTranslator | None = None,
     segments: Sequence[Segment] | None = None,
     nominator: FakeNominator | None = None,
+    onscreen: OnscreenStage | None = None,
 ) -> tuple[RunResult, list[str]]:
     stages: list[str] = []
     transcriber = FakeTranscriber() if segments is None else FakeTranscriber(segments)
@@ -93,6 +96,7 @@ def run(
         pair=load_pair("ko", "en"),
         runner=FakeMediaRunner(),
         on_stage=lambda stage, status: stages.append(stage),
+        onscreen=onscreen,
     )
     return result, stages
 
@@ -141,6 +145,75 @@ def test_the_stages_run_in_order_and_transcribing_happens_twice(
         "fit",
         "write",
     ]
+
+
+# --- the on-screen stage inside a job -------------------------------------------------
+
+
+def onscreen_stage(engine: FakeEngine | None = None) -> OnscreenStage:
+    return OnscreenStage(
+        engine="local",
+        ocr=engine if engine is not None else FakeEngine(),
+        frames=FakeFrameSource(),
+    )
+
+
+def test_a_job_reads_the_picture_and_puts_the_qa_block_in_the_report(
+    source: Path, tmp_path: Path
+) -> None:
+    engine = FakeEngine({2000: (fragment("구독과 좋아요"),)}, provider="cuda")
+
+    result, stages = run(make_job(source, tmp_path), onscreen=onscreen_stage(engine))
+
+    block = read_json(result.qa_path)["onscreen"]
+    assert block["engine"] == "local"
+    assert block["provider"] == "cuda"
+    assert block["cards"] == 1
+    assert block["notes"] == []
+    assert (result.job.job_dir / "onscreen.json").is_file()
+    assert stages.index("transcribe") < stages.index("onscreen") < stages.index("translate")
+
+
+def test_an_attribution_card_is_named_in_the_report_and_kept_out_of_translation(
+    source: Path, tmp_path: Path
+) -> None:
+    engine = FakeEngine(
+        {
+            3000: (fragment("구독과 좋아요"),),
+            4000: (fragment("출처: MBC 뉴스"),),
+        }
+    )
+
+    result, _ = run(make_job(source, tmp_path), onscreen=onscreen_stage(engine))
+
+    assert result.onscreen is not None
+    cards = result.onscreen.cards
+    assert {card.text: card.kind for card in cards} == {
+        "구독과 좋아요": "graphic",
+        "출처: MBC 뉴스": "attribution",
+    }
+    assert [card.text for card in translated_cards(cards)] == ["구독과 좋아요"]
+    assert read_json(result.qa_path)["onscreen"]["attribution"] == ["출처: MBC 뉴스"]
+
+
+def test_a_job_refuses_the_vision_engine_before_it_makes_a_job_directory(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path)
+    # A stage built by another caller: the job refuses it rather than trusting the caller.
+    stage = SimpleNamespace(engine="llm", ocr=FakeEngine(), frames=FakeFrameSource())
+
+    with pytest.raises(OnscreenError, match="not in this build"):
+        run_job(
+            job,
+            transcriber=FakeTranscriber(),
+            translator=FakeTranslator(),
+            pair=load_pair("ko", "en"),
+            runner=FakeMediaRunner(),
+            onscreen=stage,  # type: ignore[arg-type]
+        )
+
+    assert not job.job_dir.exists()
 
 
 def test_the_job_description_is_snapshotted_into_the_job_directory(
