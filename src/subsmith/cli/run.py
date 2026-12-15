@@ -365,6 +365,7 @@ def _execute(
             onscreen=onscreen,
             source_path=options.job,
             deliverables=_deliverables(settings, job.input_path),
+            checkpoint=interrupts.check,
         )
     except ProviderRefusal as refusal:
         raise ProviderRefusal(
@@ -484,6 +485,10 @@ def _run(
         )
         for deliverable in written:
             events.wrote(deliverable)
+        # The last stage callback ran before the QA report and these wrote lines, so a
+        # SIGINT that arrived in between is still pending; the job boundary is where it
+        # ends the run instead of being reported as a success.
+        interrupts.check()
     return 0
 
 

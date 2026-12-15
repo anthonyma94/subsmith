@@ -21,7 +21,8 @@ empty SRT is a failure the user cannot see, so it must not be produced.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+import json
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -39,24 +40,32 @@ from subsmith.pipeline.cues import CondenseHook, CuePolicy, FitResult, fit_cues
 from subsmith.pipeline.glossary import (
     GLOSSARY_FILENAME,
     Glossary,
+    GlossaryError,
     NominatedTerm,
     NominatorError,
     load_glossary,
     merge_glossary,
     write_glossary,
 )
-from subsmith.pipeline.ingest import AudioFile, Runner, ingest
+from subsmith.pipeline.ingest import AudioFile, Runner, ingest, load_ingested
 from subsmith.pipeline.output import (
     CUES_FILENAME,
     QA_FILENAME,
     SEGMENTS_FILENAME,
     first_speech_onset_ms,
+    load_cues,
+    load_segments,
     measure_qa,
     write_json,
 )
 from subsmith.pipeline.protocols import TermNominator, Transcriber, Translator
 from subsmith.pipeline.srt import write_srt
-from subsmith.pipeline.translate import TRANSLATED_FILENAME, TranslationResult, translate_segments
+from subsmith.pipeline.translate import (
+    TRANSLATED_FILENAME,
+    TranslationResult,
+    load_translated,
+    translate_segments,
+)
 from subsmith.pipeline.types import (
     PASS_ONE,
     PASS_TWO,
@@ -197,6 +206,7 @@ class _Head:
     glossary_warning: str
     device: str
     model: str
+    resumed: bool
 
 
 def merge_passes(
@@ -229,6 +239,35 @@ def _reporter(on_stage: StageCallback | None) -> Callable[[str], None]:
     return report
 
 
+def _same_job_snapshot(snapshot: Path, job: JobConfig) -> bool:
+    """Whether the job directory's snapshot describes the same input and machine settings.
+
+    The head artifacts are shared by every target, so the target language is not part of
+    the match; everything that changes what recognition produced is. A snapshot that is
+    missing, corrupt or from another input leaves the directory's artifacts untrusted.
+    """
+    if not snapshot.is_file():
+        return False
+    try:
+        payload: Any = json.loads(snapshot.read_text(encoding="utf-8"))
+        if not isinstance(payload, Mapping):
+            return False
+        stored = JobConfig.from_dict(payload)
+    except OSError, json.JSONDecodeError, FieldError:
+        return False
+    base = snapshot.parent
+    stored_input = (
+        stored.input_path if stored.input_path.is_absolute() else base / stored.input_path
+    )
+    return (
+        stored_input.resolve() == job.input_path.resolve()
+        and stored.source_lang == job.source_lang
+        and stored.context == job.context
+        and stored.model == job.model
+        and stored.device == job.device
+    )
+
+
 def _head(
     job: JobConfig,
     *,
@@ -245,65 +284,90 @@ def _head(
     report = _reporter(on_stage)
     snapshot = (job_dir / JOB_FILENAME).resolve()
     source_file = source_path.resolve() if source_path is not None else None
+    resume_snapshot = _same_job_snapshot(snapshot, job)
     if source_file != snapshot:
         payload = job.to_dict()
         payload.pop("overwrite", None)  # a CLI switch, not job state
         write_json(snapshot, payload)
 
     # Probe and extraction are one call because ingest commits them together: probe.json
-    # exists only if the audio beside it passed verification.
-    ingested = ingest(
-        job.input_path,
-        job_dir,
-        device=transcriber.device,
-        model=transcriber.model,
-        runner=runner,
-    )
-    report("probe")
-    report("extract")
-
-    language = source.whisper
-    first_pass = tuple(
-        transcriber.transcribe(ingested.audio.path, language=language, pass_index=PASS_ONE)
-    )
-    if not first_pass:
-        raise EmptyTranscriptError(
-            f"no speech was recognized in {job.input_path}; the file is silent or carries"
-            " no speech, so no subtitle file was written"
+    # exists only if the audio beside it passed verification, so resuming reads a validated
+    # artifact and skips both stages instead of re-probing the container.
+    ingested = load_ingested(job_dir) if resume_snapshot else None
+    if ingested is None:
+        ingested = ingest(
+            job.input_path,
+            job_dir,
+            device=transcriber.device,
+            model=transcriber.model,
+            runner=runner,
         )
-    report("transcribe")
+        report("probe")
+        report("extract")
 
-    glossary = load_glossary(job_dir / GLOSSARY_FILENAME)
-    nominated: Sequence[NominatedTerm] = ()
-    glossary_warning = ""
-    if nominator is not None:
+    # Recognition and the glossary are committed together: glossary.tsv is written before
+    # the second pass and segments.json after the merge, so a valid pair skips both stages.
+    segments_pair = load_segments(job_dir) if resume_snapshot else None
+    glossary_path = job_dir / GLOSSARY_FILENAME
+    glossary: Glossary | None = None
+    if segments_pair is not None and glossary_path.is_file():
         try:
-            nominated = tuple(nominator.nominate(first_pass, context=job.context))
-        except NominatorError as error:
-            glossary_warning = str(error)
-    glossary = merge_glossary(
-        glossary,
-        nominated,
-        transcript=" ".join(segment.text for segment in first_pass),
-    )
-    write_glossary(job_dir / GLOSSARY_FILENAME, glossary)
-    report("glossary")
+            glossary = load_glossary(glossary_path)
+        except GlossaryError:
+            segments_pair = None
+    else:
+        segments_pair = None
 
-    second_pass = tuple(
-        transcriber.transcribe(
-            ingested.audio.path,
-            language=language,
-            hotwords=glossary.hotwords,
-            pass_index=PASS_TWO,
+    glossary_warning = ""
+    if segments_pair is not None and glossary is not None:
+        segments, disagreements = segments_pair
+        resumed = True
+    else:
+        resumed = False
+        language = source.whisper
+        first_pass = tuple(
+            transcriber.transcribe(ingested.audio.path, language=language, pass_index=PASS_ONE)
         )
-    )
-    segments, disagreements = merge_passes(first_pass, second_pass)
-    report("transcribe")
+        if not first_pass:
+            raise EmptyTranscriptError(
+                f"no speech was recognized in {job.input_path}; the file is silent or carries"
+                " no speech, so no subtitle file was written"
+            )
+        report("transcribe")
 
-    write_json(
-        job_dir / SEGMENTS_FILENAME,
-        {"segments": [segment.to_dict() for segment in segments]},
-    )
+        glossary = load_glossary(glossary_path)
+        nominated: Sequence[NominatedTerm] = ()
+        if nominator is not None:
+            try:
+                nominated = tuple(nominator.nominate(first_pass, context=job.context))
+            except NominatorError as error:
+                glossary_warning = str(error)
+        glossary = merge_glossary(
+            glossary,
+            nominated,
+            transcript=" ".join(segment.text for segment in first_pass),
+        )
+        write_glossary(glossary_path, glossary)
+        report("glossary")
+
+        second_pass = tuple(
+            transcriber.transcribe(
+                ingested.audio.path,
+                language=language,
+                hotwords=glossary.hotwords,
+                pass_index=PASS_TWO,
+            )
+        )
+        segments, disagreements = merge_passes(first_pass, second_pass)
+        report("transcribe")
+
+        write_json(
+            job_dir / SEGMENTS_FILENAME,
+            {
+                "segments": [segment.to_dict() for segment in segments],
+                "disagreements": list(disagreements),
+            },
+        )
 
     # The picture's text is read once the speech that classifies it exists, and before
     # translation, which is where the cards it keeps would go next.
@@ -331,6 +395,7 @@ def _head(
         glossary_warning=glossary_warning,
         device=transcriber.device,
         model=transcriber.model,
+        resumed=resumed,
     )
 
 
@@ -351,26 +416,44 @@ def _tail(
     work_dir.mkdir(parents=True, exist_ok=True)
     deliverables.directory.mkdir(parents=True, exist_ok=True)
 
-    translation = translate_segments(
-        head.segments,
-        translator,
-        source_lang=job.source_lang,
-        target_lang=job.target_lang,
-        output_path=work_dir / TRANSLATED_FILENAME,
-        context=job.context,
-        glossary=head.glossary.pairs,
+    translation: TranslationResult
+    reuse = head.resumed
+    loaded_translation = (
+        load_translated(
+            work_dir / TRANSLATED_FILENAME,
+            segments=head.segments,
+            source_lang=job.source_lang,
+            target_lang=job.target_lang,
+        )
+        if reuse
+        else None
     )
-    report("translate")
+    if loaded_translation is None:
+        reuse = False
+        translation = translate_segments(
+            head.segments,
+            translator,
+            source_lang=job.source_lang,
+            target_lang=job.target_lang,
+            output_path=work_dir / TRANSLATED_FILENAME,
+            context=job.context,
+            glossary=head.glossary.pairs,
+        )
+        report("translate")
+    else:
+        translation = loaded_translation
 
-    policy = CuePolicy(**cue.model_dump())
-    fitted = fit_cues(
-        head.segments,
-        translation.translations,
-        policy,
-        condenser=condenser,
-        glossary=head.glossary.targets,
-    )
-    report("fit")
+    fitted: FitResult | None = load_cues(work_dir) if reuse else None
+    if fitted is None:
+        policy = CuePolicy(**cue.model_dump())
+        fitted = fit_cues(
+            head.segments,
+            translation.translations,
+            policy,
+            condenser=condenser,
+            glossary=head.glossary.targets,
+        )
+        report("fit")
 
     write_json(
         work_dir / CUES_FILENAME,
@@ -453,13 +536,15 @@ def run_targets(
     onscreen: OnscreenStage | None = None,
     source_path: Path | None = None,
     deliverables: Deliverables | None = None,
+    checkpoint: Callable[[], None] | None = None,
 ) -> RunSet:
     """Run recognition once and translate, fit and write once per target.
 
     `translator_for` builds one translator per target, because a translator carries the
     pair's two profiles. `cue_for` answers the four numbers the fit stage uses for a tag,
     which is how the settings object reaches it; the target's own profile answers when the
-    caller passes none.
+    caller passes none. `checkpoint` runs before each target, so a caller can stop a
+    multi-target job between targets without the pipeline knowing what a signal is.
 
     An engine this build does not run is refused here, before the job directory exists and
     before a frame is decoded, so a refused setting costs nothing and sends no picture
@@ -497,6 +582,8 @@ def run_targets(
             shared = len(pairs) > 1
             results: list[RunResult] = []
             for pair in pairs:
+                if checkpoint is not None:
+                    checkpoint()
                 tag = str(pair.target.tag)
                 results.append(
                     _tail(

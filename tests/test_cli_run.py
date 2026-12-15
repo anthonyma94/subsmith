@@ -24,10 +24,12 @@ import threading
 import time
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 import subsmith.cli.run
+import subsmith.pipeline.run
 from subsmith.cli import main
 from subsmith.cli.run import build_onscreen, load_job
 from subsmith.languages import LanguageProfile, load_pair
@@ -388,7 +390,7 @@ def test_json_streams_one_json_object_per_line_on_stdout_and_human_text_on_stder
     home = write_home(tmp_path)
     video = write_video(tmp_path)
 
-    code, out, err = run_cli(home, [str(video), "--source", "ko", "--json"], capsys)
+    code, out, err = run_cli(home, [str(video), "--source", "ko", "--json"], capsys, onscreen=None)
 
     assert code == 0, err
     lines = out.splitlines()
@@ -402,7 +404,6 @@ def test_json_streams_one_json_object_per_line_on_stdout_and_human_text_on_stder
             "extract",
             "transcribe",
             "glossary",
-            "onscreen",
             "translate",
             "fit",
             "write",
@@ -638,6 +639,44 @@ def test_several_videos_run_with_a_job_directory_each(
     assert len(job_dirs) == 2
 
 
+def test_a_second_run_on_the_same_job_directory_skips_completed_stages(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    chosen = tmp_path / "out"
+
+    first_code, first_out, first_err = run_cli(
+        home,
+        [str(video), "--source", "ko", "--job-dir", str(chosen)],
+        capsys,
+        onscreen=None,
+    )
+    transcriber = FakeTranscriber()
+    second_code, second_out, second_err = run_cli(
+        home,
+        [str(video), "--source", "ko", "--job-dir", str(chosen), "--overwrite"],
+        capsys,
+        transcriber=transcriber,
+        onscreen=None,
+    )
+
+    assert first_code == 0, first_err
+    assert stages_of(first_out) == [
+        "probe",
+        "extract",
+        "transcribe",
+        "glossary",
+        "translate",
+        "fit",
+        "write",
+    ]
+    assert second_code == 0, second_err
+    assert stages_of(second_out) == ["write"]
+    assert transcriber.calls == []
+    assert (video.parent / "input.en.srt").is_file()
+
+
 def test_exit_four_when_the_provider_refuses_a_request(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -780,6 +819,73 @@ def test_a_second_sigint_exits_without_waiting_for_the_stage(
     assert "Traceback" not in err
     assert not finished.is_set()
     assert elapsed < 5
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal delivery")
+def test_a_sigint_during_the_qa_report_exits_130_with_the_deliverables_written(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_measure = subsmith.pipeline.run.measure_qa
+
+    def interrupt_after_measuring(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        report = real_measure(*args, **kwargs)
+        os.kill(os.getpid(), signal.SIGINT)
+        return report
+
+    monkeypatch.setattr("subsmith.pipeline.run.measure_qa", interrupt_after_measuring)
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+
+    code, out, err = run_cli(home, [str(video), "--source", "ko"], capsys, onscreen=None)
+
+    assert code == 130
+    assert "interrupted" in err
+    assert "Traceback" not in err
+    assert "write: ok" in out
+    assert (video.parent / "input.en.srt").is_file()
+    assert (video.parent / "input.en.ass").is_file()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal delivery")
+def test_a_sigint_during_one_target_stops_before_the_next_target_translates(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_measure = subsmith.pipeline.run.measure_qa
+
+    def interrupt_after_measuring(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        report = real_measure(*args, **kwargs)
+        os.kill(os.getpid(), signal.SIGINT)
+        return report
+
+    monkeypatch.setattr("subsmith.pipeline.run.measure_qa", interrupt_after_measuring)
+    built: dict[str, FakeTranslator] = {}
+
+    def translator_for(target: LanguageProfile) -> FakeTranslator:
+        translator = FakeTranslator()
+        built[str(target.tag)] = translator
+        return translator
+
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+
+    code, _, err = run_cli(
+        home,
+        [str(video), "--source", "ko", "--target", "en", "--target", "de"],
+        capsys,
+        registry=three_languages(),
+        translator_for=translator_for,
+        onscreen=None,
+    )
+
+    assert code == 130
+    assert "interrupted" in err
+    assert "en" in built and built["en"].requests
+    assert "de" not in built
+    assert not (video.parent / "input.de.srt").exists()
 
 
 # --- CLI12.16: a held job directory is refused with exit 2 ------------------------------

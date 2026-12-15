@@ -452,6 +452,104 @@ def write_translated(path: Path, result: TranslationResult) -> Path:
     return path
 
 
+def load_translated(
+    path: Path,
+    *,
+    segments: Sequence[Segment],
+    source_lang: str,
+    target_lang: str,
+) -> TranslationResult | None:
+    """Read `translated.json` back when it covers exactly these segments for this pair.
+
+    A partial file from a run that died between chunks, a file for another language pair,
+    or one whose line shapes do not match what this stage writes answers None, and the
+    caller runs the stage again. `calls` is not persisted, so a resumed result reports 0.
+    """
+    try:
+        payload: Any = json.loads(Path(path).read_text(encoding="utf-8"))
+    except OSError, json.JSONDecodeError:
+        return None
+    if not isinstance(payload, Mapping):
+        return None
+    if payload.get("source_lang") != source_lang or payload.get("target_lang") != target_lang:
+        return None
+    raw = payload.get("translations")
+    if not isinstance(raw, Mapping):
+        return None
+    wanted = [segment.id for segment in segments]
+    wanted_set = set(wanted)
+    parsed: dict[int, TranslationEntry] = {}
+    for key, value in raw.items():
+        segment_id = _canonical_id(key)
+        if segment_id is None or segment_id not in wanted_set or segment_id in parsed:
+            return None
+        if not isinstance(value, Mapping):
+            return None
+        text = value.get("text")
+        chunk = value.get("chunk")
+        attempt = value.get("attempt")
+        qa_flags = value.get("qa_flags", [])
+        if not isinstance(text, str) or not text.strip():
+            return None
+        if isinstance(chunk, bool) or not isinstance(chunk, int) or chunk < 0:
+            return None
+        if isinstance(attempt, bool) or not isinstance(attempt, int) or attempt < 1:
+            return None
+        if not isinstance(qa_flags, list) or not all(isinstance(flag, str) for flag in qa_flags):
+            return None
+        parsed[segment_id] = TranslationEntry(
+            text=text, chunk=chunk, attempt=attempt, qa_flags=tuple(qa_flags)
+        )
+    if set(parsed) != wanted_set:
+        return None
+    raw_chunks = payload.get("chunks")
+    if not isinstance(raw_chunks, list) or not raw_chunks:
+        return None
+    records: list[ChunkRecord] = []
+    for record in raw_chunks:
+        if not isinstance(record, Mapping):
+            return None
+        index = record.get("index")
+        ids = record.get("ids")
+        status = record.get("status")
+        attempts = record.get("attempts")
+        failed = record.get("failed_ids", [])
+        error = record.get("error", "")
+        if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+            return None
+        if not isinstance(ids, list) or any(
+            isinstance(value, bool) or not isinstance(value, int) for value in ids
+        ):
+            return None
+        if status not in (CHUNK_OK, CHUNK_FALLBACK, CHUNK_FAILED):
+            return None
+        if isinstance(attempts, bool) or not isinstance(attempts, int) or attempts < 1:
+            return None
+        if not isinstance(failed, list) or any(
+            isinstance(value, bool) or not isinstance(value, int) for value in failed
+        ):
+            return None
+        if not isinstance(error, str):
+            return None
+        records.append(
+            ChunkRecord(
+                index=index,
+                ids=tuple(ids),
+                status=status,
+                attempts=attempts,
+                failed_ids=tuple(failed),
+                error=error,
+            )
+        )
+    return TranslationResult(
+        source_lang=source_lang,
+        target_lang=target_lang,
+        entries={segment_id: parsed[segment_id] for segment_id in wanted},
+        chunks=tuple(records),
+        calls=0,
+    )
+
+
 __all__ = [
     "CHUNK_FAILED",
     "CHUNK_FALLBACK",
@@ -471,6 +569,7 @@ __all__ = [
     "TranslationError",
     "TranslationResult",
     "chunk_segments",
+    "load_translated",
     "translate_segments",
     "validate_translation",
     "write_translated",

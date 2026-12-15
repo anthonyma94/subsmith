@@ -26,7 +26,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from subsmith.pipeline.types import Adjustment, Cue, Segment
+from subsmith.pipeline.cues import FitResult
+from subsmith.pipeline.types import Adjustment, Cue, FieldError, Segment
 
 QA_FILENAME = "qa.json"
 CUES_FILENAME = "cues.json"
@@ -181,6 +182,74 @@ def measure_qa(
     }
 
 
+def load_segments(job_dir: str | Path) -> tuple[tuple[Segment, ...], tuple[int, ...]] | None:
+    """Read back `segments.json`, or None when it is missing, corrupt or the wrong shape."""
+    path = Path(job_dir) / SEGMENTS_FILENAME
+    try:
+        payload: Any = json.loads(path.read_text(encoding="utf-8"))
+    except OSError, json.JSONDecodeError:
+        return None
+    if not isinstance(payload, Mapping) or set(payload) - {"segments", "disagreements"}:
+        return None
+    raw_segments = payload.get("segments")
+    if not isinstance(raw_segments, list) or not raw_segments:
+        return None
+    raw_disagreements = payload.get("disagreements", [])
+    if not isinstance(raw_disagreements, list) or any(
+        isinstance(value, bool) or not isinstance(value, int) for value in raw_disagreements
+    ):
+        return None
+    try:
+        segments = tuple(
+            Segment.from_dict(item, f"segments.json[{index}]")
+            for index, item in enumerate(raw_segments)
+            if isinstance(item, Mapping)
+        )
+    except FieldError:
+        return None
+    if len(segments) != len(raw_segments):
+        return None
+    return segments, tuple(raw_disagreements)
+
+
+def load_cues(work_dir: str | Path) -> FitResult | None:
+    """Read back `cues.json`, or None when it is missing, corrupt or the wrong shape.
+
+    The top-level adjustment log has to repeat what each cue carries, because QA counts
+    the trims and condenses from the cue table; a file where the two disagree is treated
+    as incomplete and the fit stage runs again.
+    """
+    path = Path(work_dir) / CUES_FILENAME
+    try:
+        payload: Any = json.loads(path.read_text(encoding="utf-8"))
+    except OSError, json.JSONDecodeError:
+        return None
+    if not isinstance(payload, Mapping) or set(payload) != {"cues", "adjustments"}:
+        return None
+    raw_cues = payload.get("cues")
+    raw_adjustments = payload.get("adjustments")
+    if not isinstance(raw_cues, list) or not raw_cues or not isinstance(raw_adjustments, list):
+        return None
+    try:
+        cues = tuple(
+            Cue.from_dict(item, f"cues.json[{index}]")
+            for index, item in enumerate(raw_cues)
+            if isinstance(item, Mapping)
+        )
+        adjustments = tuple(
+            Adjustment.from_dict(item, f"adjustments[{index}]")
+            for index, item in enumerate(raw_adjustments)
+            if isinstance(item, Mapping)
+        )
+    except FieldError:
+        return None
+    if len(cues) != len(raw_cues) or len(adjustments) != len(raw_adjustments):
+        return None
+    if tuple(adjustment for cue in cues for adjustment in cue.adjustments) != adjustments:
+        return None
+    return FitResult(cues=cues, adjustments=adjustments)
+
+
 def write_artifacts(
     job_dir: Path,
     *,
@@ -212,6 +281,8 @@ __all__ = [
     "OutputError",
     "first_speech_onset_ms",
     "glossary_audit",
+    "load_cues",
+    "load_segments",
     "measure_qa",
     "write_artifacts",
     "write_json",

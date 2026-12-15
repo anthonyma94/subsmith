@@ -155,6 +155,82 @@ def test_the_stages_run_in_order_and_transcribing_happens_twice(
     ]
 
 
+def test_a_second_run_on_a_complete_job_directory_skips_the_completed_stages(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path)
+    run(job)
+    transcriber = FakeTranscriber()
+    translator = FakeTranslator()
+    stages: list[str] = []
+
+    result = run_job(
+        replace(job, overwrite=True),
+        transcriber=transcriber,
+        translator=translator,
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+        on_stage=lambda stage, status: stages.append(stage),
+    )
+
+    assert stages == ["write"]
+    assert transcriber.calls == []
+    assert translator.requests == []
+    assert result.srt_path is not None
+    assert result.srt_path.is_file()
+
+
+def test_a_resumed_job_with_missing_translated_artifact_reruns_only_the_tail(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path)
+    run(job)
+    (job.job_dir / "translated.json").unlink()
+    transcriber = FakeTranscriber()
+    translator = FakeTranslator()
+    stages: list[str] = []
+
+    result = run_job(
+        replace(job, overwrite=True),
+        transcriber=transcriber,
+        translator=translator,
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+        on_stage=lambda stage, status: stages.append(stage),
+    )
+
+    assert stages == ["translate", "fit", "write"]
+    assert transcriber.calls == []
+    assert translator.requests
+    assert result.srt_path is not None
+    assert result.srt_path.is_file()
+
+
+def test_a_corrupt_segments_artifact_reruns_recognition_and_builds_new_segments(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path)
+    run(job)
+    (job.job_dir / SEGMENTS_FILENAME).write_text("{not json", encoding="utf-8")
+    transcriber = FakeTranscriber()
+    translator = FakeTranslator()
+    stages: list[str] = []
+
+    result = run_job(
+        replace(job, overwrite=True),
+        transcriber=transcriber,
+        translator=translator,
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+        on_stage=lambda stage, status: stages.append(stage),
+    )
+
+    assert [call.pass_index for call in transcriber.calls] == [PASS_ONE, PASS_TWO]
+    assert stages == ["transcribe", "glossary", "transcribe", "translate", "fit", "write"]
+    assert translator.requests
+    assert result.srt_path is not None
+
+
 # --- the on-screen stage inside a job -------------------------------------------------
 
 

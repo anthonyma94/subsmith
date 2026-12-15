@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import wave
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
@@ -559,3 +560,55 @@ def ingest(
     probe_path = output_dir / PROBE_FILENAME
     _write_json_atomic(probe_path, probe.to_dict())
     return IngestResult(probe=probe, audio=audio, probe_path=probe_path)
+
+
+def load_ingested(job_dir: str | Path) -> IngestResult | None:
+    """The committed `probe.json` + `audio.wav` pair, or None when it cannot be trusted.
+
+    `probe.json` commits the pair in ingest, so resume reads it back only after checking
+    the WAV beside it is still the 16 kHz mono s16le file ingest verified. A missing,
+    truncated or replaced audio file answers None and the stage runs again.
+    """
+    directory = Path(job_dir)
+    probe_path = directory / PROBE_FILENAME
+    audio_path = directory / AUDIO_FILENAME
+    if not probe_path.is_file() or not audio_path.is_file():
+        return None
+    try:
+        payload: Any = json.loads(probe_path.read_text(encoding="utf-8"))
+    except OSError, json.JSONDecodeError:
+        return None
+    if not isinstance(payload, Mapping):
+        return None
+    try:
+        probe = Probe.from_dict(payload)
+    except FieldError:
+        return None
+    if not probe.has_audio:
+        return None
+    try:
+        with wave.open(str(audio_path), "rb") as stream:
+            if (
+                stream.getcomptype() != "NONE"
+                or stream.getnchannels() != CHANNELS
+                or stream.getsampwidth() != 2
+                or stream.getframerate() != SAMPLE_RATE_HZ
+            ):
+                return None
+            frames = stream.getnframes()
+            rate = stream.getframerate()
+    except OSError, EOFError, wave.Error:
+        return None
+    if frames <= 0:
+        return None
+    return IngestResult(
+        probe=probe,
+        audio=AudioFile(
+            path=audio_path,
+            codec_name=SAMPLE_CODEC,
+            sample_rate_hz=rate,
+            channels=CHANNELS,
+            duration_ms=round(frames * 1000 / rate),
+        ),
+        probe_path=probe_path,
+    )

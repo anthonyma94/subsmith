@@ -470,6 +470,19 @@ without a rendering is context only and is not injected as a rule.
 
 Where: `src/subsmith/pipeline/glossary.py`, `src/subsmith/pipeline/prompt.py`
 
+## resume
+
+A run given an existing job directory validates each stage's committed artifact (the
+`probe.json` and `audio.wav` pair, `segments.json` with `glossary.tsv`, `translated.json`,
+`cues.json`) and skips the stage when the artifact parses and the job snapshot names the
+same input and machine settings. The write stage still runs so its overwrite contract holds
+and `qa.json` stays current, and the on-screen stage still runs because `onscreen.json` does
+not carry its QA block; a snapshot for another input or settings starts the stages over.
+
+Where: `src/subsmith/pipeline/run.py` (`_same_job_snapshot`, `_head`, `_tail`),
+`src/subsmith/pipeline/ingest.py` (`load_ingested`), `src/subsmith/pipeline/output.py`
+(`load_segments`, `load_cues`), `src/subsmith/pipeline/translate.py` (`load_translated`)
+
 ## retry
 
 One second request within the same chunk, carrying the validator's own words about what was
