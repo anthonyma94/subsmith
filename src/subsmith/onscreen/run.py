@@ -4,8 +4,11 @@ The job-facing entry point is `run_onscreen`. It returns the cards and the QA bl
 job merges into `qa.json`: the frames read, the fragments the classifier discarded, the
 attribution texts it set aside, and any note that explains an empty file. With
 `engine = "off"` nothing is read at all and the file is an empty list; an input with no
-video stream reads nothing and says so, and a sampled second whose frame cannot be decoded
-is counted in the notes rather than failing the job.
+picture to sample (no video stream, or only an attached cover picture) reads nothing and
+says so; a container reporting no duration samples no second, writes the empty list and
+names the duration. A sampled second whose frame cannot be decoded is counted in the notes
+rather than failing the job, but a picture that yields no frame at any sampled second is
+refused by name instead of being written as an empty file.
 """
 
 from __future__ import annotations
@@ -38,8 +41,13 @@ CPU_PROVIDER_NOTE = (
 )
 
 NO_PICTURE_NOTE = (
-    "the input has no video stream: no frame was read, so onscreen.json is an empty list "
-    "and the picture's text is missing from this job"
+    "the input has no video stream to sample: no frame was read, so onscreen.json is an "
+    "empty list and the picture's text is missing from this job"
+)
+
+NO_SAMPLE_NOTE = (
+    "the container reports a duration of 0 ms, so no second could be sampled: onscreen.json "
+    "is an empty list and the picture's text is missing from this job"
 )
 
 
@@ -238,7 +246,7 @@ def run_onscreen(
                 kept.append(fragment)
         reads.append(FrameRead(index=index, time_ms=time_ms, fragments=tuple(kept)))
 
-    if len(missed) == len(times):
+    if times and len(missed) == len(times):
         raise OnscreenError(
             f"the picture could not be read at any of the {len(times)} sampled seconds "
             f"({', '.join(str(time_ms) for time_ms in times)} ms): {first_failure}"
@@ -247,6 +255,10 @@ def run_onscreen(
     cards = group_cards(reads, profile.attribution)
     path = _write_onscreen(directory, cards)
     notes: list[str] = []
+    if not times:
+        # A container whose header duration is 0 has nothing to sample. There is no frame
+        # to read and no hole to report, so the file is empty and the note says why.
+        notes.append(NO_SAMPLE_NOTE)
     if missed:
         notes.append(_missed_note(missed, len(times)))
     if engine == EngineName.LOCAL and ocr.provider == "cpu":

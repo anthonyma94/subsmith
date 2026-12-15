@@ -28,9 +28,9 @@ from subsmith.onscreen import (
 )
 from subsmith.onscreen.run import OnscreenError, OnscreenResult, OnscreenStage
 from subsmith.onscreen.run import run_onscreen as run_lane
-from subsmith.onscreen.types import Box
+from subsmith.onscreen.types import Box, Frame
 from subsmith.pipeline.types import EngineName, Probe, Segment, Stream
-from tests.onscreen.fakes import FakeEngine, FakeFrameSource, fragment
+from tests.onscreen.fakes import FakeEngine, FakeFrameSource, blank_frame, fragment
 
 DURATION_MS = 12_000
 SPOKEN = Segment(id=1, start_ms=1240, end_ms=2800, text="오늘은 진짜 일찍 왔네요.")
@@ -465,3 +465,74 @@ def test_a_picture_that_cannot_be_read_at_all_is_refused_by_name(tmp_path: Path)
         run_onscreen(
             probe(3000), (), tmp_path, engine=EngineName.LOCAL, ocr=FakeEngine(), frames=frames
         )
+
+
+def test_a_picture_with_no_sampled_second_writes_an_empty_list_and_names_the_zero_duration(
+    tmp_path: Path,
+) -> None:
+    # A container header can report 0 ms while its audio runs for seconds: there is a
+    # video stream and no second to sample, which must not be refused as an unreadable
+    # picture.
+    frames = FakeFrameSource()
+    engine = FakeEngine({0: (fragment(NOTICE_TEXT),)})
+
+    result = run_onscreen(
+        probe(0), (), tmp_path, engine=EngineName.LOCAL, ocr=engine, frames=frames
+    )
+
+    assert result.cards == ()
+    assert onscreen_json(tmp_path) == []
+    assert result.qa.frames_sampled == 0
+    assert len(result.qa.notes) == 1
+    assert "duration of 0 ms" in result.qa.notes[0]
+    assert frames.times == []
+    assert engine.frames == []
+
+
+def test_a_frame_stamped_for_another_second_is_refused_and_writes_no_card_file(
+    tmp_path: Path,
+) -> None:
+    class MisstampedFrames:
+        """Answers every request with a frame stamped a second later."""
+
+        def frame_at(self, time_ms: int) -> Frame:
+            return blank_frame(time_ms + 1000)
+
+    with pytest.raises(OnscreenError, match=r"frame source answered 1000 ms for the 0 ms sample"):
+        run_onscreen(
+            probe(3000),
+            (),
+            tmp_path,
+            engine=EngineName.LOCAL,
+            ocr=FakeEngine(),
+            frames=MisstampedFrames(),
+        )
+
+    assert not (tmp_path / ONSCREEN_FILENAME).exists()
+
+
+def test_an_input_whose_only_video_stream_is_cover_art_reads_nothing_and_says_so(
+    tmp_path: Path,
+) -> None:
+    cover_probe = Probe(
+        container="mp3",
+        duration_ms=3000,
+        streams=(
+            Stream(index=0, codec_type="audio", codec_name="mp3"),
+            Stream(index=1, codec_type="video", codec_name="mjpeg", attached_pic=True),
+        ),
+    )
+    frames = FakeFrameSource()
+    engine = FakeEngine({0: (fragment(NOTICE_TEXT),)})
+
+    result = run_onscreen(
+        cover_probe, (), tmp_path, engine=EngineName.LOCAL, ocr=engine, frames=frames
+    )
+
+    assert result.cards == ()
+    assert onscreen_json(tmp_path) == []
+    assert result.qa.frames_sampled == 0
+    assert len(result.qa.notes) == 1
+    assert "no video stream" in result.qa.notes[0]
+    assert frames.times == []
+    assert engine.frames == []

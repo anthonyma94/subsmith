@@ -332,10 +332,13 @@ Where: `src/subsmith/pipeline/glossary.py`
 ## onscreen.json
 
 The file the on-screen stage writes: the cards read from the picture, in time order. An
-empty list is written when the engine is off or when the input has no video stream, and the
-stage returns a note saying the picture's text is missing from the job and why. A sampled
-second whose frame could not be decoded, which is what a picture that ends before its
-container produces, is skipped rather than fatal: the block names those seconds in its notes.
+empty list is written when the engine is off, when the input has no video stream to sample
+(an attached cover picture does not count as one), or when the container reports no
+duration to sample a second from, and the stage returns a note saying the picture's text is
+missing from the job and why. A sampled second whose frame could not be decoded, which is
+what a picture that ends before its container produces, is skipped rather than fatal: the
+block names those seconds in its notes. A picture that yields no frame at any sampled
+second is refused by name instead, and no file is written.
 A job runs the stage when it is given one, between the glossary pass's merge and translation,
 and merges the stage's QA block into `qa.json`; a job with no stage writes neither the file
 nor the block.
@@ -364,9 +367,11 @@ Where: `src/subsmith/pipeline/run.py` (`merge_passes`), `src/subsmith/pipeline/t
 ## probe
 
 The ffprobe reading of the source container: its streams, its duration and its start offset.
-Each stream carries its codec, its language marker and its `forced` and `commentary`
-dispositions, so the skip rule reads the record instead of probing again. The marker is the
-muxer's IETF tag when ffprobe reports one, the `language` element and the title, which is
+Each stream carries its codec, its language marker and its `forced`, `commentary` and
+`attached_pic` dispositions, so the skip rule and the picture check read the record instead
+of probing again; an attached picture is the cover an mp3 or m4a carries and is not a video
+stream to sample. The marker is the muxer's IETF tag when ffprobe reports one, the
+`language` element and the title, which is
 read from the `title` tag or the `name` tag an MP4 or MOV track uses. ffprobe reports that
 `name` tag only from version 8.1 onward, so on 8.0.1 a titled `mov_text` track records a
 null title. ffmpeg does not write the Matroska IETF element (FFmpeg ticket 10291), so a
