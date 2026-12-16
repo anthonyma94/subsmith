@@ -655,6 +655,27 @@ path to a record whose `verdict` is `queued`, `skip`, `done` or `failed`. The ot
 fields a watcher may write are not required by the reader.
 
 Where: `src/subsmith/cli/status.py` (`read_state`, `WATCH_STATE_DIR`)
+## watch
+
+One run of the directory watcher: `watch.include` plus the paths given on the command line,
+matched against the tree by globs in which `*` stays inside one segment, `**` as a whole
+segment crosses separators and matches zero or more segments, neither reaches or crosses a
+segment starting with a dot, a bare directory selects its immediate entries rather than the
+directory node, and a trailing `**` therefore also selects its own root when that root
+exists as a directory. An exclude wins over an include, and an excluded
+directory is pruned with its subtree and logged once. Include patterns must be absolute;
+relative excludes (the shipped defaults are relative) are anchored at each watched root.
+Every include root is tested against the excludes anchored at the root and at every ancestor
+directory, so a root whose own name an exclude matches (a hidden directory, a `Subs`
+directory, a sample file) is refused and a directory root is pruned and reported. A root
+nested at or below another include's static root has each ancestor inside that tree tested
+too, even when that include is depth-bounded, so naming a path below an excluded directory
+never overrides the exclude and the outermost excluded directory is pruned once; ancestors
+outside every other watched tree are not tested, which keeps a library below a hidden
+directory watchable. A command-line path joins `watch.include` for that run and is never
+written back to the settings file.
+
+Where: `src/subsmith/watch/glob.py`, `src/subsmith/watch/settings.py`
 
 ## word
 
