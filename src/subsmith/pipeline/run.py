@@ -46,6 +46,7 @@ from subsmith.pipeline.glossary import (
     write_glossary,
 )
 from subsmith.pipeline.ingest import AudioFile, MediaReading, Runner, ingest
+from subsmith.pipeline.naming import NameStyle, deliverable_stem
 from subsmith.pipeline.output import (
     CUES_FILENAME,
     QA_FILENAME,
@@ -99,10 +100,11 @@ class EmptyTranscriptError(RunError):
 
 @dataclass(frozen=True, slots=True)
 class Deliverables:
-    """Where one target's deliverables go, and which of the two files the format selects."""
+    """Where one target's deliverables go, which files, and the shape of their names."""
 
     directory: Path
     formats: tuple[str, ...] = DELIVERABLE_FORMATS
+    naming: NameStyle = NameStyle.PLAIN
 
     def __post_init__(self) -> None:
         if not isinstance(self.directory, Path):
@@ -114,6 +116,10 @@ class Deliverables:
             raise FieldError(f"deliverable formats must be srt or ass, got {', '.join(unknown)}")
         if not self.formats:
             raise FieldError("a run writes at least one deliverable format")
+        if not isinstance(self.naming, NameStyle):
+            raise FieldError(
+                f"a naming style must be a NameStyle, got {type(self.naming).__name__}"
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -363,7 +369,7 @@ def _tail(
         },
     )
 
-    stem = f"{job.input_path.stem}.{str(pair.target.tag).lower()}"
+    stem = deliverable_stem(job.input_path, pair.target.tag, deliverables.naming)
     written: dict[str, Path] = {}
     for name in deliverables.formats:
         destination = deliverables.directory / f"{stem}.{name}"

@@ -70,7 +70,13 @@ engine = "off"
 
 
 def write_home(
-    tmp_path: Path, *, format: str = "both", job_root: Path | None = None, engine: str = "off"
+    tmp_path: Path,
+    *,
+    format: str = "both",
+    job_root: Path | None = None,
+    engine: str = "off",
+    name: str = "plex",
+    location: str = "same_dir",
 ) -> Path:
     """A `--home` layout with a complete settings file, and the job root inside the tree."""
     home = tmp_path / "home"
@@ -80,6 +86,10 @@ def write_home(
         text = text.replace('format = "both"', f'format = "{format}"')
     if engine != "off":
         text = text.replace('engine = "off"', f'engine = "{engine}"')
+    if name != "plex":
+        text = text.replace('name = "plex"', f'name = "{name}"')
+    if location != "same_dir":
+        text = text.replace('location = "same_dir"', f'location = "{location}"')
     path = home / "config" / "settings.toml"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
@@ -262,6 +272,36 @@ def test_the_format_setting_selects_which_deliverables_are_written(
     assert code == 0, err
     written = sorted(path.name for path in video.parent.glob("input.en.*"))
     assert written == expected
+
+
+@pytest.mark.parametrize(
+    ("name", "location", "expected"),
+    [
+        ("plex", "same_dir", "input.en.srt"),
+        ("jellyfin", "same_dir", "input.en.srt"),
+        ("iso", "same_dir", "input.eng.srt"),
+        ("plain", "same_dir", "input.en.srt"),
+        ("iso", "subs_folder", "Subs/input.eng.srt"),
+    ],
+)
+def test_the_name_and_location_settings_select_the_deliverable_path(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+    location: str,
+    expected: str,
+) -> None:
+    home = write_home(tmp_path, name=name, location=location)
+    video = write_video(tmp_path)
+
+    code, out, err = run_cli(home, [str(video), "--source", "ko"], capsys)
+
+    assert code == 0, err
+    landed = tmp_path / expected
+    assert landed.is_file()
+    assert f"wrote {landed}" in out
+    if location == "same_dir":
+        assert not (tmp_path / "Subs").exists()
 
 
 def test_run_keeps_the_working_files_in_a_job_directory_under_the_job_root(
