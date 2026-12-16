@@ -1,21 +1,31 @@
 """ISO 639-2/B codes: the bibliographic three-letter codes the `iso` naming writes.
 
-The profile stores no ISO code. The two-letter code every media server reads is the tag's
-primary subtag, but the three-letter bibliographic code cannot be derived from it, so the
-table lives here beside the profiles, keyed by that subtag. A tag with no entry is refused
-by name rather than guessed.
+Each profile stores its own code as `codes.iso_639_2b`; the map here is generated at
+import from the shipped profiles, keyed by the tag's language subtag, and holds no table
+of its own. A tag with no declared code is refused by name rather than guessed.
 """
 
-from subsmith.languages.tags import Tag
+from collections.abc import Iterable
 
-ISO_639_2B: dict[str, str] = {
-    "en": "eng",
-    "ko": "kor",
-}
+from subsmith.languages.profile import LanguageProfile
+from subsmith.languages.profiles import REGISTRY
+from subsmith.languages.tags import Tag
 
 
 class IsoCodeError(ValueError):
-    """A language has no three-letter bibliographic code in the table."""
+    """A language has no three-letter bibliographic code declared."""
+
+
+def iso_639_2b_map(profiles: Iterable[LanguageProfile]) -> dict[str, str]:
+    """The outbound map, generated from the codes the profiles declare."""
+    return {
+        str(profile.tag.language): profile.codes.iso_639_2b
+        for profile in profiles
+        if profile.codes.iso_639_2b is not None
+    }
+
+
+ISO_639_2B: dict[str, str] = iso_639_2b_map(REGISTRY.profiles.values())
 
 
 def iso_639_2b(tag: Tag) -> str:
@@ -28,4 +38,4 @@ def iso_639_2b(tag: Tag) -> str:
     return code
 
 
-__all__ = ["ISO_639_2B", "IsoCodeError", "iso_639_2b"]
+__all__ = ["ISO_639_2B", "IsoCodeError", "iso_639_2b", "iso_639_2b_map"]

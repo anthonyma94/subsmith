@@ -12,6 +12,9 @@ import pytest
 
 import subsmith.pipeline.naming
 from subsmith.languages import load_pair
+from subsmith.languages.iso639 import ISO_639_2B, iso_639_2b_map
+from subsmith.languages.profile import Codes
+from subsmith.languages.profiles import REGISTRY
 from subsmith.languages.tags import Tag
 from subsmith.pipeline.naming import (
     Location,
@@ -72,6 +75,22 @@ def test_each_naming_style_writes_its_own_code_between_the_stem_and_the_extensio
 def test_iso_naming_refuses_a_language_with_no_three_letter_code() -> None:
     with pytest.raises(NamingError, match="pt-br"):
         code_for(Tag("pt-br"), NameStyle.ISO)
+
+
+def test_the_iso_639_2b_map_is_generated_from_the_language_profiles() -> None:
+    """Each profile declares its own code, so a new language adds no row beside the map."""
+    declared = {
+        str(profile.tag.language): profile.codes.iso_639_2b
+        for profile in REGISTRY.profiles.values()
+        if profile.codes.iso_639_2b is not None
+    }
+    assert declared == ISO_639_2B
+
+    korean = REGISTRY.profile("ko")
+    renamed = korean.model_copy(update={"tag": Tag("de"), "codes": Codes(iso_639_2b="ger")})
+    assert iso_639_2b_map([renamed]) == {"de": "ger"}
+    uncoded = korean.model_copy(update={"tag": Tag("pt"), "codes": Codes()})
+    assert iso_639_2b_map([uncoded]) == {}
 
 
 def test_the_writer_refuses_a_bare_string_for_the_tag(tmp_path: Path) -> None:

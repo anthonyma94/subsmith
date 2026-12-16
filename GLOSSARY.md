@@ -87,12 +87,11 @@ Where: `src/subsmith/onscreen/classify.py`
 ## codes
 
 The language spellings a profile stores because they differ from its tag: `whisper` is the
-recogniser's token, two or three lowercase letters, and `aliases` are the strings containers
-write. A profile stores no ISO code: the primary subtag of the tag is the two-letter code
-containers and `plex` and `jellyfin` naming use, while the three-letter ISO 639-2/B code
-`iso` naming writes lives in a table keyed by that subtag beside the profiles, and a tag
-with no entry is refused by name. The alias map is built from the profiles' claims, and two
-profiles that resolve to one language are refused.
+recogniser's token, two or three lowercase letters; `aliases` are the strings containers
+write; and `iso_639_2b` is the three-letter ISO 639-2/B code `iso` naming writes. The
+two-letter ISO code is the tag's primary subtag, so no profile stores it. The alias map and
+the ISO 639-2/B map are both generated from the profiles' claims, so a tag with no declared
+code is refused by name, and two profiles that resolve to one language are refused.
 
 Where: `src/subsmith/languages/profile.py`, `src/subsmith/languages/profiles/__init__.py`,
 `src/subsmith/languages/iso639.py`

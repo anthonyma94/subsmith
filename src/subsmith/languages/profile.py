@@ -33,6 +33,8 @@ PositiveFloat = Annotated[float, Field(gt=0)]
 WHISPER_CODE = re.compile(r"^[a-z]{2,3}$")
 # Container language strings: 639-2/B, 639-2/T, lowercase, optionally region-qualified.
 ALIAS_CODE = re.compile(r"^[a-z]{2,3}(?:-[a-z]{2})?$")
+# The outbound ISO 639-2/B code: three lowercase letters, the bibliographic form.
+ISO_639_2B_CODE = re.compile(r"^[a-z]{3}$")
 # A catalogue model id, the same grammar `subsmith.models` enforces on the manifest.
 MODEL_ID = re.compile(r"^[a-z][a-z0-9_]*$")
 
@@ -75,19 +77,32 @@ class PromptRules(BaseModel):
 
 
 class Codes(BaseModel):
-    """The two vocabularies where a language is not written as its tag.
+    """The codes a profile stores where a language is not written as its tag.
 
     `whisper` is the model's own token: faster-whisper accepts a fixed set of 100 and
     rejects tags, so the profile carries the token only when it differs from the language
     subtag. `aliases` are the spellings containers write (ISO 639-2 and deprecated
     forms), inbound only: they match a track to this profile and never reach a file we
-    write.
+    write. `iso_639_2b` is the outbound three-letter ISO 639-2/B code `iso` naming
+    writes; it is stored because a two-letter subtag does not determine it (`de` is
+    `ger`), while the two-letter code is the tag's language subtag and needs no field.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     whisper: str | None = None
     aliases: tuple[str, ...] = ()
+    iso_639_2b: str | None = None
+
+    @field_validator("iso_639_2b")
+    @classmethod
+    def _bibliographic_code(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        code = value.strip().lower()
+        if not ISO_639_2B_CODE.match(code):
+            raise ValueError(f"{value!r} is not an ISO 639-2/B code (three letters)")
+        return code
 
     @field_validator("whisper")
     @classmethod
@@ -198,6 +213,7 @@ def require_role_fragments(pair: LanguagePair) -> None:
 
 __all__ = [
     "ALIAS_CODE",
+    "ISO_639_2B_CODE",
     "WHISPER_CODE",
     "Codes",
     "CueSettings",
