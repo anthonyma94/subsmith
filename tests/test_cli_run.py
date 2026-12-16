@@ -1097,6 +1097,110 @@ def test_a_sigint_during_one_target_stops_before_the_next_target_translates(
     assert not (video.parent / "input.de.srt").exists()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal delivery")
+def test_a_sigint_during_write_keeps_qa_and_emits_wrote_events(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_write = subsmith.pipeline.run.write_srt
+    writes = {"count": 0}
+
+    def interrupt_after_writing(*args: Any, **kwargs: Any) -> Path:
+        path = real_write(*args, **kwargs)
+        writes["count"] += 1
+        if writes["count"] == 1:
+            os.kill(os.getpid(), signal.SIGINT)
+        return path
+
+    monkeypatch.setattr("subsmith.pipeline.run.write_srt", interrupt_after_writing)
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    chosen = tmp_path / "out"
+
+    code, out, err = run_cli(
+        home,
+        [str(video), "--source", "ko", "--json", "--job-dir", str(chosen)],
+        capsys,
+        onscreen=None,
+    )
+
+    assert code == 130
+    assert "interrupted" in err
+    assert "Traceback" not in err
+    events = [json.loads(line) for line in out.splitlines()]
+    wrote = [event["path"] for event in events if event["event"] == "wrote"]
+    assert wrote == [
+        str(video.parent / "input.en.srt"),
+        str(video.parent / "input.en.ass"),
+    ]
+    assert (chosen / "qa.json").is_file()
+    assert (video.parent / "input.en.srt").is_file()
+    assert (video.parent / "input.en.ass").is_file()
+    second_code, second_out, second_err = run_cli(
+        home,
+        [str(video), "--source", "ko", "--job-dir", str(chosen), "--overwrite"],
+        capsys,
+        onscreen=None,
+    )
+    assert second_code == 0, second_err
+    assert stages_of(second_out) == ["write"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal delivery")
+def test_a_sigint_before_the_next_target_emits_the_finished_targets_wrote_events(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_measure = subsmith.pipeline.run.measure_qa
+    measured = {"count": 0}
+
+    def interrupt_after_first_target(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        report = real_measure(*args, **kwargs)
+        measured["count"] += 1
+        if measured["count"] == 1:
+            os.kill(os.getpid(), signal.SIGINT)
+        return report
+
+    monkeypatch.setattr("subsmith.pipeline.run.measure_qa", interrupt_after_first_target)
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    chosen = tmp_path / "out"
+
+    code, out, err = run_cli(
+        home,
+        [
+            str(video),
+            "--source",
+            "ko",
+            "--target",
+            "en",
+            "--target",
+            "de",
+            "--json",
+            "--job-dir",
+            str(chosen),
+        ],
+        capsys,
+        registry=three_languages(),
+        onscreen=None,
+    )
+
+    assert code == 130
+    assert "interrupted" in err
+    assert "Traceback" not in err
+    events = [json.loads(line) for line in out.splitlines()]
+    wrote = [event["path"] for event in events if event["event"] == "wrote"]
+    assert wrote == [
+        str(video.parent / "input.en.srt"),
+        str(video.parent / "input.en.ass"),
+    ]
+    assert [event["stage"] for event in events if event["event"] == "stage"].count("write") == 1
+    assert (video.parent / "input.en.srt").is_file()
+    assert not (video.parent / "input.de.srt").exists()
+
+
 # --- CLI12.16: a held job directory is refused with exit 2 ------------------------------
 
 

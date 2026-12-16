@@ -56,6 +56,7 @@ from subsmith.pipeline.run import (
     Deliverables,
     JobHeldError,
     RunError,
+    RunResult,
     StageCallback,
     run_targets,
 )
@@ -229,7 +230,9 @@ def _stage_printer(events: _Events, interrupts: InterruptGuard) -> StageCallback
     Recognition runs twice inside the transcribe stage (raw, then biased by the glossary).
     The lane's stream names that stage once, so the glossary-biased pass is reported under
     the same stage rather than as a second one. After each stage the guard is checked, so a
-    SIGINT that arrived during the stage stops the run before the next one starts.
+    SIGINT that arrived during the stage stops the run before the next one starts. Probe
+    defers to extract because ingestion commits both together, and write defers to the
+    pipeline's target boundary, which runs after the wrote events for its deliverables.
     """
     seen_transcribe = False
 
@@ -241,12 +244,19 @@ def _stage_printer(events: _Events, interrupts: InterruptGuard) -> StageCallback
                 return
             seen_transcribe = True
         events.stage(stage, status)
-        if stage == "probe":
-            # Ingestion commits probing and extraction together and reports both when it
-            # returns, so the run stops after `extract`: checking here would drop that
-            # event for work that already finished.
+        if stage in ("probe", "write"):
             return
         interrupts.check()
+
+    return report
+
+
+def _wrote_printer(events: _Events) -> Callable[[RunResult], None]:
+    """Emit one wrote event per deliverable as each target finishes."""
+
+    def report(result: RunResult) -> None:
+        for path in result.deliverables:
+            events.wrote(path)
 
     return report
 
@@ -329,7 +339,7 @@ def _execute(
     nominator: TermNominator | None,
     runner: Runner | None,
     onscreen: OnscreenStage | None,
-) -> list[Path]:
+) -> None:
     """Resolve the languages, wire the stages and run one job into its deliverables."""
     source = registry.profile(source_tag)
     targets = [registry.profile(tag) for tag in target_tags]
@@ -357,7 +367,7 @@ def _execute(
             stream=sys.stderr if options.json else sys.stdout,
         )
     try:
-        result = run_targets(
+        run_targets(
             job,
             source=source,
             targets=targets,
@@ -370,6 +380,7 @@ def _execute(
             onscreen=onscreen,
             source_path=options.job,
             deliverables=_deliverables(settings, job.input_path),
+            on_target=_wrote_printer(events),
             checkpoint=interrupts.check,
         )
     except ProviderRefusal as refusal:
@@ -378,7 +389,6 @@ def _execute(
             f" {job.input_path}: {refusal}",
             call=refusal.call,
         ) from refusal
-    return list(result.deliverables)
 
 
 def _interrupted() -> int:
@@ -486,7 +496,7 @@ def _run(
             targets = list(options.target) or [str(tag) for tag in settings.output.target_languages]
             jobs.append((job, job.source_lang, targets))
     for job, source, targets in jobs:
-        written = _execute(
+        _execute(
             job,
             source_tag=source,
             target_tags=targets,
@@ -502,11 +512,9 @@ def _run(
             runner=runner,
             onscreen=onscreen,
         )
-        for deliverable in written:
-            events.wrote(deliverable)
-        # The last stage callback ran before the QA report and these wrote lines, so a
-        # SIGINT that arrived in between is still pending; the job boundary is where it
-        # ends the run instead of being reported as a success.
+        # The last target checkpoint ran inside the pipeline, after that target's wrote
+        # events; a SIGINT that arrived after it is still pending, and the job boundary is
+        # where it ends the run instead of being reported as a success.
         interrupts.check()
     return 0
 

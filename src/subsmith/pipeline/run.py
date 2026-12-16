@@ -168,6 +168,11 @@ class RunResult:
             paths["onscreen"] = self.onscreen.path
         return paths
 
+    @property
+    def deliverables(self) -> tuple[Path, ...]:
+        """The files a person keeps for this target, never a working file."""
+        return tuple(path for path in (self.srt_path, self.ass_path) if path is not None)
+
 
 @dataclass(frozen=True, slots=True)
 class RunSet:
@@ -185,12 +190,7 @@ class RunSet:
     @property
     def deliverables(self) -> tuple[Path, ...]:
         """The files a person keeps, in target order, never a working file."""
-        return tuple(
-            path
-            for result in self.targets
-            for path in (result.srt_path, result.ass_path)
-            if path is not None
-        )
+        return tuple(path for result in self.targets for path in result.deliverables)
 
 
 @dataclass(frozen=True, slots=True)
@@ -525,7 +525,6 @@ def _tail(
                 offset_ms=head.probe.start_offset_ms,
                 overwrite=job.overwrite,
             )
-    report("write")
 
     qa: dict[str, Any] = measure_qa(
         fitted.cues,
@@ -542,6 +541,10 @@ def _tail(
     if head.onscreen is not None:
         qa["onscreen"] = head.onscreen.qa.to_dict()
     qa_path = write_json(work_dir / QA_FILENAME, qa)
+    # The write stage covers the QA report as well as the deliverables, so its completion
+    # event comes after both are committed; a caller's callback may stop the run on a
+    # pending interrupt.
+    report("write")
 
     return RunResult(
         job=job,
@@ -580,6 +583,7 @@ def run_targets(
     onscreen: OnscreenStage | None = None,
     source_path: Path | None = None,
     deliverables: Deliverables | None = None,
+    on_target: Callable[[RunResult], None] | None = None,
     checkpoint: Callable[[], None] | None = None,
 ) -> RunSet:
     """Run recognition once and translate, fit and write once per target.
@@ -587,7 +591,9 @@ def run_targets(
     `translator_for` builds one translator per target, because a translator carries the
     pair's two profiles. `cue_for` answers the four numbers the fit stage uses for a tag,
     which is how the settings object reaches it; the target's own profile answers when the
-    caller passes none. `checkpoint` runs before each target, so a caller can stop a
+    caller passes none. `on_target` receives each finished target's result after its
+    artifacts are committed, and `checkpoint` runs before the first target and again after
+    that handoff, so a caller can emit a finished target's deliverables and then stop a
     multi-target job between targets without the pipeline knowing what a signal is.
 
     An engine this build does not run is refused here, before the job directory exists and
@@ -625,23 +631,26 @@ def run_targets(
             )
             shared = len(pairs) > 1
             results: list[RunResult] = []
+            if checkpoint is not None:
+                checkpoint()
             for pair in pairs:
+                tag = str(pair.target.tag)
+                result = _tail(
+                    head,
+                    job=replace(job, target_lang=tag),
+                    pair=pair,
+                    translator=translator_for(pair.target),
+                    cue=(cue_for or _target_cue)(pair.target),
+                    condenser=condenser,
+                    on_stage=on_stage,
+                    work_dir=job.job_dir / tag if shared else job.job_dir,
+                    deliverables=deliverables or Deliverables(job.job_dir),
+                )
+                results.append(result)
+                if on_target is not None:
+                    on_target(result)
                 if checkpoint is not None:
                     checkpoint()
-                tag = str(pair.target.tag)
-                results.append(
-                    _tail(
-                        head,
-                        job=replace(job, target_lang=tag),
-                        pair=pair,
-                        translator=translator_for(pair.target),
-                        cue=(cue_for or _target_cue)(pair.target),
-                        condenser=condenser,
-                        on_stage=on_stage,
-                        work_dir=job.job_dir / tag if shared else job.job_dir,
-                        deliverables=deliverables or Deliverables(job.job_dir),
-                    )
-                )
             return RunSet(
                 job=head.job,
                 probe=head.probe,
