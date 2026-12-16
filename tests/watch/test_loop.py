@@ -8,10 +8,16 @@ file, target filtering, stopping on SIGTERM and the per-root lock.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import signal
 import subprocess
+import sys
+import threading
+import time
+import tomllib
+import types
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -29,17 +35,21 @@ from subsmith.languages.profiles import REGISTRY
 from subsmith.languages.profiles._defaults import CUE_DEFAULTS
 from subsmith.languages.tags import Tag
 from subsmith.paths import AppPaths, app_paths
-from subsmith.pipeline.types import Probe
-from subsmith.settings import Settings, load_settings
+from subsmith.pipeline.types import JobConfig, Probe
+from subsmith.settings import DEFAULT_SETTINGS, Settings, load_settings
 from subsmith.watch import state as watch_state
 from subsmith.watch.loop import (
+    WINDOWS_CREATE_NEW_PROCESS_GROUP,
     ChildOutcome,
     ChildProcess,
     FileEvent,
+    SubprocessChild,
     SubprocessJobLauncher,
     WatchLoop,
     child_argv,
     classify_exit,
+    default_observer_factory,
+    filesystem_of,
 )
 
 KO = REGISTRY.profile("ko")
@@ -184,14 +194,15 @@ class RecordingLauncher:
 
     def __init__(self, codes: Sequence[int] | None = None) -> None:
         self.argvs: list[list[str]] = []
+        self.timeouts: list[float] = []
         self.codes = list(codes or [0])
         self.active = 0
         self.max_active = 0
         self.children: list[RecordingChild] = []
 
     def spawn(self, argv: Sequence[str], *, timeout_s: float) -> ChildProcess:
-        del timeout_s
         self.argvs.append(list(argv))
+        self.timeouts.append(timeout_s)
         self.active += 1
         self.max_active = max(self.max_active, self.active)
         code = self.codes.pop(0) if self.codes else 0
@@ -211,25 +222,63 @@ def build_loop(
     *,
     targets: Sequence[LanguageProfile] = (EN,),
     launcher: RecordingLauncher | None = None,
-    observer_factory: Callable[[Sequence[Path]], FakeObserver] | None = None,
+    observer_factory: Callable[[Sequence[Path]], Any] | None = None,
+    prober: Callable[[Path], Probe | None] | None = None,
     clock: FakeClock | None = None,
     retry_backoff_s: float = 0.0,
     warnings: list[str] | None = None,
+    emits: list[str] | None = None,
+    include_patterns: Sequence[str] | None = None,
 ) -> WatchLoop:
     return WatchLoop(
         settings=settings,
-        include=[str(include)],
+        include=list(include_patterns) if include_patterns is not None else [str(include)],
         paths=paths,
         source=KO,
         targets=list(targets),
         launcher=launcher or RecordingLauncher(),
-        prober=no_probe,
+        prober=prober or no_probe,
         observer_factory=observer_factory,
         clock=clock or FakeClock(),
         retry_backoff_s=retry_backoff_s,
         stop_grace_s=0.01,
         warn=warnings.append if warnings is not None else None,
+        emit=emits.append if emits is not None else None,
     )
+
+
+def write_shipped_home(
+    tmp_path: Path,
+    *,
+    include: Path,
+    interval: int | None = None,
+    events: str | None = None,
+) -> tuple[AppPaths, Settings]:
+    """A home whose settings are the shipped defaults, with only the job root and include set."""
+    home = tmp_path / "home"
+    text = DEFAULT_SETTINGS.replace(
+        'job_root = "~/subsmith"', f"job_root = {json.dumps(str(tmp_path / 'jobs'))}"
+    ).replace("include = []", f"include = [{json.dumps(str(include))}]")
+    if interval is not None:
+        text = text.replace("reconcile_interval_s = 900", f"reconcile_interval_s = {interval}")
+    if events is not None:
+        text = text.replace('events = "auto"', f'events = "{events}"')
+    path = home / "config" / "settings.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    paths = app_paths(home=home)
+    return paths, load_settings(paths.settings)
+
+
+def child_environment() -> dict[str, str]:
+    """The environment a spawned child needs to import this worktree's `subsmith`."""
+    import subsmith as loaded
+
+    source_root = str(Path(loaded.__file__).resolve().parents[1])
+    environment = dict(os.environ)
+    existing = environment.get("PYTHONPATH")
+    environment["PYTHONPATH"] = f"{source_root}{os.pathsep}{existing}" if existing else source_root
+    return environment
 
 
 def state_for(
@@ -495,9 +544,10 @@ def test_three_consecutive_failures_of_the_same_class_stop_the_loop_with_exit_fo
 ) -> None:
     root = tmp_path / "tv"
     root.mkdir()
-    write_video(root / "show.mkv")
+    for index, name in enumerate(["a.mkv", "b.mkv", "c.mkv"], start=1):
+        write_video(root / name, b"data", mtime_ns=index * 1_000_000_000)
     paths, settings = write_home(tmp_path, include=root, max_attempts=10)
-    launcher = RecordingLauncher([70, 70, 70, 70])
+    launcher = RecordingLauncher([1, 1, 1, 1])
     loop = build_loop(paths, settings, root, launcher=launcher)
 
     code = run_loop(loop, iterations=12)
@@ -505,8 +555,32 @@ def test_three_consecutive_failures_of_the_same_class_stop_the_loop_with_exit_fo
     captured = capsys.readouterr()
     assert code == 4
     assert len(launcher.argvs) == 3
-    assert "transient" in captured.err
+    assert "permanent" in captured.err
     assert "three consecutive" in captured.err
+    # The failure that stopped the loop is recorded, not left in flight.
+    records = state_for(paths, root.resolve()).files
+    assert all(record.verdict == "failed" for record in records.values())
+    assert len(records) == 3
+
+
+def test_retries_of_one_file_do_not_preempt_the_shipped_max_attempts(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "tv"
+    root.mkdir()
+    write_video(root / "show.mkv")
+    paths, settings = write_shipped_home(tmp_path, include=root, interval=10, events="scan")
+    launcher = RecordingLauncher([70, 70, 70, 70])
+    loop = build_loop(paths, settings, root, launcher=launcher)
+
+    code = run_loop(loop, iterations=12)
+
+    assert code == 0
+    assert len(launcher.argvs) == 3
+    record = state_for(paths, root.resolve()).files["show.mkv"]
+    assert record.verdict == "failed"
+    assert record.attempts == 3
+    assert "transient" in record.reason
 
 
 def test_a_success_between_failures_resets_the_consecutive_count(tmp_path: Path) -> None:
@@ -709,6 +783,625 @@ def test_a_second_watcher_on_the_same_root_refuses_naming_the_root_and_lock(
     assert code == 4
     assert str(root.resolve()) in captured.err
     assert str(lock_path) in captured.err
+
+
+# --- the real child command: runnable entry point, parent home, real observer defaults ----
+
+
+def test_the_child_command_is_runnable_and_reads_the_parent_home(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    paths = app_paths(home=home)
+    job_path = tmp_path / "job.json"
+    job_path.write_text("{}", encoding="utf-8")
+
+    argv = child_argv(job_path, ["en"], home=paths.home)
+
+    assert argv[:5] == [sys.executable, "-m", "subsmith.cli", "--home", str(home)]
+    completed = subprocess.run(
+        argv, capture_output=True, text=True, env=child_environment(), timeout=60
+    )
+    assert completed.returncode == 2
+    assert str(paths.settings) in completed.stderr
+    assert "No module named" not in completed.stderr
+
+
+def test_the_spawned_child_inherits_the_parent_home_before_the_verb(tmp_path: Path) -> None:
+    root = tmp_path / "tv"
+    root.mkdir()
+    write_video(root / "show.mkv")
+    paths, settings = write_home(tmp_path, include=root)
+    launcher = RecordingLauncher([0])
+    loop = build_loop(paths, settings, root, launcher=launcher)
+
+    run_loop(loop, iterations=6)
+
+    argv = launcher.argvs[0]
+    assert paths.home is not None
+    assert argv.index("--home") < argv.index("run")
+    assert argv[argv.index("--home") + 1] == str(paths.home)
+
+
+def test_the_real_child_reaches_ingest_and_refuses_a_bogus_video(tmp_path: Path) -> None:
+    root = tmp_path / "tv"
+    root.mkdir()
+    video = write_video(root / "show.mkv", b"not a video")
+    paths, _ = write_home(tmp_path, include=root)
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+    job_path = job_dir / "job.json"
+    job = JobConfig(
+        input_path=video,
+        job_dir=job_dir,
+        source_lang="ko",
+        target_lang="en",
+        model="tiny",
+        device="cpu",
+    )
+    job_path.write_text(json.dumps(job.to_dict()), encoding="utf-8")
+
+    completed = subprocess.run(
+        child_argv(job_path, ["en"], home=paths.home),
+        capture_output=True,
+        text=True,
+        env=child_environment(),
+        timeout=120,
+    )
+
+    assert completed.returncode == 1
+    assert "subsmith-cli:" in completed.stderr
+    assert "No module named" not in completed.stderr
+    assert not (job_dir / "segments.json").exists()
+
+
+def test_the_declared_dependencies_include_the_observer_auto_mode_imports() -> None:
+    root = Path(__file__).resolve().parents[2]
+    project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    names = {
+        str(dependency).replace(">=", " ").replace("==", " ").replace("<", " ").split()[0].lower()
+        for dependency in project["project"]["dependencies"]
+    }
+    assert "watchdog" in names
+
+
+def test_default_auto_mode_starts_a_real_observer_with_shipped_settings(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "tv"
+    root.mkdir()
+    paths, settings = write_shipped_home(tmp_path, include=root, interval=10)
+    assert settings.watch.events == "auto"
+    loop = WatchLoop(
+        settings=settings,
+        include=[str(root)],
+        paths=paths,
+        source=KO,
+        targets=[EN],
+        prober=no_probe,
+        stop_grace_s=0.01,
+        warn=lambda message: None,
+        emit=lambda line: None,
+    )
+
+    code = loop.run(max_iterations=1)
+
+    assert code == 0
+    assert loop.reconcile_count == 1
+
+
+# --- an event during retry backoff does not create a second job --------------------------
+
+
+def test_an_event_during_retry_backoff_does_not_queue_a_second_job(tmp_path: Path) -> None:
+    root = tmp_path / "tv"
+    root.mkdir()
+    video = write_video(root / "show.mkv")
+    paths, settings = write_home(tmp_path, include=root, events="auto", interval=1)
+    clock = FakeClock()
+    observer = FakeObserver(clock, [FileEvent(video, "modified")])
+    launcher = RecordingLauncher([70, 70, 70, 70])
+    loop = build_loop(
+        paths,
+        settings,
+        root,
+        launcher=launcher,
+        observer_factory=lambda roots: observer,
+        clock=clock,
+        retry_backoff_s=1.0,
+    )
+
+    code = loop.run(max_iterations=12)
+
+    assert code == 0
+    assert len(launcher.argvs) == 3
+    job_paths = {argv[argv.index("--job") + 1] for argv in launcher.argvs}
+    assert len(job_paths) == 1
+    record = state_for(paths, root.resolve()).files["show.mkv"]
+    assert record.verdict == "failed"
+    assert record.attempts == 3
+
+
+# --- idle SIGTERM in auto mode is observed inside the observer wait ----------------------
+
+
+def test_sigterm_while_idle_in_auto_mode_stops_promptly(tmp_path: Path) -> None:
+    root = tmp_path / "tv"
+    root.mkdir()
+    paths, settings = write_home(tmp_path, include=root, events="auto", interval=900)
+    closed: list[bool] = []
+
+    class SlowObserver:
+        def poll(self, timeout_s: float) -> list[FileEvent]:
+            time.sleep(timeout_s)
+            return []
+
+        def close(self) -> None:
+            closed.append(True)
+
+    loop = WatchLoop(
+        settings=settings,
+        include=[str(root)],
+        paths=paths,
+        source=KO,
+        targets=[EN],
+        prober=no_probe,
+        observer_factory=lambda roots: SlowObserver(),
+        stop_grace_s=0.01,
+        warn=lambda message: None,
+        emit=lambda line: None,
+    )
+
+    def sender() -> None:
+        time.sleep(0.15)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    thread = threading.Thread(target=sender, daemon=True)
+    thread.start()
+    started = time.monotonic()
+    code = loop.run(max_iterations=2)
+    elapsed = time.monotonic() - started
+    thread.join(timeout=1.0)
+
+    assert code == 0
+    assert elapsed < 1.0
+    assert closed == [True]
+
+
+# --- observer depth, inotify downgrade, mount table, start/prune/near-miss lines ---------
+
+
+def install_fake_watchdog(
+    monkeypatch: pytest.MonkeyPatch, make_observer: Callable[[], Any]
+) -> None:
+    events: Any = types.ModuleType("watchdog.events")
+
+    class FileSystemEventHandler:
+        def on_any_event(self, event: Any) -> None:
+            pass
+
+    observers: Any = types.ModuleType("watchdog.observers")
+    watchdog: Any = types.ModuleType("watchdog")
+    events.FileSystemEventHandler = FileSystemEventHandler
+    observers.Observer = make_observer
+    watchdog.events = events
+    watchdog.observers = observers
+    for name, module in (
+        ("watchdog", watchdog),
+        ("watchdog.events", events),
+        ("watchdog.observers", observers),
+    ):
+        monkeypatch.setitem(sys.modules, name, module)
+
+
+def test_include_depth_decides_whether_the_observer_watches_recursively(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "tv"
+    (root / "nested").mkdir(parents=True)
+    paths, settings = write_home(tmp_path, include=root, events="auto", interval=10)
+    scheduled: list[tuple[str, bool]] = []
+
+    class RecordingObserver:
+        def schedule(self, handler: object, path: str, recursive: bool = False) -> None:
+            del handler
+            scheduled.append((path, recursive))
+
+        def start(self) -> None:
+            pass
+
+        def stop(self) -> None:
+            pass
+
+        def join(self, timeout: float | None = None) -> None:
+            del timeout
+
+    install_fake_watchdog(monkeypatch, RecordingObserver)
+    for pattern, expected in (
+        ([str(root)], False),
+        ([f"{root}/**/*.mkv"], True),
+        ([f"{root}/*/*.mkv"], True),
+    ):
+        scheduled.clear()
+        loop = build_loop(paths, settings, root, include_patterns=pattern)
+        loop.run(max_iterations=1)
+        assert scheduled == [(str(root.resolve()), expected)]
+
+
+def test_a_watch_the_kernel_refuses_degrades_to_scan_and_warns_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "tv"
+    root.mkdir()
+    warnings: list[str] = []
+
+    class RefusingObserver:
+        def schedule(self, handler: object, path: str, recursive: bool = False) -> None:
+            del handler, path, recursive
+            raise OSError(errno.ENOSPC, "inotify watch limit reached")
+
+        def start(self) -> None:
+            pass
+
+        def stop(self) -> None:
+            pass
+
+        def join(self, timeout: float | None = None) -> None:
+            del timeout
+
+    install_fake_watchdog(monkeypatch, RefusingObserver)
+
+    result = default_observer_factory([root], recursive_roots={root: False}, warn=warnings.append)
+
+    assert result is None
+    assert len(warnings) == 1
+    assert str(root) in warnings[0]
+    assert "fs.inotify.max_user_watches" in warnings[0]
+
+
+def test_one_refused_root_leaves_the_other_watch_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refused = tmp_path / "refused"
+    watched = tmp_path / "watched"
+    refused.mkdir()
+    watched.mkdir()
+    scheduled: list[tuple[str, bool]] = []
+    started: list[bool] = []
+    warnings: list[str] = []
+
+    class MixedObserver:
+        def schedule(self, handler: object, path: str, recursive: bool = False) -> None:
+            del handler
+            if path == str(refused):
+                raise OSError(errno.ENOSPC, "inotify watch limit reached")
+            scheduled.append((path, recursive))
+
+        def start(self) -> None:
+            started.append(True)
+
+        def stop(self) -> None:
+            pass
+
+        def join(self, timeout: float | None = None) -> None:
+            del timeout
+
+    install_fake_watchdog(monkeypatch, MixedObserver)
+
+    result = default_observer_factory(
+        [refused, watched],
+        recursive_roots={refused: True, watched: False},
+        warn=warnings.append,
+    )
+
+    assert result is not None
+    assert scheduled == [(str(watched), False)]
+    assert started == [True]
+    assert len(warnings) == 1
+    assert "fs.inotify.max_user_watches" in warnings[0]
+
+
+def test_auto_mode_falls_back_to_the_reconciling_scan_when_no_watch_can_be_added(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "tv"
+    root.mkdir()
+    paths, settings = write_home(tmp_path, include=root, events="auto", interval=10)
+    warnings: list[str] = []
+
+    class RefusingObserver:
+        def schedule(self, handler: object, path: str, recursive: bool = False) -> None:
+            del handler, path, recursive
+            raise OSError(errno.EMFILE, "inotify watch limit reached")
+
+        def start(self) -> None:
+            pass
+
+        def stop(self) -> None:
+            pass
+
+        def join(self, timeout: float | None = None) -> None:
+            del timeout
+
+    install_fake_watchdog(monkeypatch, RefusingObserver)
+    loop = build_loop(paths, settings, root, warnings=warnings)
+
+    code = loop.run(max_iterations=2)
+
+    assert code == 0
+    assert loop.reconcile_count >= 2
+    assert len(warnings) == 1
+    assert "fs.inotify.max_user_watches" in warnings[0]
+
+
+def test_filesystem_of_reads_the_longest_matching_mount() -> None:
+    table = (
+        "31 1 8:2 / / rw,relatime - ext4 /dev/sda2 rw\n"
+        "40 31 0:42 / /media/tv rw - nfs4 server:/export rw\n"
+        "41 31 0:43 / /media/tv\\040archive rw - cifs //server/share rw\n"
+    )
+
+    assert filesystem_of(Path("/media/tv/show.mkv"), table=table) == "nfs4"
+    assert filesystem_of(Path("/media/tv archive/show.mkv"), table=table) == "cifs"
+    assert filesystem_of(Path("/srv/show.mkv"), table=table) == "ext4"
+
+
+def test_the_start_line_names_the_root_and_its_filesystem(tmp_path: Path) -> None:
+    root = tmp_path / "tv"
+    root.mkdir()
+    paths, settings = write_home(tmp_path, include=root)
+    emits: list[str] = []
+    loop = build_loop(paths, settings, root, emits=emits)
+
+    code = loop.run(max_iterations=1)
+
+    assert code == 0
+    assert f"start {root.resolve()} {filesystem_of(root)}" in emits
+
+
+def test_an_excluded_directory_is_logged_as_a_prune(tmp_path: Path) -> None:
+    root = tmp_path / "tv"
+    write_video(root / "show.mkv")
+    write_video(root / "Subs" / "extra.mkv")
+    paths, settings = write_home(tmp_path, include=root)
+    emits: list[str] = []
+    loop = build_loop(paths, settings, root, emits=emits)
+
+    code = run_loop(loop, iterations=4)
+
+    assert code == 0
+    pruned = [line for line in emits if line.startswith("prune ")]
+    assert pruned
+    assert {Path(line.split(" ", 1)[1]).resolve() for line in pruned} == {(root / "Subs").resolve()}
+
+
+def test_a_near_miss_is_logged_with_its_raw_value_and_target(tmp_path: Path) -> None:
+    root = tmp_path / "tv"
+    root.mkdir()
+    video = write_video(root / "show.mkv")
+    (root / "show.pt.srt").write_text("1\n", encoding="utf-8")
+    paths, settings = write_home(tmp_path, include=root)
+    regional = target_profile("pt-br")
+    emits: list[str] = []
+    launcher = RecordingLauncher([0])
+    loop = build_loop(paths, settings, root, targets=[regional], launcher=launcher, emits=emits)
+
+    code = run_loop(loop, iterations=6)
+
+    assert code == 0
+    near = [line for line in emits if line.startswith("near-miss ")]
+    assert len(near) == 1
+    assert str(video) in near[0]
+    assert "pt-br" in near[0]
+    assert 'name="pt"' in near[0]
+
+
+# --- an unwritable state or job directory is fatal with one line --------------------------
+
+
+def test_an_unwritable_state_directory_exits_four_with_one_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "tv"
+    root.mkdir()
+    paths, settings = write_home(tmp_path, include=root)
+    paths.state.write_text("not a directory", encoding="utf-8")
+    loop = build_loop(paths, settings, root)
+
+    code = loop.run(max_iterations=2)
+
+    captured = capsys.readouterr()
+    assert code == 4
+    assert "Traceback" not in captured.err
+    assert str(paths.state) in captured.err
+    assert len(captured.err.strip().splitlines()) == 1
+
+
+def test_an_unwritable_job_directory_exits_four_with_one_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "tv"
+    root.mkdir()
+    write_video(root / "show.mkv")
+    paths, settings = write_home(tmp_path, include=root)
+    blocked = tmp_path / "jobs"
+    blocked.write_text("not a directory", encoding="utf-8")
+    loop = build_loop(paths, settings, root)
+
+    code = loop.run(max_iterations=4)
+
+    captured = capsys.readouterr()
+    assert code == 4
+    assert "Traceback" not in captured.err
+    assert str(blocked) in captured.err
+    assert len(captured.err.strip().splitlines()) == 1
+
+
+# --- Windows process-group launch and stop ------------------------------------------------
+
+
+def test_windows_launch_uses_a_new_process_group(monkeypatch: pytest.MonkeyPatch) -> None:
+    recorded: dict[str, Any] = {}
+
+    def fake_popen(argv: Sequence[str], **kwargs: Any) -> Any:
+        recorded["argv"] = list(argv)
+        recorded["kwargs"] = kwargs
+        return object()
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    launcher = SubprocessJobLauncher(windows=True)
+
+    launcher.spawn(["subsmith-cli", "run"], timeout_s=5.0)
+
+    assert recorded["kwargs"] == {"creationflags": WINDOWS_CREATE_NEW_PROCESS_GROUP}
+    assert "start_new_session" not in recorded["kwargs"]
+
+
+def test_windows_terminate_sends_a_console_break_and_falls_back_to_terminate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeProcess:
+        pid = 4321
+
+        def __init__(self) -> None:
+            self.terminated = False
+
+        def terminate(self) -> None:
+            self.terminated = True
+
+        def kill(self) -> None:
+            pass
+
+        def wait(self, timeout_s: float | None = None) -> int:
+            del timeout_s
+            return 0
+
+    signals: list[tuple[int, int]] = []
+
+    def fake_kill(pid: int, signum: int) -> None:
+        signals.append((pid, signum))
+
+    monkeypatch.setattr(os, "kill", fake_kill)
+    process = FakeProcess()
+    child = SubprocessChild(process, windows=True)
+
+    child.terminate()
+    assert signals == [(4321, 1)]
+    assert not process.terminated
+
+    def refusing_kill(pid: int, signum: int) -> None:
+        del pid, signum
+        raise OSError(errno.ESRCH, "no such process")
+
+    monkeypatch.setattr(os, "kill", refusing_kill)
+    child.terminate()
+    assert process.terminated
+
+
+def test_windows_kill_asks_taskkill_to_take_the_process_tree(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeProcess:
+        pid = 4321
+
+        def __init__(self) -> None:
+            self.killed = False
+
+        def terminate(self) -> None:
+            pass
+
+        def kill(self) -> None:
+            self.killed = True
+
+        def wait(self, timeout_s: float | None = None) -> int:
+            del timeout_s
+            return 0
+
+    calls: list[list[str]] = []
+
+    def fake_run(argv: Sequence[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        del kwargs
+        calls.append(list(argv))
+        return subprocess.CompletedProcess(list(argv), 0)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    process = FakeProcess()
+    child = SubprocessChild(process, windows=True)
+
+    child.kill()
+
+    assert calls == [["taskkill", "/PID", "4321", "/T", "/F"]]
+    assert not process.killed
+
+
+# --- watch.job_timeout_s: zero derives, positive fixes the timeout ------------------------
+
+
+def long_probe(_video: Path) -> Probe:
+    return Probe(container="matroska", duration_ms=600_000, streams=())
+
+
+def short_probe(_video: Path) -> Probe:
+    return Probe(container="matroska", duration_ms=60_000, streams=())
+
+
+def test_watch_job_timeout_s_accepts_zero_and_a_fixed_value(tmp_path: Path) -> None:
+    root = tmp_path / "tv"
+    root.mkdir()
+    paths, settings = write_home(tmp_path, include=root)
+    assert settings.watch.job_timeout_s == 0
+
+    text = paths.settings.read_text(encoding="utf-8")
+    paths.settings.write_text(
+        text.replace("max_attempts = 3", "max_attempts = 3\njob_timeout_s = 3600"),
+        encoding="utf-8",
+    )
+
+    assert load_settings(paths.settings).watch.job_timeout_s == 3600
+
+
+def test_the_job_timeout_is_derived_from_duration_or_fixed_by_setting(tmp_path: Path) -> None:
+    root_one = tmp_path / "one" / "tv"
+    root_one.mkdir(parents=True)
+    write_video(root_one / "show.mkv")
+    paths_one, settings_one = write_home(tmp_path / "one", include=root_one)
+    launcher_one = RecordingLauncher([0])
+    loop_one = build_loop(
+        paths_one, settings_one, root_one, launcher=launcher_one, prober=long_probe
+    )
+    run_loop(loop_one, iterations=6)
+    assert launcher_one.timeouts == [3600.0]
+
+    root_two = tmp_path / "two" / "tv"
+    root_two.mkdir(parents=True)
+    write_video(root_two / "show.mkv")
+    paths_two, settings_two = write_home(tmp_path / "two", include=root_two)
+    launcher_two = RecordingLauncher([0])
+    loop_two = build_loop(
+        paths_two, settings_two, root_two, launcher=launcher_two, prober=short_probe
+    )
+    run_loop(loop_two, iterations=6)
+    assert launcher_two.timeouts == [900.0]
+
+    root_three = tmp_path / "three" / "tv"
+    root_three.mkdir(parents=True)
+    write_video(root_three / "show.mkv")
+    paths_three, _ = write_home(tmp_path / "three", include=root_three)
+    text = paths_three.settings.read_text(encoding="utf-8")
+    paths_three.settings.write_text(
+        text.replace("max_attempts = 3", "max_attempts = 3\njob_timeout_s = 120"),
+        encoding="utf-8",
+    )
+    settings_three = load_settings(paths_three.settings)
+    launcher_three = RecordingLauncher([0])
+    loop_three = build_loop(
+        paths_three,
+        settings_three,
+        root_three,
+        launcher=launcher_three,
+        prober=long_probe,
+    )
+    run_loop(loop_three, iterations=6)
+    assert launcher_three.timeouts == [120.0]
 
 
 # --- failure classification -----------------------------------------------------------------

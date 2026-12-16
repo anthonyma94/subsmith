@@ -18,6 +18,7 @@ from __future__ import annotations
 import contextlib
 import importlib
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -74,7 +75,15 @@ DEFAULT_JOB_TIMEOUT_S = 900.0
 JOB_TIMEOUT_FACTOR = 6.0
 DEFAULT_RETRY_BACKOFF_S = 5.0
 CHILD_WAIT_SLICE_S = 0.05
+# The observer is waited on in slices this short so a stop signal is seen before the next
+# reconcile interval, which can be fifteen minutes.
+OBSERVER_WAIT_SLICE_S = 0.1
+# Windows defines these in subprocess/signal only on Windows; the values are the API's.
+WINDOWS_CREATE_NEW_PROCESS_GROUP = 0x00000200
+WINDOWS_CTRL_BREAK_EVENT = 1
 _EXIT_LABEL = {2: "configuration error", 4: "provider refusal"}
+_MOUNTINFO = "/proc/self/mountinfo"
+_MOUNT_ESCAPE = re.compile(r"\\([0-7]{3})")
 
 
 class WatchFatal(Exception):
@@ -172,10 +181,16 @@ class FileEvent:
 
 
 class SubprocessChild:
-    """A Popen child started in its own process group."""
+    """A Popen child with its own process group, stopped the way its platform allows.
 
-    def __init__(self, process: Any) -> None:
+    POSIX children run in a new session so `killpg` reaches the whole job; Windows has no
+    `killpg` and no `SIGKILL`, so a child there is stopped with a console break (or
+    `terminate`) and killed with `taskkill /T /F`, which takes its process tree with it.
+    """
+
+    def __init__(self, process: Any, *, windows: bool | None = None) -> None:
         self._process = process
+        self._windows = (os.name == "nt") if windows is None else windows
 
     def wait(self, timeout_s: float) -> int | None:
         try:
@@ -184,27 +199,67 @@ class SubprocessChild:
             return None
 
     def terminate(self) -> None:
-        self._signal_group(signal.SIGTERM)
+        if self._windows:
+            self._stop_windows(graceful=True)
+        else:
+            self._signal_group(signal.SIGTERM)
 
     def kill(self) -> None:
-        self._signal_group(signal.SIGKILL)
+        if self._windows:
+            self._stop_windows(graceful=False)
+        else:
+            self._signal_group(signal.SIGKILL)
 
     def _signal_group(self, signum: int) -> None:
         pid = int(self._process.pid)
         try:
             os.killpg(os.getpgid(pid), signum)
         except ProcessLookupError, PermissionError:
-            with contextlib.suppress(ProcessLookupError):
+            with contextlib.suppress(ProcessLookupError, PermissionError):
                 self._process.send_signal(signum)
+
+    def _stop_windows(self, *, graceful: bool) -> None:
+        pid = int(self._process.pid)
+        if graceful:
+            # CTRL_BREAK reaches every process in the new group; fall back to terminating
+            # the direct child when it has no console to receive the event.
+            try:
+                os.kill(pid, WINDOWS_CTRL_BREAK_EVENT)
+            except OSError:
+                with contextlib.suppress(OSError):
+                    self._process.terminate()
+            return
+        try:
+            completed = subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            completed = None
+        if completed is None or completed.returncode != 0:
+            with contextlib.suppress(OSError):
+                self._process.kill()
 
 
 class SubprocessJobLauncher:
-    """The real launcher: every job is its own process group via `start_new_session`."""
+    """The real launcher: a child in its own process group on POSIX and on Windows."""
+
+    def __init__(self, *, windows: bool | None = None) -> None:
+        self._windows = (os.name == "nt") if windows is None else windows
 
     def spawn(self, argv: Sequence[str], *, timeout_s: float) -> ChildProcess:
         del timeout_s
-        process = subprocess.Popen(list(argv), start_new_session=True)
-        return SubprocessChild(process)
+        if self._windows:
+            process = subprocess.Popen(list(argv), creationflags=WINDOWS_CREATE_NEW_PROCESS_GROUP)
+        else:
+            process = subprocess.Popen(list(argv), start_new_session=True)
+        return SubprocessChild(process, windows=self._windows)
+
+
+def _warn_to_stderr(message: str) -> None:
+    print(f"subsmith-cli: {message}", file=sys.stderr)
 
 
 @dataclass(frozen=True, slots=True)
@@ -230,8 +285,21 @@ class _WatchdogAdapter:
         self.observer.join(timeout=5)
 
 
-def default_observer_factory(roots: Sequence[Path]) -> FileEvents:
-    """The real filesystem observer over watchdog, imported only when `auto` runs."""
+def default_observer_factory(
+    roots: Sequence[Path],
+    *,
+    recursive_roots: Mapping[Path, bool] | None = None,
+    warn: Callable[[str], None] | None = None,
+) -> FileEvents | None:
+    """The real filesystem observer over watchdog, imported only when `auto` runs.
+
+    Each root is watched recursively only when an include under it reaches below one level
+    (`recursive_roots`), because a one-level include watched recursively registers an
+    inotify watch on every nested directory. A watch the kernel refuses (ENOSPC, EMFILE)
+    leaves that subtree to the reconciling scan and warns once naming
+    `fs.inotify.max_user_watches`; with no watchable root the result is None and the loop
+    runs the scan alone.
+    """
     try:
         events_module: Any = importlib.import_module("watchdog.events")
         observers_module: Any = importlib.import_module("watchdog.observers")
@@ -253,11 +321,68 @@ def default_observer_factory(roots: Sequence[Path]) -> FileEvents:
     handler: Any = handler_class()
     handler.on_any_event = on_any_event
     observer: Any = observers_module.Observer()
+    notify = _warn_to_stderr if warn is None else warn
+    watched = 0
+    warned = False
     for root in roots:
-        if root.exists():
-            observer.schedule(handler, str(root), recursive=True)
-    observer.start()
+        if not root.exists():
+            continue
+        recursive = True if recursive_roots is None else recursive_roots.get(root, True)
+        try:
+            observer.schedule(handler, str(root), recursive=recursive)
+        except OSError as error:
+            if not warned:
+                warned = True
+                notify(
+                    f"cannot watch {root}: {error}; that subtree falls back to the reconciling"
+                    ' scan; raise fs.inotify.max_user_watches or set watch.events = "scan"'
+                )
+            continue
+        watched += 1
+    if watched == 0:
+        return None
+    try:
+        observer.start()
+    except OSError as error:
+        with contextlib.suppress(Exception):
+            observer.stop()
+        notify(
+            f"cannot start the filesystem observer: {error}; every root falls back to the"
+            " reconciling scan; raise fs.inotify.max_user_watches or set"
+            ' watch.events = "scan"'
+        )
+        return None
     return _WatchdogAdapter(observer=observer, queue=queue)
+
+
+def filesystem_of(path: Path, *, table: str | None = None) -> str:
+    """The filesystem type `path` lives on, read from the mount table when there is one.
+
+    The watch start line names it so a network share that never delivers events is visible
+    rather than inferred. Linux exposes the table at `/proc/self/mountinfo`; elsewhere the
+    answer is `unknown`, never a guess.
+    """
+    if table is None:
+        try:
+            table = Path(_MOUNTINFO).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return "unknown"
+    target = path.resolve()
+    best_mount = ""
+    best_type = "unknown"
+    for line in table.splitlines():
+        left, separator, right = line.partition(" - ")
+        if not separator:
+            continue
+        fields = left.split()
+        right_fields = right.split()
+        if len(fields) < 5 or not right_fields:
+            continue
+        mount = Path(_MOUNT_ESCAPE.sub(lambda match: chr(int(match.group(1), 8)), fields[4]))
+        if (target == mount or mount in target.parents) and len(str(mount)) >= len(best_mount):
+            best_mount = str(mount)
+            best_type = right_fields[0]
+    return best_type
 
 
 @dataclass(slots=True)
@@ -290,7 +415,7 @@ class QueueItem:
 
 
 Prober = Callable[[Path], Probe | None]
-ObserverFactory = Callable[[Sequence[Path]], FileEvents]
+ObserverFactory = Callable[[Sequence[Path]], FileEvents | None]
 
 
 def _default_probe(video: Path) -> Probe | None:
@@ -299,9 +424,22 @@ def _default_probe(video: Path) -> Probe | None:
     return probe_media(video)
 
 
-def child_argv(job_path: Path, targets: Sequence[str]) -> list[str]:
-    """The command one job child runs: `run --job <job.json> --target <tag>...`."""
-    argv = [sys.executable, "-m", "subsmith.cli", "run", "--job", str(job_path)]
+def child_argv(
+    job_path: Path,
+    targets: Sequence[str],
+    *,
+    home: Path | None = None,
+) -> list[str]:
+    """The command one job child runs: `run --job <job.json> --target <tag>...`.
+
+    `--home` comes before the verb because the child is another process and must read the
+    same settings file as the parent; the verb runs through `subsmith.cli.__main__`, which
+    is what makes `-m subsmith.cli` executable.
+    """
+    argv = [sys.executable, "-m", "subsmith.cli"]
+    if home is not None:
+        argv.extend(["--home", str(home)])
+    argv.extend(["run", "--job", str(job_path)])
     for tag in targets:
         argv.extend(["--target", tag])
     return argv
@@ -353,7 +491,7 @@ class WatchLoop:
         self._force = force
         self._retry_backoff_s = retry_backoff_s
         self._stop_grace_s = stop_grace_s
-        self._warn = warn or self._warn_to_stderr
+        self._warn = warn or _warn_to_stderr
         self._emit = emit or print
         self._globs = tuple(compile_pattern(pattern) for pattern in include)
         self._roots = _watch_roots(self._globs)
@@ -429,7 +567,7 @@ class WatchLoop:
         for root in self._roots:
             state = self._states[root]
             globs = [glob for glob in self._globs if self._under(glob.root, root)]
-            selection = select(globs, self._settings.watch.exclude)
+            selection = select(globs, self._settings.watch.exclude, on_prune=self._emit_prune)
             for path in selection.paths:
                 if not path.is_file() or path.suffix.lower() not in VIDEO_EXTENSIONS:
                     continue
@@ -486,7 +624,7 @@ class WatchLoop:
                     existing.mtime_ns = stat.st_mtime_ns
                     existing.since = now
             state.last_reconcile = _iso_now()
-            save_state(state_path(self._state_dir, root), state)
+            self._save_state(root, state)
 
     def _restore_pending(
         self,
@@ -520,14 +658,12 @@ class WatchLoop:
                 lock.acquire()
                 locks.append(lock)
             self._load_states()
+            for root in self._roots:
+                self._emit(f"start {root} {filesystem_of(root)}")
             if self._settings.watch.events == "auto":
-                factory = self._observer_factory or default_observer_factory
-                observer = factory(self._roots)
+                observer = self._start_observer()
             return self._loop(max_iterations=max_iterations, observer=observer)
-        except WatchLockedError as error:
-            print(f"subsmith-cli: {error}", file=sys.stderr)
-            return 4
-        except WatchFatal as error:
+        except (WatchLockedError, WatchFatal, OSError) as error:
             print(f"subsmith-cli: {error}", file=sys.stderr)
             return 4
         finally:
@@ -537,8 +673,43 @@ class WatchLoop:
             for lock in reversed(locks):
                 lock.release()
 
+    def _start_observer(self) -> FileEvents | None:
+        """The observer for `auto` mode, or None when the kernel refused every watch."""
+        if self._observer_factory is not None:
+            return self._observer_factory(self._roots)
+        return default_observer_factory(
+            self._roots, recursive_roots=self._recursive_roots(), warn=self._warn
+        )
+
+    def _recursive_roots(self) -> dict[Path, bool]:
+        """Per watched root, whether any include under it reaches below one level."""
+        result: dict[Path, bool] = {}
+        for root in self._roots:
+            result[root] = any(
+                self._under(glob.root, root)
+                and (glob.recursive or (glob.max_depth is not None and glob.max_depth > 1))
+                for glob in self._globs
+            )
+        return result
+
+    def _emit_prune(self, path: Path) -> None:
+        self._emit(f"prune {path}")
+
+    def _save_state(self, root: Path, state: RootState) -> None:
+        """Write one root's state file; an unwritable directory is fatal with its path named."""
+        path = state_path(self._state_dir, root)
+        try:
+            save_state(path, state)
+        except OSError as error:
+            raise WatchFatal(f"cannot write watch state {path}: {error}") from error
+
     def _load_states(self) -> None:
-        self._state_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            self._state_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            raise WatchFatal(
+                f"cannot create watch state directory {self._state_dir}: {error}"
+            ) from error
         for root in self._roots:
             path = state_path(self._state_dir, root)
             self._states[root] = load_state(
@@ -571,15 +742,32 @@ class WatchLoop:
                 break
             delay = self._delay(next_reconcile)
             if observer is not None:
-                events = observer.poll(delay)
-                event_time = self._now()
-                for event in events:
-                    self.note_event(event.path, event_time)
+                self._collect_events(observer, delay)
             else:
                 self._wait(delay)
         if self._stop_signal == signal.SIGINT:
             return 130
         return 0
+
+    def _collect_events(self, observer: FileEvents, delay: float) -> None:
+        """Wait up to `delay` for observer events, in short slices so a stop is seen promptly.
+
+        `queue.get(timeout=...)` resumes its timed wait through a signal handler (PEP 475),
+        so one call covering a fifteen minute reconcile interval would ignore SIGTERM until
+        it expired. Each slice is at most `OBSERVER_WAIT_SLICE_S` and the stop event is
+        checked between them; an event ends the wait early.
+        """
+        deadline = self._now() + delay
+        wall_deadline = time.monotonic() + delay
+        while not self._stop_event.is_set():
+            remaining = min(deadline - self._now(), wall_deadline - time.monotonic())
+            slice_s = max(0.0, min(remaining, OBSERVER_WAIT_SLICE_S))
+            events = observer.poll(slice_s)
+            event_time = self._now()
+            for event in events:
+                self.note_event(event.path, event_time)
+            if events or delay <= 0 or remaining <= 0:
+                return
 
     def _delay(self, next_reconcile: float) -> float:
         current = self._now()
@@ -599,6 +787,8 @@ class WatchLoop:
         return any(item.not_before <= now for item in self._queue)
 
     def _queue_ready(self, entry: PendingFile, now: float) -> None:
+        if self._already_queued(entry.path):
+            return
         probe: Probe | None
         try:
             probe = self._prober(entry.path)
@@ -610,7 +800,12 @@ class WatchLoop:
         decision = decide(entry.path, self._targets, probe=probe, force=self._force)
         for line in decision.lines():
             self._emit(line)
+        for near in decision.near_misses:
+            self._emit(
+                f"near-miss {entry.path} {near.target.tag}: {near.evidence.describe(near.target)}"
+            )
         state = self._states[entry.root]
+        record = state.files.get(entry.relative)
         missing = decision.missing
         if not missing:
             reason = "; ".join(match.evidence.describe(match.target) for match in decision.existing)
@@ -623,10 +818,13 @@ class WatchLoop:
                 mtime_ns=entry.mtime_ns,
                 job_dir=str(entry.job_dir) if entry.job_dir is not None else None,
             )
-            save_state(state_path(self._state_dir, entry.root), state)
+            self._save_state(entry.root, state)
             return
-        job_dir = entry.job_dir or (self._job_root() / new_job_id())
-        job_dir.mkdir(parents=True, exist_ok=True)
+        job_dir = entry.job_dir
+        if job_dir is None and record is not None and record.job_dir:
+            job_dir = Path(record.job_dir)
+        if job_dir is None:
+            job_dir = self._job_root() / new_job_id()
         tags = " ".join(str(target.tag) for target in missing)
         job = JobConfig(
             input_path=entry.path,
@@ -636,7 +834,11 @@ class WatchLoop:
             model=self._settings.transcribe.model,
             device=self._settings.transcribe.device,
         )
-        write_json(job_dir / "job.json", job.to_dict())
+        try:
+            job_dir.mkdir(parents=True, exist_ok=True)
+            write_json(job_dir / "job.json", job.to_dict())
+        except OSError as error:
+            raise WatchFatal(f"cannot write job directory {job_dir}: {error}") from error
         state.files[entry.relative] = FileRecord(
             verdict="queued",
             reason=tags,
@@ -646,11 +848,9 @@ class WatchLoop:
             mtime_ns=entry.mtime_ns,
             job_dir=str(job_dir),
         )
-        save_state(state_path(self._state_dir, entry.root), state)
+        self._save_state(entry.root, state)
         self._emit(f"queue {entry.path} {tags}")
-        timeout_s = DEFAULT_JOB_TIMEOUT_S
-        if probe is not None:
-            timeout_s = max(DEFAULT_JOB_TIMEOUT_S, probe.duration_ms / 1000.0 * JOB_TIMEOUT_FACTOR)
+        timeout_s = self._job_timeout_s(probe)
         self._queue.append(
             QueueItem(
                 path=entry.path,
@@ -664,6 +864,15 @@ class WatchLoop:
                 not_before=now,
             )
         )
+
+    def _job_timeout_s(self, probe: Probe | None) -> float:
+        """`watch.job_timeout_s`, or the derived six-times-duration with a 900 s floor."""
+        fixed = self._settings.watch.job_timeout_s
+        if fixed > 0:
+            return float(fixed)
+        if probe is None:
+            return DEFAULT_JOB_TIMEOUT_S
+        return max(DEFAULT_JOB_TIMEOUT_S, probe.duration_ms / 1000.0 * JOB_TIMEOUT_FACTOR)
 
     def _process_next(self, now: float) -> None:
         ready = [item for item in self._queue if item.not_before <= now]
@@ -683,8 +892,12 @@ class WatchLoop:
             mtime_ns=self._stat_mtime(item.path),
         )
         state.files[item.relative] = started
-        save_state(state_path(self._state_dir, item.root), state)
-        argv = child_argv(item.job_dir / "job.json", [str(target.tag) for target in item.targets])
+        self._save_state(item.root, state)
+        argv = child_argv(
+            item.job_dir / "job.json",
+            [str(target.tag) for target in item.targets],
+            home=self._paths.home,
+        )
         child = self._launcher.spawn(argv, timeout_s=item.timeout_s)
         self._child = child
         try:
@@ -693,7 +906,7 @@ class WatchLoop:
             self._child = None
         if stopped:
             state.files[item.relative] = replace(started, verdict="queued", timestamp=_iso_now())
-            save_state(state_path(self._state_dir, item.root), state)
+            self._save_state(item.root, state)
             return
         failure = classify_exit(outcome)
         if failure is None:
@@ -703,24 +916,26 @@ class WatchLoop:
                 reason=tags,
                 timestamp=_iso_now(),
             )
-            save_state(state_path(self._state_dir, item.root), state)
+            self._save_state(item.root, state)
             self._failure_class = None
             self._failure_count = 0
             self._emit(f"done {item.path} {tags}")
             return
         detail = self._failure_detail(failure, outcome)
-        self._note_consecutive(failure, detail)
         if (
             failure is FailureClass.TRANSIENT
             and started.attempts < self._settings.watch.max_attempts
         ):
+            # A retry that is still owed is not a terminal failure: the file is queued
+            # again, and only when its attempts are spent does it count toward the
+            # three-consecutive-failure stop.
             state.files[item.relative] = replace(
                 started,
                 verdict="queued",
                 reason=detail,
                 timestamp=_iso_now(),
             )
-            save_state(state_path(self._state_dir, item.root), state)
+            self._save_state(item.root, state)
             self._emit(f"failed {item.path} {detail}")
             retry = replace(
                 item,
@@ -729,13 +944,16 @@ class WatchLoop:
             )
             self._queue.append(retry)
             return
+        # The terminal verdict is written before the loop-stop check, so a failure that
+        # stops the loop is still recorded as failed for this file.
         state.files[item.relative] = replace(
             started, verdict="failed", reason=detail, timestamp=_iso_now()
         )
-        save_state(state_path(self._state_dir, item.root), state)
+        self._save_state(item.root, state)
         self._emit(f"failed {item.path} {detail}")
         if failure is FailureClass.FATAL:
             raise WatchFatal(f"fatal: {detail}")
+        self._note_consecutive(failure, detail)
 
     def _await_child(
         self,
@@ -813,7 +1031,7 @@ class WatchLoop:
             mtime_ns=entry.mtime_ns,
             job_dir=str(entry.job_dir) if entry.job_dir is not None else None,
         )
-        save_state(state_path(self._state_dir, entry.root), state)
+        self._save_state(entry.root, state)
         self._emit(f"failed {entry.path} {detail}")
         self._note_consecutive(failure, detail)
 
@@ -888,15 +1106,14 @@ class WatchLoop:
         self._stop_signal = signum
         self._stop_event.set()
 
-    @staticmethod
-    def _warn_to_stderr(message: str) -> None:
-        print(f"subsmith-cli: {message}", file=sys.stderr)
-
 
 __all__ = [
     "CONSECUTIVE_FAILURE_LIMIT",
     "DEFAULT_JOB_TIMEOUT_S",
+    "OBSERVER_WAIT_SLICE_S",
     "VIDEO_EXTENSIONS",
+    "WINDOWS_CREATE_NEW_PROCESS_GROUP",
+    "WINDOWS_CTRL_BREAK_EVENT",
     "ChildOutcome",
     "ChildProcess",
     "Clock",
@@ -913,4 +1130,5 @@ __all__ = [
     "child_argv",
     "classify_exit",
     "default_observer_factory",
+    "filesystem_of",
 ]
