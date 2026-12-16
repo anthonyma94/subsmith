@@ -171,6 +171,27 @@ def test_a_relative_exclude_is_anchored_at_the_watched_root(tmp_path: Path) -> N
     assert set(pruned) == {tv / "Subs", tv / ".cache"}
 
 
+def test_an_absolute_exclude_through_a_symlinked_include_root_is_pruned(tmp_path: Path) -> None:
+    real = tree(tmp_path / "mnt")
+    subs = real / "Subs"
+    subs.mkdir()
+    keep = subs / "keep.mkv"
+    keep.write_bytes(b"")
+    link = tmp_path / "media-tv"
+    link.symlink_to(real, target_is_directory=True)
+    pruned: list[Path] = []
+    selection = select(
+        [compile_pattern(f"{real}/**")],
+        [f"{link}/Subs/**"],
+        on_prune=pruned.append,
+    )
+    assert subs not in selection.paths
+    assert keep not in selection.paths
+    assert real / "show1.mkv" in selection.paths
+    assert selection.prunes == (subs,)
+    assert pruned == [subs]
+
+
 # --- an include root inside an excluded tree is refused, not silently watched ----------
 
 
