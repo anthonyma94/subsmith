@@ -45,7 +45,7 @@ from subsmith.pipeline.glossary import (
     merge_glossary,
     write_glossary,
 )
-from subsmith.pipeline.ingest import AudioFile, Runner, ingest
+from subsmith.pipeline.ingest import AudioFile, MediaReading, Runner, ingest
 from subsmith.pipeline.output import (
     CUES_FILENAME,
     QA_FILENAME,
@@ -220,6 +220,7 @@ def _head(
     on_stage: StageCallback | None,
     onscreen: OnscreenStage | None,
     source_path: Path | None,
+    reading: MediaReading | None = None,
 ) -> _Head:
     """Probe, extract, recognize twice, build the glossary and read the picture: once."""
     job_dir = job.job_dir
@@ -239,6 +240,7 @@ def _head(
         device=transcriber.device,
         model=transcriber.model,
         runner=runner,
+        reading=reading,
     )
     report("probe")
     report("extract")
@@ -440,6 +442,7 @@ def run_targets(
     onscreen: OnscreenStage | None = None,
     source_path: Path | None = None,
     deliverables: Deliverables | None = None,
+    reading: MediaReading | None = None,
 ) -> RunSet:
     """Run recognition once and translate, fit and write once per target.
 
@@ -447,6 +450,9 @@ def run_targets(
     pair's two profiles. `cue_for` answers the four numbers the fit stage uses for a tag,
     which is how the settings object reaches it; the target's own profile answers when the
     caller passes none.
+
+    `reading` is an ffprobe answer the caller already holds (the CLI's existing-target
+    gate); passing it lets ingest reuse that read instead of probing the input again.
 
     An engine this build does not run is refused here, before the job directory exists and
     before a frame is decoded, so a refused setting costs nothing and sends no picture
@@ -480,6 +486,7 @@ def run_targets(
                 on_stage=on_stage,
                 onscreen=onscreen,
                 source_path=source_path,
+                reading=reading,
             )
             shared = len(pairs) > 1
             results: list[RunResult] = []
@@ -525,6 +532,7 @@ def run_job(
     on_stage: StageCallback | None = None,
     onscreen: OnscreenStage | None = None,
     source_path: Path | None = None,
+    reading: MediaReading | None = None,
 ) -> RunResult:
     """Run one job into its own directory, refusing a second live run.
 
@@ -553,6 +561,7 @@ def run_job(
                 on_stage=on_stage,
                 onscreen=onscreen,
                 source_path=source_path,
+                reading=reading,
             )
             return _tail(
                 head,
