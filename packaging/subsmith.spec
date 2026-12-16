@@ -1,0 +1,51 @@
+# -*- mode: python ; coding: utf-8 -*-
+"""PyInstaller spec for the desktop CLI archives.
+
+Built onedir, never onefile: onefile unpacks to a temporary directory on every launch, and
+watch spawns one child per job, so that cost would be paid per file. The bundle carries
+ffmpeg and ffprobe from SUBSMITH_FFMPEG_DIR (default packaging/ffmpeg/bin) and excludes
+every Qt module, because v1 has no window.
+"""
+
+import os
+from pathlib import Path
+
+ROOT = Path(SPECPATH).resolve().parent
+FFMPEG_DIR = Path(os.environ.get("SUBSMITH_FFMPEG_DIR", str(ROOT / "packaging" / "ffmpeg" / "bin")))
+
+ffmpeg_binaries = [
+    (str(path), ".") for path in sorted(FFMPEG_DIR.glob("*")) if path.is_file()
+]
+
+a = Analysis(
+    [str(ROOT / "packaging" / "entry.py")],
+    pathex=[str(ROOT / "src")],
+    binaries=ffmpeg_binaries,
+    datas=[(str(ROOT / "models.lock"), "subsmith")],
+    hiddenimports=[],
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=["PySide6", "shiboken6", "PyQt5", "PyQt6", "tkinter"],
+    noarchive=False,
+)
+pyz = PYZ(a.pure)
+exe = EXE(
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    name="subsmith-cli",
+    debug=False,
+    strip=False,
+    upx=False,
+    console=True,
+)
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    name="subsmith-cli",
+)

@@ -12,6 +12,17 @@
       packageFor = pkgs:
         let
           python = pkgs.python314;
+          # nixpkgs av is 19, which pyproject forbids because faster-whisper 1.2.1
+          # passes metadata_errors, an argument av 19 removed; pin the last compatible release.
+          av = python.pkgs.av.overridePythonAttrs (old: {
+            version = "18.1.1";
+            src = pkgs.fetchurl {
+              url = "https://github.com/PyAV-Org/PyAV/archive/refs/tags/v18.1.1.tar.gz";
+              hash = "sha256-e325lMRHniQfYA7kPqYk2R9md9k4DfeCRvF6rpqcBoA=";
+            };
+          });
+          # faster-whisper propagates its own av; point it at the pinned release too.
+          faster-whisper = python.pkgs.faster-whisper.override { av = av; };
           subsmith = python.pkgs.buildPythonApplication {
             pname = "subsmith";
             version = "0.0.0";
@@ -20,16 +31,17 @@
 
             build-system = [ python.pkgs.hatchling ];
 
-            dependencies = with python.pkgs; [
+            dependencies = [
+              python.pkgs.pyside6
               faster-whisper
               av
-              numpy
-              onnxruntime
-              openai
-              pydantic
-              pydantic-settings
-              platformdirs
-              tomlkit
+              python.pkgs.numpy
+              python.pkgs.onnxruntime
+              python.pkgs.openai
+              python.pkgs.pydantic
+              python.pkgs.pydantic-settings
+              python.pkgs.platformdirs
+              python.pkgs.tomlkit
             ];
 
             nativeBuildInputs = [ pkgs.makeWrapper ];

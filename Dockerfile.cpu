@@ -28,4 +28,5 @@ WORKDIR /app
 RUN chmod -R a-w /opt/app
 VOLUME ["/app"]
 ENTRYPOINT ["subsmith-cli", "--home", "/app"]
-CMD ["watch"]
+# The watch loop is not available yet; the default command must be a verb this CLI runs.
+CMD ["languages"]

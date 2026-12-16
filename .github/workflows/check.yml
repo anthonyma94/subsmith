@@ -73,3 +73,10 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: PATH="$PWD/.venv/bin:$PATH" pytest -q -m slow tests
+
+  images:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: build both images and check their runtime contract
+        run: packaging/image_smoke.sh

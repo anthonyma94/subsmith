@@ -6,8 +6,6 @@ The build files are asserted directly, and the CLI behaviour a packaged build pr
 (`--version`, `settings init` then `settings check` under `--home`) is run for real.
 """
 
-from __future__ import annotations
-
 import importlib.util
 import json
 import re
@@ -132,6 +130,25 @@ def entrypoint(text: str) -> list[str]:
     return [str(item) for item in parsed]
 
 
+def default_command(text: str) -> list[str]:
+    matches = re.findall(r"^CMD\s+(\[.*\])$", text, flags=re.MULTILINE)
+    assert len(matches) == 1, f"expected one CMD, found {matches}"
+    parsed: Any = json.loads(matches[0])
+    assert isinstance(parsed, list)
+    return [str(item) for item in parsed]
+
+
+def build_module(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Load packaging/build.py with its sibling verify_ffmpeg import resolvable."""
+    monkeypatch.syspath_prepend(str(ROOT / "packaging"))
+    path = ROOT / "packaging" / "build.py"
+    spec = importlib.util.spec_from_file_location("build_under_test", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def test_desktop_archive_is_onedir_and_bundles_ffmpeg_without_qt(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -241,7 +258,7 @@ def test_ffmpeg_bundle_verifier_reports_a_binary_that_cannot_report_its_build(
         module["verify_bundle"](bundle, ffmpeg, runner=failing)
 
 
-def test_nix_flake_packages_the_cli_with_ffmpeg_and_no_qt() -> None:
+def test_nix_flake_dependencies_match_pyproject_and_pin_av_below_19() -> None:
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     project_version = pyproject["project"]["version"]
     flake = (ROOT / "flake.nix").read_text(encoding="utf-8")
@@ -256,8 +273,24 @@ def test_nix_flake_packages_the_cli_with_ffmpeg_and_no_qt() -> None:
     assert "pkgs.ffmpeg" in flake
     assert "default = subsmith;" in flake
     assert "packages = forAllSystems packageFor;" in flake
-    assert "PySide6" not in flake
     assert "PyQt" not in flake
+
+    declared = {
+        re.split(r"[<>=!~ ]", dependency.strip())[0].lower()
+        for dependency in pyproject["project"]["dependencies"]
+    }
+    block = re.search(r"dependencies = \[(.*?)\];", flake, re.DOTALL)
+    assert block is not None
+    flake_dependencies = {token.rsplit(".", 1)[-1] for token in block.group(1).split()}
+    assert declared <= flake_dependencies, sorted(declared - flake_dependencies)
+
+    av_override = re.search(
+        r"av = python\.pkgs\.av\.overridePythonAttrs \(.*?version = \"(\d+)\.",
+        flake,
+        re.DOTALL,
+    )
+    assert av_override is not None
+    assert int(av_override.group(1)) < 19
 
 
 def test_both_images_share_one_base_stage_and_differ_only_by_cuda_libraries() -> None:
@@ -304,6 +337,29 @@ def test_each_image_entrypoint_answers_version_and_accepts_settings_init_file(
 
 
 @pytest.mark.parametrize("dockerfile", DOCKERFILES)
+def test_each_image_default_command_is_a_verb_the_cli_implements(
+    dockerfile: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = (ROOT / dockerfile).read_text(encoding="utf-8")
+    entry = entrypoint(text)
+    command = default_command(text)
+
+    home = tmp_path / dockerfile.replace(".", "-")
+    prefix = [str(home) if item == "/app" else item for item in entry[1:]]
+    code, out, err = invoke([*prefix, *command], capsys)
+
+    assert code == 0, err
+    assert out.strip()
+
+
+def test_ci_builds_both_images_and_runs_the_image_smoke_script() -> None:
+    workflow = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
+
+    assert "\n  images:\n" in workflow
+    assert "packaging/image_smoke.sh" in workflow
+
+
+@pytest.mark.parametrize("dockerfile", DOCKERFILES)
 def test_image_sets_no_xdg_variable_and_writes_only_the_app_layout(
     dockerfile: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -324,3 +380,114 @@ def test_image_sets_no_xdg_variable_and_writes_only_the_app_layout(
     assert code == 0, err
     written = {path.relative_to(home).parts[0] for path in home.rglob("*") if path.exists()}
     assert written == {"config", "data", "state"}
+
+
+def test_archive_names_follow_the_release_contract(monkeypatch: pytest.MonkeyPatch) -> None:
+    module = build_module(monkeypatch)
+
+    assert module.WINDOWS_ARCHIVE == "subsmith-windows-x64.zip"
+    assert module.LINUX_ARCHIVE == "subsmith-linux-x64.tar.gz"
+    assert module.archive_name("windows") == "subsmith-windows-x64.zip"
+    assert module.archive_name("linux") == "subsmith-linux-x64.tar.gz"
+    with pytest.raises(ValueError, match="unsupported platform"):
+        module.archive_name("darwin")
+
+
+def test_build_verifies_the_bundle_and_writes_the_linux_archive(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    module = build_module(monkeypatch)
+    dist = tmp_path / "dist"
+    verified: list[tuple[Path, Path]] = []
+
+    def fake_run(command: list[str], **kwargs: Any) -> None:
+        assert "--distpath" in command
+        bundle = dist / "subsmith-cli"
+        bundle.mkdir(parents=True)
+        (bundle / "ffmpeg").write_bytes(b"ffmpeg")
+        (bundle / "subsmith-cli").write_bytes(b"exe")
+
+    def record_verify(bundle: Path, ffmpeg: Path) -> None:
+        verified.append((bundle, ffmpeg))
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+    monkeypatch.setattr(module, "verify_bundle", record_verify)
+    monkeypatch.setattr(module.sys, "platform", "linux")
+
+    archive = module.build(dist)
+
+    assert verified == [(dist / "subsmith-cli", dist / "subsmith-cli" / "ffmpeg")]
+    assert archive == dist / "subsmith-linux-x64.tar.gz"
+    assert archive.is_file()
+
+
+def test_build_writes_the_windows_archive_when_running_on_windows(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    module = build_module(monkeypatch)
+    dist = tmp_path / "dist"
+    verified: list[tuple[Path, Path]] = []
+
+    def fake_run(command: list[str], **kwargs: Any) -> None:
+        bundle = dist / "subsmith-cli"
+        bundle.mkdir(parents=True)
+        (bundle / "ffmpeg.exe").write_bytes(b"ffmpeg")
+        (bundle / "subsmith-cli.exe").write_bytes(b"exe")
+
+    def record_verify(bundle: Path, ffmpeg: Path) -> None:
+        verified.append((bundle, ffmpeg))
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+    monkeypatch.setattr(module, "verify_bundle", record_verify)
+    monkeypatch.setattr(module.sys, "platform", "win32")
+
+    archive = module.build(dist)
+
+    assert verified == [(dist / "subsmith-cli", dist / "subsmith-cli" / "ffmpeg.exe")]
+    assert archive == dist / "subsmith-windows-x64.zip"
+    assert archive.is_file()
+
+
+def test_build_leaves_no_archive_when_the_bundle_verifier_refuses(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    module = build_module(monkeypatch)
+    dist = tmp_path / "dist"
+
+    def fake_run(command: list[str], **kwargs: Any) -> None:
+        bundle = dist / "subsmith-cli"
+        bundle.mkdir(parents=True)
+        (bundle / "ffmpeg").write_bytes(b"ffmpeg")
+
+    def refuse(bundle: Path, ffmpeg: Path) -> None:
+        raise module.FfmpegViolation("bundled ffmpeg was built with --enable-gpl")
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+    monkeypatch.setattr(module, "verify_bundle", refuse)
+    monkeypatch.setattr(module.sys, "platform", "linux")
+
+    with pytest.raises(module.FfmpegViolation, match="--enable-gpl"):
+        module.build(dist)
+
+    assert list(dist.glob("subsmith-linux-x64.*")) == []
+
+
+def test_main_returns_2_on_bad_usage(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    module = build_module(monkeypatch)
+
+    assert module.main(["--dist"]) == 2
+    assert module.main(["build"]) == 2
+    assert module.main(["--dist", str(tmp_path), "extra"]) == 2
+
+
+def test_main_returns_1_when_the_build_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    module = build_module(monkeypatch)
+
+    def refuse(dist: Path) -> Path:
+        raise module.FfmpegViolation("bundled ffmpeg was built with --enable-gpl")
+
+    monkeypatch.setattr(module, "build", refuse)
+
+    assert module.main(["--dist", str(tmp_path / "dist")]) == 1

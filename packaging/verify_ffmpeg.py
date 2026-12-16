@@ -6,8 +6,6 @@ own configure line and walks the bundle for a GPL-only shared library, so a buil
 configured one in fails before the archive is written.
 """
 
-from __future__ import annotations
-
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
