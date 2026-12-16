@@ -241,6 +241,11 @@ def _stage_printer(events: _Events, interrupts: InterruptGuard) -> StageCallback
                 return
             seen_transcribe = True
         events.stage(stage, status)
+        if stage == "probe":
+            # Ingestion commits probing and extraction together and reports both when it
+            # returns, so the run stops after `extract`: checking here would drop that
+            # event for work that already finished.
+            return
         interrupts.check()
 
     return report

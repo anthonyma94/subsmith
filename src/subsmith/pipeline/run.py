@@ -386,8 +386,9 @@ def _head(
             )
         )
         segments, disagreements = merge_passes(first_pass, second_pass)
-        report("transcribe")
-
+        # Commit the merged segments before the completion event: a caller's stage
+        # callback may stop the run on a pending interrupt, and the finished recognition
+        # pair must survive that stop for the next run to resume from.
         write_json(
             job_dir / SEGMENTS_FILENAME,
             {
@@ -396,6 +397,7 @@ def _head(
                 "glossary_warning": glossary_warning,
             },
         )
+        report("transcribe")
     assert glossary is not None
 
     # The picture's text is read once the speech that classifies it exists, and before
@@ -482,6 +484,7 @@ def _tail(
         head.glossary.targets,
     )
     fitted: FitResult | None = load_cues(work_dir, fingerprint=fingerprint) if reuse else None
+    ran_fit = fitted is None
     if fitted is None:
         fitted = fit_cues(
             head.segments,
@@ -490,8 +493,9 @@ def _tail(
             condenser=condenser,
             glossary=head.glossary.targets,
         )
-        report("fit")
-
+    # The fit artifact is committed before its completion event: a caller's stage
+    # callback may stop the run on a pending interrupt, and the finished cues must
+    # survive that stop for the next run to resume from.
     write_json(
         work_dir / CUES_FILENAME,
         {
@@ -500,6 +504,8 @@ def _tail(
             "fingerprint": fingerprint,
         },
     )
+    if ran_fit:
+        report("fit")
 
     stem = f"{job.input_path.stem}.{str(pair.target.tag).lower()}"
     written: dict[str, Path] = {}

@@ -859,6 +859,126 @@ def test_one_sigint_finishes_the_stage_and_exits_130_with_a_resumable_job_direct
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX signal delivery")
+def test_a_sigint_during_the_glossary_pass_keeps_segments_json_and_exits_130(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class InterruptingPassTwo(FakeTranscriber):
+        def transcribe(
+            self,
+            audio_path: Path,
+            *,
+            language: str,
+            hotwords: Sequence[str] = (),
+            pass_index: int = PASS_ONE,
+            on_progress: ProgressCallback | None = None,
+        ) -> list[Segment]:
+            if pass_index == PASS_TWO:
+                os.kill(os.getpid(), signal.SIGINT)
+            return super().transcribe(
+                audio_path,
+                language=language,
+                hotwords=hotwords,
+                pass_index=pass_index,
+                on_progress=on_progress,
+            )
+
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    chosen = tmp_path / "out"
+    transcriber = InterruptingPassTwo()
+
+    code, _, err = run_cli(
+        home,
+        [str(video), "--source", "ko", "--job-dir", str(chosen)],
+        capsys,
+        transcriber=transcriber,
+    )
+
+    assert code == 130
+    assert "interrupted" in err
+    assert "Traceback" not in err
+    assert [call.pass_index for call in transcriber.calls] == [PASS_ONE, PASS_TWO]
+    assert (chosen / "glossary.tsv").is_file()
+    # Both passes finished and merged, so the recognition artifact is kept for resume.
+    assert (chosen / "segments.json").is_file()
+    second_transcriber = FakeTranscriber()
+    second_code, _, second_err = run_cli(
+        home,
+        [str(video), "--source", "ko", "--job-dir", str(chosen)],
+        capsys,
+        transcriber=second_transcriber,
+    )
+    assert second_code == 0, second_err
+    assert second_transcriber.calls == []
+    assert (video.parent / "input.en.srt").is_file()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal delivery")
+def test_a_sigint_during_ffmpeg_ingest_reports_probe_and_extract_before_exiting_130(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class InterruptingMedia(FakeMediaRunner):
+        def run(self, argv: Sequence[str]) -> Any:
+            if argv[0] == "ffmpeg":
+                os.kill(os.getpid(), signal.SIGINT)
+            return super().run(argv)
+
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    chosen = tmp_path / "out"
+
+    code, out, err = run_cli(
+        home,
+        [str(video), "--source", "ko", "--json", "--job-dir", str(chosen)],
+        capsys,
+        runner=InterruptingMedia(),
+    )
+
+    assert code == 130
+    assert "interrupted" in err
+    assert "Traceback" not in err
+    events = [json.loads(line) for line in out.splitlines()]
+    assert events == [
+        {"event": "stage", "stage": "probe", "status": "ok"},
+        {"event": "stage", "stage": "extract", "status": "ok"},
+    ]
+    assert (chosen / "probe.json").is_file()
+    assert (chosen / "audio.wav").is_file()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal delivery")
+def test_a_sigint_during_fit_keeps_the_cues_artifact_and_exits_130(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_fit = subsmith.pipeline.run.fit_cues
+
+    def interrupt_after_fitting(*args: Any, **kwargs: Any) -> Any:
+        fitted = real_fit(*args, **kwargs)
+        os.kill(os.getpid(), signal.SIGINT)
+        return fitted
+
+    monkeypatch.setattr("subsmith.pipeline.run.fit_cues", interrupt_after_fitting)
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    chosen = tmp_path / "out"
+
+    code, out, err = run_cli(
+        home,
+        [str(video), "--source", "ko", "--job-dir", str(chosen)],
+        capsys,
+    )
+
+    assert code == 130
+    assert "interrupted" in err
+    assert "Traceback" not in err
+    assert "fit: ok" in out
+    assert (chosen / "cues.json").is_file()
+    assert not (video.parent / "input.en.srt").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal delivery")
 def test_a_second_sigint_exits_without_waiting_for_the_stage(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

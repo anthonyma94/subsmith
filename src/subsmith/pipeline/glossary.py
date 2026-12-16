@@ -218,7 +218,9 @@ def load_glossary(path: Path) -> Glossary:
         return Glossary()
     try:
         lines = source.read_text(encoding="utf-8-sig").splitlines()
-    except OSError as error:
+    except (OSError, UnicodeDecodeError) as error:
+        # A file saved in a legacy encoding (the ANSI case the BOM exists for) is an
+        # unreadable glossary, not a crash: callers rebuild it and record the reason.
         raise GlossaryError(f"cannot read glossary {source}: {error}") from error
     entries: list[GlossaryEntry] = []
     for number, line in enumerate(lines, start=1):

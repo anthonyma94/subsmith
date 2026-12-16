@@ -225,10 +225,11 @@ The working file `glossary.tsv` in the job directory: rows of source term, targe
 and a free note. It is generated after the first recognition pass, used as hotwords for the
 second, injected into every translation prompt and audited against the finished cues; it is
 loaded and extended rather than replaced, so a re-run inherits the rows already in the file.
-A row that cannot be parsed does not abort the job after recognition: the stage rebuilds the
-file from the nominated terms and records the parse error in the glossary warning in
-`qa.json`. A merge adds at most forty new rows, and a nominated term longer than forty
-characters is skipped; rows already in the file are kept as loaded. The file is UTF-8 with
+A file that cannot be read, including one saved in a legacy encoding, or a row that cannot
+be parsed does not abort the job after recognition: the stage rebuilds the file from the
+nominated terms and records the read or parse error in the glossary warning in `qa.json`.
+A merge adds at most forty new rows, and a nominated term longer than forty characters is
+skipped; rows already in the file are kept as loaded. The file is UTF-8 with
 a byte order mark, because Excel on Windows reads BOM-less UTF-8 as ANSI and would show a
 non-Latin target as mojibake.
 

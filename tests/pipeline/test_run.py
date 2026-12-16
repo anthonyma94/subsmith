@@ -376,6 +376,33 @@ def test_a_malformed_working_glossary_is_rebuilt_instead_of_failing_after_recogn
     assert result.srt_path is not None and result.srt_path.is_file()
 
 
+def test_a_non_utf8_working_glossary_is_rebuilt_with_the_decode_error_in_the_warning(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path)
+    run(job)
+    glossary_path = job.job_dir / GLOSSARY_FILENAME
+    glossary_path.write_bytes(b"term\trender\tnote\n\xff\xfe\tx\ty\n")
+    stages: list[str] = []
+
+    result = run_job(
+        replace(job, overwrite=True),
+        transcriber=FakeTranscriber(),
+        translator=FakeTranslator(),
+        nominator=FakeNominator((NominatedTerm("무슨", "what"),)),
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+        on_stage=lambda stage, status: stages.append(stage),
+    )
+
+    assert stages == ["transcribe", "glossary", "transcribe", "translate", "fit", "write"]
+    assert load_glossary(glossary_path).entries == (GlossaryEntry("무슨", "what", ""),)
+    warning = read_json(result.qa_path)["glossary_warning"]
+    assert "glossary.tsv" in warning
+    assert "utf-8" in warning
+    assert result.srt_path is not None and result.srt_path.is_file()
+
+
 def test_editing_the_working_glossary_reruns_translate_and_fit(
     source: Path, tmp_path: Path
 ) -> None:
