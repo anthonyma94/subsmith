@@ -166,6 +166,24 @@ class FakeObserver:
         self.closed = True
 
 
+class RepeatingObserver:
+    """An event source that delivers the same events on every poll."""
+
+    def __init__(self, clock: FakeClock, events: Sequence[FileEvent]) -> None:
+        self.clock = clock
+        self.events = list(events)
+        self.polls = 0
+        self.closed = False
+
+    def poll(self, timeout_s: float) -> list[FileEvent]:
+        self.polls += 1
+        self.clock.value += timeout_s
+        return list(self.events)
+
+    def close(self) -> None:
+        self.closed = True
+
+
 class RecordingChild:
     def __init__(self, launcher: RecordingLauncher, code: int) -> None:
         self.launcher = launcher
@@ -491,6 +509,97 @@ def test_a_permanent_failure_is_not_retried_until_the_file_changes(tmp_path: Pat
     assert len(launcher.argvs) == 2
 
 
+def test_an_event_for_an_unchanged_failed_file_does_not_reopen_it(tmp_path: Path) -> None:
+    root = tmp_path / "tv"
+    root.mkdir()
+    video = write_video(root / "show.mkv", b"bad")
+    paths, settings = write_home(tmp_path, include=root, events="auto", interval=1, settle_s=0)
+    launcher = RecordingLauncher([1, 1, 1, 1])
+    clock = FakeClock()
+    observer = RepeatingObserver(clock, [FileEvent(video, "opened")])
+    loop = build_loop(
+        paths,
+        settings,
+        root,
+        launcher=launcher,
+        observer_factory=lambda roots: observer,
+        clock=clock,
+    )
+
+    code = run_loop(loop, iterations=12)
+
+    assert code == 0
+    assert len(launcher.argvs) == 1
+    record = state_for(paths, root.resolve()).files["show.mkv"]
+    assert record.verdict == "failed"
+    assert record.attempts == 1
+
+    # A changed file still reopens through the same event path.
+    write_video(video, b"bad but longer")
+    second_observer = RepeatingObserver(clock, [FileEvent(video, "modified")])
+    second = build_loop(
+        paths,
+        settings,
+        root,
+        launcher=launcher,
+        observer_factory=lambda roots: second_observer,
+        clock=clock,
+    )
+    code = run_loop(second, iterations=12)
+    assert code == 0
+    assert len(launcher.argvs) == 2
+
+
+def test_an_event_for_an_unchanged_terminal_transient_failure_keeps_its_attempts(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "tv"
+    root.mkdir()
+    video = write_video(root / "show.mkv", b"data")
+    paths, settings = write_home(tmp_path, include=root, events="auto", interval=1, settle_s=0)
+    paths_resolved = root.resolve()
+    stat = video.stat()
+    state_path = watch_state.state_path(paths.state / "watch", paths_resolved)
+    watch_state.save_state(
+        state_path,
+        watch_state.RootState(
+            root=paths_resolved,
+            fingerprint=watch_state.fingerprint(settings, KO, [EN]),
+            last_reconcile=datetime.now(UTC).isoformat(),
+            files={
+                "show.mkv": watch_state.FileRecord(
+                    verdict="failed",
+                    reason="transient: child exited 70",
+                    attempts=3,
+                    timestamp=datetime.now(UTC).isoformat(),
+                    size=stat.st_size,
+                    mtime_ns=stat.st_mtime_ns,
+                    job_dir=str(tmp_path / "jobs" / ("c" * 32)),
+                )
+            },
+        ),
+    )
+    launcher = RecordingLauncher([70, 70, 70])
+    clock = FakeClock()
+    observer = RepeatingObserver(clock, [FileEvent(video, "closed_no_write")])
+    loop = build_loop(
+        paths,
+        settings,
+        root,
+        launcher=launcher,
+        observer_factory=lambda roots: observer,
+        clock=clock,
+    )
+
+    code = run_loop(loop, iterations=12)
+
+    assert code == 0
+    assert launcher.argvs == []
+    record = state_for(paths, paths_resolved).files["show.mkv"]
+    assert record.verdict == "failed"
+    assert record.attempts == 3
+
+
 # --- a started record left by a killed run is retried on the next start ------------------
 
 
@@ -534,6 +643,52 @@ def test_a_started_record_left_by_a_killed_run_is_retried_on_the_next_start(
     assert record.attempts == 2
     assert record.job_dir == str(future)
     assert (future / "job.json").is_file()
+
+
+def test_recovering_a_started_record_at_the_attempt_limit_emits_a_failed_line(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "tv"
+    root.mkdir()
+    video = write_video(root / "show.mkv", b"data")
+    paths, settings = write_home(tmp_path, include=root, max_attempts=3)
+    root_resolved = root.resolve()
+    stat = video.stat()
+    state_path = watch_state.state_path(paths.state / "watch", root_resolved)
+    watch_state.save_state(
+        state_path,
+        watch_state.RootState(
+            root=root_resolved,
+            fingerprint=watch_state.fingerprint(settings, KO, [EN]),
+            last_reconcile=datetime.now(UTC).isoformat(),
+            files={
+                "show.mkv": watch_state.FileRecord(
+                    verdict="started",
+                    reason="en",
+                    attempts=3,
+                    timestamp=datetime.now(UTC).isoformat(),
+                    size=stat.st_size,
+                    mtime_ns=stat.st_mtime_ns,
+                    job_dir=str(paths.jobs / ("b" * 32)),
+                )
+            },
+        ),
+    )
+    launcher = RecordingLauncher([0])
+    emits: list[str] = []
+    loop = build_loop(paths, settings, root, launcher=launcher, emits=emits)
+
+    code = run_loop(loop, iterations=6)
+
+    assert code == 0
+    assert launcher.argvs == []
+    assert (
+        f"failed {root_resolved / 'show.mkv'} previous run was killed after the maximum attempts"
+        in emits
+    )
+    record = state_for(paths, root_resolved).files["show.mkv"]
+    assert record.verdict == "failed"
+    assert record.attempts == 3
 
 
 # --- three consecutive failures of the same class stop the loop with exit 4 -------------
@@ -889,6 +1044,49 @@ def test_default_auto_mode_starts_a_real_observer_with_shipped_settings(
     assert loop.reconcile_count == 1
 
 
+def test_an_observer_event_under_a_symlinked_include_root_queues_the_file(
+    tmp_path: Path,
+) -> None:
+    real = tmp_path / "mnt" / "tv"
+    real.mkdir(parents=True)
+    link = tmp_path / "media-tv"
+    link.symlink_to(real, target_is_directory=True)
+    paths, settings = write_home(tmp_path, include=link, events="auto", interval=900, settle_s=0)
+    clock = FakeClock()
+
+    class CreatingObserver:
+        def __init__(self) -> None:
+            self.delivered = False
+
+        def poll(self, timeout_s: float) -> list[FileEvent]:
+            clock.value += timeout_s
+            if self.delivered:
+                return []
+            self.delivered = True
+            video = real / "new.mkv"
+            video.write_bytes(b"data")
+            return [FileEvent(video, "created")]
+
+        def close(self) -> None:
+            pass
+
+    launcher = RecordingLauncher([0])
+    loop = build_loop(
+        paths,
+        settings,
+        link,
+        launcher=launcher,
+        observer_factory=lambda roots: CreatingObserver(),
+        clock=clock,
+    )
+
+    code = run_loop(loop, iterations=2)
+
+    assert code == 0
+    assert loop.reconcile_count == 1
+    assert len(launcher.argvs) == 1
+
+
 # --- an event during retry backoff does not create a second job --------------------------
 
 
@@ -1097,6 +1295,50 @@ def test_one_refused_root_leaves_the_other_watch_running(
     assert scheduled == [(str(watched), False)]
     assert started == [True]
     assert len(warnings) == 1
+    assert "fs.inotify.max_user_watches" in warnings[0]
+
+
+def test_a_refused_start_leaves_the_other_root_watched_and_warns_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refused = tmp_path / "refused"
+    watched = tmp_path / "watched"
+    refused.mkdir()
+    watched.mkdir()
+    started: list[tuple[str, ...]] = []
+    warnings: list[str] = []
+
+    class StartRefusingObserver:
+        def __init__(self) -> None:
+            self.paths: list[str] = []
+
+        def schedule(self, handler: object, path: str, recursive: bool = False) -> None:
+            del handler, recursive
+            self.paths.append(path)
+
+        def start(self) -> None:
+            if str(refused) in self.paths:
+                raise OSError(errno.ENOSPC, "inotify watch limit reached")
+            started.append(tuple(self.paths))
+
+        def stop(self) -> None:
+            pass
+
+        def join(self, timeout: float | None = None) -> None:
+            del timeout
+
+    install_fake_watchdog(monkeypatch, StartRefusingObserver)
+
+    result = default_observer_factory(
+        [refused, watched],
+        recursive_roots={refused: True, watched: False},
+        warn=warnings.append,
+    )
+
+    assert result is not None
+    assert started == [(str(watched),)]
+    assert len(warnings) == 1
+    assert str(refused) in warnings[0]
     assert "fs.inotify.max_user_watches" in warnings[0]
 
 

@@ -686,9 +686,13 @@ written back to the settings file. The loop behind it runs an observer in `event
 mode and only a reconciling scan every `reconcile_interval_s` in `"scan"` mode, queues a
 file only after `settle_s` with an unchanged size and mtime, and runs one job child at a
 time in mtime order, each in its own process group. Each watched root gets an observer at
-the shallowest depth its include needs (one level unless a pattern reaches below it); a
-watch the kernel refuses (ENOSPC, EMFILE) leaves that subtree to the scan with one warning
-naming `fs.inotify.max_user_watches`. The start line names each root and its filesystem,
+the shallowest depth its include needs (one level unless a pattern reaches below it), each
+with its own observer so one refused root leaves the others watched; an include root is
+resolved before it is matched, watched and recorded, so an event under a symlinked root
+matches its pattern. A watch the kernel refuses (ENOSPC, EMFILE) leaves that subtree to
+the scan with one warning naming `fs.inotify.max_user_watches`, and an event for a file
+whose recorded verdict is `done`, `skip` or `failed` does not reopen it unless its size or
+mtime changed. The start line names each root and its filesystem,
 an excluded directory logs as `prune <path>`, a marker that names the language without the
 region a target requires logs as `near-miss <path> <tag>: <evidence>`, and
 `watch.job_timeout_s` of 0 derives each job timeout as six times the video duration with a

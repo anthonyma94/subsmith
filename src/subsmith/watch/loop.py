@@ -262,27 +262,39 @@ def _warn_to_stderr(message: str) -> None:
     print(f"subsmith-cli: {message}", file=sys.stderr)
 
 
-@dataclass(frozen=True, slots=True)
 class _WatchdogAdapter:
-    observer: Any
-    queue: Any
+    """One event queue fed by the per-root watchdog observers."""
+
+    def __init__(
+        self,
+        *,
+        observers: Sequence[Any] = (),
+        observer: Any | None = None,
+        queue: Any,
+    ) -> None:
+        if observer is not None:
+            observers = (*observers, observer)
+        self._observers = tuple(observers)
+        self._queue = queue
 
     def poll(self, timeout_s: float) -> list[FileEvent]:
         events: list[FileEvent] = []
         try:
-            events.append(self.queue.get(timeout=timeout_s))
+            events.append(self._queue.get(timeout=timeout_s))
         except Exception:
             return events
         while True:
             try:
-                events.append(self.queue.get_nowait())
+                events.append(self._queue.get_nowait())
             except Exception:
                 break
         return events
 
     def close(self) -> None:
-        self.observer.stop()
-        self.observer.join(timeout=5)
+        for observer in self._observers:
+            observer.stop()
+        for observer in self._observers:
+            observer.join(timeout=5)
 
 
 def default_observer_factory(
@@ -320,17 +332,20 @@ def default_observer_factory(
 
     handler: Any = handler_class()
     handler.on_any_event = on_any_event
-    observer: Any = observers_module.Observer()
     notify = _warn_to_stderr if warn is None else warn
-    watched = 0
+    observers: list[Any] = []
     warned = False
     for root in roots:
         if not root.exists():
             continue
         recursive = True if recursive_roots is None else recursive_roots.get(root, True)
+        observer: Any = observers_module.Observer()
         try:
             observer.schedule(handler, str(root), recursive=recursive)
+            observer.start()
         except OSError as error:
+            with contextlib.suppress(Exception):
+                observer.stop()
             if not warned:
                 warned = True
                 notify(
@@ -338,21 +353,10 @@ def default_observer_factory(
                     ' scan; raise fs.inotify.max_user_watches or set watch.events = "scan"'
                 )
             continue
-        watched += 1
-    if watched == 0:
+        observers.append(observer)
+    if not observers:
         return None
-    try:
-        observer.start()
-    except OSError as error:
-        with contextlib.suppress(Exception):
-            observer.stop()
-        notify(
-            f"cannot start the filesystem observer: {error}; every root falls back to the"
-            " reconciling scan; raise fs.inotify.max_user_watches or set"
-            ' watch.events = "scan"'
-        )
-        return None
-    return _WatchdogAdapter(observer=observer, queue=queue)
+    return _WatchdogAdapter(observers=tuple(observers), queue=queue)
 
 
 def filesystem_of(path: Path, *, table: str | None = None) -> str:
@@ -458,6 +462,12 @@ def _watch_roots(globs: Sequence[Glob]) -> tuple[Path, ...]:
     )
 
 
+def _canonical_include(pattern: str) -> Glob:
+    """Compile an include with its static root resolved, matching observer paths."""
+    glob = compile_pattern(pattern)
+    return replace(glob, root=glob.root.resolve())
+
+
 class WatchLoop:
     """One watcher over the include/exclude patterns of a settings file."""
 
@@ -493,7 +503,7 @@ class WatchLoop:
         self._stop_grace_s = stop_grace_s
         self._warn = warn or _warn_to_stderr
         self._emit = emit or print
-        self._globs = tuple(compile_pattern(pattern) for pattern in include)
+        self._globs = tuple(_canonical_include(pattern) for pattern in include)
         self._roots = _watch_roots(self._globs)
         self._state_dir = paths.state / WATCH_STATE_DIR
         self._excludes: dict[Path, tuple[Glob, ...]] = {
@@ -588,12 +598,14 @@ class WatchLoop:
                     if self._already_queued(path):
                         continue
                     if record.attempts >= self._settings.watch.max_attempts:
+                        reason = "previous run was killed after the maximum attempts"
                         state.files[relative] = replace(
                             record,
                             verdict="failed",
-                            reason="previous run was killed after the maximum attempts",
+                            reason=reason,
                             timestamp=_iso_now(),
                         )
+                        self._emit(f"failed {path} {reason}")
                         continue
                     state.files[relative] = replace(
                         record,
@@ -789,6 +801,15 @@ class WatchLoop:
     def _queue_ready(self, entry: PendingFile, now: float) -> None:
         if self._already_queued(entry.path):
             return
+        state = self._states[entry.root]
+        record = state.files.get(entry.relative)
+        if (
+            record is not None
+            and record.verdict in {"done", "skip", "failed"}
+            and record.size == entry.size
+            and record.mtime_ns == entry.mtime_ns
+        ):
+            return
         probe: Probe | None
         try:
             probe = self._prober(entry.path)
@@ -804,8 +825,6 @@ class WatchLoop:
             self._emit(
                 f"near-miss {entry.path} {near.target.tag}: {near.evidence.describe(near.target)}"
             )
-        state = self._states[entry.root]
-        record = state.files.get(entry.relative)
         missing = decision.missing
         if not missing:
             reason = "; ".join(match.evidence.describe(match.target) for match in decision.existing)
