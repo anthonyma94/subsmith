@@ -18,6 +18,8 @@ dependencies = [
     "pydantic-settings",
     "platformdirs",
     "tomlkit",
+    # The watch loop imports the filesystem observer in its default `events = "auto"` mode.
+    "watchdog",
 ]
 
 [project.optional-dependencies]

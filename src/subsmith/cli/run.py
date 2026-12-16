@@ -17,7 +17,7 @@ import argparse
 import json
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TextIO
 
@@ -43,7 +43,13 @@ from subsmith.paths import (
 from subsmith.pipeline.ass import AssError, AssExistsError
 from subsmith.pipeline.cues import FitError
 from subsmith.pipeline.glossary import GlossaryError
-from subsmith.pipeline.ingest import IngestError, Runner
+from subsmith.pipeline.ingest import (
+    IngestError,
+    MediaReading,
+    NoAudioStreamError,
+    Runner,
+    read_media,
+)
 from subsmith.pipeline.openai_client import (
     OpenAIChatClient,
     OpenAITermNominator,
@@ -65,6 +71,7 @@ from subsmith.pipeline.transcribe import FasterWhisperTranscriber, Transcription
 from subsmith.pipeline.translate import ProviderRefusal, TranslationError
 from subsmith.pipeline.types import EngineName, FieldError, JobConfig
 from subsmith.settings import Settings, SettingsError, load_settings
+from subsmith.watch.skip import Existing, decide
 
 # Everything the pipeline itself can refuse: exit 1 with the reason, never a traceback.
 PIPELINE_ERRORS = (
@@ -192,6 +199,11 @@ def _parser() -> argparse.ArgumentParser:
         help="replace an existing deliverable, keeping the previous file as .bak",
     )
     parser.add_argument(
+        "--regenerate",
+        action="store_true",
+        help="generate even when the video already carries an embedded track for a target",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         help="emit one JSON object per event on stdout; human lines move to stderr",
@@ -199,12 +211,18 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _is_terminal() -> bool:
+    """Whether stdin is an interactive terminal a person can answer a question on."""
+    return bool(sys.stdin.isatty())
+
+
 class _Events:
     """The run's line writer: plain lines on stdout, or JSON events plus human stderr.
 
     Under `--json` stdout carries nothing but the event stream, so a script can parse every
     line as one object; the human rendering still goes out, on stderr, for an operator
-    watching a terminal.
+    watching a terminal. A declined skip event is the exception: it prints its JSON object
+    and nothing else, because declining is a successful outcome and stderr stays empty.
     """
 
     def __init__(self, *, json_mode: bool) -> None:
@@ -215,6 +233,26 @@ class _Events:
 
     def wrote(self, path: Path) -> None:
         self._emit({"event": "wrote", "path": str(path)}, f"wrote {path}")
+
+    def skip(self, video: Path, matches: Sequence[Existing], *, hint: bool) -> None:
+        """Report each target already carried as an embedded track, with its evidence."""
+        evidence = tuple((match, match.evidence.describe(match.target)) for match in matches)
+        if self._json_mode:
+            payload: dict[str, object] = {
+                "event": "skip",
+                "video": str(video),
+                "targets": [
+                    {"tag": str(match.target.tag), "evidence": described}
+                    for match, described in evidence
+                ],
+            }
+            if hint:
+                payload["hint"] = "--regenerate generates without asking"
+            print(json.dumps(payload, ensure_ascii=False))
+            return
+        suffix = "; pass --regenerate to generate anyway" if hint else ""
+        for match, described in evidence:
+            print(f"skip {video} {match.target.tag}: {described}{suffix}")
 
     def _emit(self, payload: dict[str, str], human: str) -> None:
         if self._json_mode:
@@ -259,6 +297,51 @@ def _wrote_printer(events: _Events) -> Callable[[RunResult], None]:
             events.wrote(path)
 
     return report
+
+
+@dataclass(frozen=True, slots=True)
+class _EmbeddedCheck:
+    """One video's gate result: the probe reading the pipeline reuses, and the matches."""
+
+    reading: MediaReading
+    matches: tuple[Existing, ...]
+
+
+def _embedded_matches(
+    job: JobConfig,
+    targets: Sequence[LanguageProfile],
+    *,
+    runner: Runner | None,
+) -> _EmbeddedCheck:
+    """The requested targets the video already carries as an embedded subtitle track.
+
+    The probe runs once here, before any job directory exists, and the shared skip rule
+    answers, so `run` and `watch` cannot disagree about what a file carries. The reading
+    travels on to ingest, so the input is probed only once per run. Only an embedded match
+    is this question: an existing sidecar stays the write stage's `--overwrite` refusal.
+    """
+    path = job.input_path
+    if not path.is_file():
+        raise IngestError(f"input file not found: {path}")
+    reading = read_media(path, runner)
+    if not reading.probe.has_audio:
+        raise NoAudioStreamError(f"{path} has no audio stream; there is nothing to transcribe")
+    decision = decide(path, targets, probe=reading.probe)
+    matches = tuple(match for match in decision.existing if match.evidence.kind == "embedded")
+    return _EmbeddedCheck(reading=reading, matches=matches)
+
+
+def _ask_generate(video: Path, matches: Sequence[Existing]) -> bool:
+    """Ask on a terminal whether to generate over a target track the video already has.
+
+    Enter or `n` declines; only `y` or `yes` proceeds with the usual workflow.
+    """
+    evidence = "\n".join(
+        f"skip {video} {match.target.tag}: {match.evidence.describe(match.target)}"
+        for match in matches
+    )
+    answer = input(f"{evidence}\nGenerate a new subtitle anyway? [y/N] ")
+    return answer.strip().lower() in {"y", "yes"}
 
 
 def _cue_for(settings: Settings, target: LanguageProfile) -> CueSettings:
@@ -339,6 +422,7 @@ def _execute(
     nominator: TermNominator | None,
     runner: Runner | None,
     onscreen: OnscreenStage | None,
+    reading: MediaReading | None,
 ) -> None:
     """Resolve the languages, wire the stages and run one job into its deliverables."""
     source = registry.profile(source_tag)
@@ -382,6 +466,7 @@ def _execute(
             deliverables=_deliverables(settings, job.input_path),
             on_target=_wrote_printer(events),
             checkpoint=interrupts.check,
+            reading=reading,
         )
     except ProviderRefusal as refusal:
         raise ProviderRefusal(
@@ -496,6 +581,19 @@ def _run(
             targets = list(options.target) or [str(tag) for tag in settings.output.target_languages]
             jobs.append((job, job.source_lang, targets))
     for job, source, targets in jobs:
+        target_profiles = [registry.profile(tag) for tag in targets]
+        source_profile = registry.profile(source)
+        for target in target_profiles:
+            require_role_fragments(LanguagePair(source=source_profile, target=target))
+        check = _embedded_matches(job, target_profiles, runner=runner)
+        if check.matches and not options.regenerate:
+            if not options.json and _is_terminal():
+                if not _ask_generate(job.input_path, check.matches):
+                    events.skip(job.input_path, check.matches, hint=False)
+                    continue
+            else:
+                events.skip(job.input_path, check.matches, hint=True)
+                continue
         _execute(
             job,
             source_tag=source,
@@ -511,6 +609,7 @@ def _run(
             nominator=nominator,
             runner=runner,
             onscreen=onscreen,
+            reading=check.reading,
         )
         # The last target checkpoint ran inside the pipeline, after that target's wrote
         # events; a SIGINT that arrived after it is still pending, and the job boundary is

@@ -112,6 +112,7 @@ events = "auto"
 reconcile_interval_s = 900
 settle_s = 60
 max_attempts = 3
+job_timeout_s = 0
 
 [watch.burned_in]
 detect = true
@@ -259,6 +260,7 @@ class WatchSettings(_Strict):
     reconcile_interval_s: int = Field(default=900, gt=0)
     settle_s: int = Field(default=60, ge=0)
     max_attempts: int = Field(default=3, ge=1)
+    job_timeout_s: int = Field(default=0, ge=0)
     burned_in: BurnedInSettings = Field(default_factory=BurnedInSettings)
 
 

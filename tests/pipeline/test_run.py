@@ -35,7 +35,15 @@ from subsmith.pipeline.glossary import (
     write_glossary,
 )
 from subsmith.pipeline.output import CUES_FILENAME, QA_FILENAME, SEGMENTS_FILENAME
-from subsmith.pipeline.run import EmptyTranscriptError, RunError, RunResult, merge_passes, run_job
+from subsmith.pipeline.run import (
+    Deliverables,
+    EmptyTranscriptError,
+    RunError,
+    RunResult,
+    merge_passes,
+    run_job,
+    run_targets,
+)
 from subsmith.pipeline.srt import SrtExistsError
 from subsmith.pipeline.transcribe import FasterWhisperTranscriber
 from subsmith.pipeline.types import PASS_ONE, PASS_TWO, EngineName, JobConfig, Segment
@@ -139,6 +147,115 @@ def test_a_second_run_on_the_same_job_directory_is_refused(source: Path, tmp_pat
     result, _ = run(job)
     assert result.srt_path is not None
     assert result.srt_path.is_file()
+
+
+# --- what a finished run exposes and where it writes it -------------------------------
+
+
+def test_deliverables_land_beside_the_video_and_working_files_stay_in_the_job_directory(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path)
+
+    result, _ = run(job)
+
+    assert result.srt_path == source.parent / "input.en.srt"
+    assert result.srt_path is not None and result.srt_path.is_file()
+    assert result.qa_path == job.job_dir / "qa.json"
+    for name in JOB_FILES:
+        assert (job.job_dir / name).is_file(), name
+    assert not (job.job_dir / "input.en.srt").exists()
+    assert not (source.parent / "qa.json").exists()
+
+
+def test_a_successful_run_exposes_only_the_deliverables_and_the_qa_report(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path)
+    pair = load_pair("ko", "en")
+    out = tmp_path / "deliverables"
+
+    result = run_targets(
+        job,
+        source=pair.source,
+        targets=[pair.target],
+        transcriber=FakeTranscriber(),
+        translator_for=lambda target: FakeTranslator(),
+        runner=FakeMediaRunner(),
+        deliverables=Deliverables(out, ("srt", "ass")),
+    )
+
+    expected = (out / "input.en.srt", out / "input.en.ass")
+    assert result.deliverables == expected
+    assert result.targets[0].deliverables == expected
+    assert result.qa_reports == (job.job_dir / "qa.json",)
+    working = {
+        "job.json",
+        "probe.json",
+        "audio.wav",
+        "segments.json",
+        "glossary.tsv",
+        "translated.json",
+        "cues.json",
+    }
+    exposed = {*result.deliverables, *result.qa_reports}
+    assert not {path.name for path in exposed} & working
+
+
+def test_run_targets_without_deliverables_writes_beside_the_input(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path)
+    pair = load_pair("ko", "en")
+
+    result = run_targets(
+        job,
+        source=pair.source,
+        targets=[pair.target],
+        transcriber=FakeTranscriber(),
+        translator_for=lambda target: FakeTranslator(),
+        runner=FakeMediaRunner(),
+    )
+
+    expected = (source.parent / "input.en.srt", source.parent / "input.en.ass")
+    assert result.deliverables == expected
+    for path in expected:
+        assert path.is_file(), path
+    assert result.qa_reports == (job.job_dir / "qa.json",)
+    assert (job.job_dir / "qa.json").is_file()
+    for name in JOB_FILES:
+        assert (job.job_dir / name).is_file(), name
+    assert not (job.job_dir / "input.en.srt").exists()
+    assert not (job.job_dir / "input.en.ass").exists()
+    assert not (source.parent / "qa.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("formats", "expected"),
+    [
+        (("srt",), ("input.en.srt",)),
+        (("ass",), ("input.en.ass",)),
+        (("srt", "ass"), ("input.en.srt", "input.en.ass")),
+    ],
+)
+def test_the_deliverable_list_holds_only_the_formats_the_run_selected(
+    source: Path, tmp_path: Path, formats: tuple[str, ...], expected: tuple[str, ...]
+) -> None:
+    job = make_job(source, tmp_path)
+    pair = load_pair("ko", "en")
+
+    result = run_targets(
+        job,
+        source=pair.source,
+        targets=[pair.target],
+        transcriber=FakeTranscriber(),
+        translator_for=lambda target: FakeTranslator(),
+        runner=FakeMediaRunner(),
+        deliverables=Deliverables(tmp_path / "deliverables", formats),
+    )
+
+    assert tuple(path.name for path in result.deliverables) == expected
+    assert tuple(path.name for path in result.targets[0].deliverables) == expected
 
 
 def test_the_stages_run_in_order_and_transcribing_happens_twice(

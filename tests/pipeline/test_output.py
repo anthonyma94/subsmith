@@ -57,6 +57,8 @@ def test_cue_and_duration_counts_come_from_the_cues() -> None:
     qa = measure_qa(
         [cue(1, 1000, 2000, "안녕하세요"), cue(2, 2000, 3000, "거기")],
         SEGMENTS,
+        source_tag="ko",
+        target_tag="en",
         device="cpu",
         model="tiny",
     )
@@ -70,24 +72,50 @@ def test_cue_and_duration_counts_come_from_the_cues() -> None:
 
 def test_average_characters_per_second_is_the_mean_over_cues() -> None:
     qa = measure_qa(
-        [cue(1, 0, 1000, "abcde"), cue(2, 1000, 2000, "ab")], (), device="cpu", model="tiny"
+        [cue(1, 0, 1000, "abcde"), cue(2, 1000, 2000, "ab")],
+        (),
+        source_tag="ko",
+        target_tag="en",
+        device="cpu",
+        model="tiny",
     )
     assert qa["average_cps"] == pytest.approx((5.0 + 2.0) / 2)
 
 
 def test_an_overlapping_pair_is_counted() -> None:
-    qa = measure_qa([cue(1, 0, 2000, "a"), cue(2, 1500, 3000, "b")], (), device="cpu", model="x")
+    qa = measure_qa(
+        [cue(1, 0, 2000, "a"), cue(2, 1500, 3000, "b")],
+        (),
+        source_tag="ko",
+        target_tag="en",
+        device="cpu",
+        model="x",
+    )
     assert qa["overlap_count"] == 1
 
 
 def test_a_cue_edge_at_the_previous_end_is_not_an_overlap() -> None:
-    qa = measure_qa([cue(1, 0, 2000, "a"), cue(2, 2000, 3000, "b")], (), device="cpu", model="x")
+    qa = measure_qa(
+        [cue(1, 0, 2000, "a"), cue(2, 2000, 3000, "b")],
+        (),
+        source_tag="ko",
+        target_tag="en",
+        device="cpu",
+        model="x",
+    )
     assert qa["overlap_count"] == 0
 
 
 def test_the_cue_to_word_delta_measures_the_furthest_edge() -> None:
     # Cue one starts on its first word and ends 150 ms past its last: an extension.
-    qa = measure_qa([cue(1, 1000, 2150, "안녕")], SEGMENTS[:1], device="cpu", model="tiny")
+    qa = measure_qa(
+        [cue(1, 1000, 2150, "안녕")],
+        SEGMENTS[:1],
+        source_tag="ko",
+        target_tag="en",
+        device="cpu",
+        model="tiny",
+    )
     assert qa["max_cue_to_word_delta_ms"] == 150
 
 
@@ -96,7 +124,9 @@ def test_trims_and_condenses_are_counted_from_the_cue_log() -> None:
         1, 0, 1000, "짧게", adjustments=(Adjustment(kind="trim", cue_id=1, detail="cut"),)
     )
     condensed = cue(2, 1000, 2000, "짧게 더", adjustments=(Adjustment(kind="condense", cue_id=2),))
-    qa = measure_qa([trimmed, condensed], (), device="cpu", model="tiny")
+    qa = measure_qa(
+        [trimmed, condensed], (), source_tag="ko", target_tag="en", device="cpu", model="tiny"
+    )
     assert (qa["trims"], qa["condenses"]) == (1, 1)
 
 
@@ -104,6 +134,8 @@ def test_untranslated_lines_and_pass_disagreements_are_reported() -> None:
     qa = measure_qa(
         [cue(1, 0, 1000, "a")],
         (),
+        source_tag="ko",
+        target_tag="en",
         device="cpu",
         model="tiny",
         untranslated=(4,),
@@ -114,14 +146,22 @@ def test_untranslated_lines_and_pass_disagreements_are_reported() -> None:
 
 
 def test_an_empty_run_reports_zero_rather_than_a_crash() -> None:
-    qa = measure_qa([], (), device="cpu", model="tiny")
+    qa = measure_qa([], (), source_tag="ko", target_tag="en", device="cpu", model="tiny")
     assert qa["cue_count"] == 0
     assert qa["average_cps"] == 0.0
     assert qa["max_cue_to_word_delta_ms"] == 0
 
 
 def test_a_glossary_nomination_warning_is_reported() -> None:
-    qa = measure_qa([], (), device="cpu", model="tiny", glossary_warning="the endpoint refused")
+    qa = measure_qa(
+        [],
+        (),
+        source_tag="ko",
+        target_tag="en",
+        device="cpu",
+        model="tiny",
+        glossary_warning="the endpoint refused",
+    )
     assert qa["glossary_warning"] == "the endpoint refused"
 
 
@@ -153,6 +193,8 @@ def test_the_glossary_audit_reaches_the_qa_report() -> None:
     qa = measure_qa(
         [cue(1, 2000, 3000, "그는 떠났다")],
         SEGMENTS,
+        source_tag="ko",
+        target_tag="en",
         device="cpu",
         model="tiny",
         glossary=(("Minjun", "민준"),),

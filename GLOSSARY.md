@@ -260,6 +260,18 @@ or without a rendering; only a row with a rendering is injected into the transla
 
 Where: `src/subsmith/pipeline/glossary.py`, `src/subsmith/pipeline/transcribe.py`
 
+## inspect
+
+The CLI verb that reads one job directory without running a stage: it reports each artifact
+of the job (`job.json`, `probe.json`, `audio.wav`, `segments.json`, `glossary.tsv`, and one
+target's `translated.json`, `cues.json` and `qa.json`) as valid, missing or invalid, then
+prints every field of each target's `qa.json`. Valid means the file parses back through the
+type or loader the pipeline writes it with, and an optional `onscreen.json` is checked when
+present. A path that is not a directory, or a directory that cannot be listed, exits 2 with
+one error line; a missing or invalid artifact is a reported finding with exit 0.
+
+Where: `src/subsmith/cli/inspect.py` (`inspect_job`, `Check`)
+
 ## job
 
 One video with one source language and a list of target languages, run into one job
@@ -314,6 +326,16 @@ with the tag it declares. A stage whose rules differ per language reads a slot f
 profile and holds no vocabulary of its own.
 
 Where: `src/subsmith/languages/profile.py`, `src/subsmith/languages/profiles/`
+
+## languages
+
+The CLI verb that lists the source-target pairs the shipped profiles can run: a profile can
+be a source when it carries `prompt.source_rules` and a target when it carries
+`prompt.target_rules`, which is the pair check a run performs before it starts. Naming a
+target filters the list to that target; an unknown tag, or a profile that cannot be a
+target, exits 2 with the tag in the message.
+
+Where: `src/subsmith/cli/languages.py` (`runnable_pairs`, `main`)
 
 ## model install
 
@@ -415,10 +437,13 @@ track muxed without that tag records a null IETF field and the marker falls back
 It also records the source file's identity (size, modification time and SHA-256) and the
 audio stream's duration, so resume can check the file and its extracted audio still match.
 A file that cannot be read, or that carries no audio, fails here with the file named before
-any recognition is attempted.
+any recognition is attempted. The `probe` verb prints this reading's stream inventory and
+the skip rule's verdict for each target, creating no job directory and extracting no audio.
+Each requested target must carry `prompt.target_rules`; a profile that cannot be a target
+exits 2 with its tag in the message.
 
 Where: `src/subsmith/pipeline/ingest.py`, `src/subsmith/pipeline/types.py` (`Probe`,
-`Stream`)
+`Stream`), `src/subsmith/cli/probe.py`
 
 ## provider refusal
 
@@ -435,18 +460,21 @@ The report a run leaves behind: cue count, covered duration, reading speed, long
 overlap count, the furthest cue-to-word delta, trim and condense counts, glossary warnings,
 the audio onset against the first cue, the count of untranslated ids (the ids stay in
 `translated.json`), pass disagreements, the container offset, the device and model that ran,
-and the on-screen block when the job ran that stage. The cue measurements are recomputed
-from the finished cues and the recognized words; the untranslated count is what the
-translate stage recorded, the disagreements are what the pass merge recorded, the onset is
-measured from the audio, and the offset, device and model come from the probe and the
-transcriber. The on-screen block is what the stage returned: the engine, the provider it
-ran on, the sampled frames, the fragments read, the discarded dialogue captions, the card
-count, the attribution texts and any note: that the engine read nothing, that the input has
-no picture, that the container reports no duration to sample a second from, that a sampled
-second could not be decoded, or that the run went to the CPU.
+the resolved source and target tags, and the on-screen block when the job ran that stage.
+The cue measurements are recomputed from the finished cues and the recognized words; the
+untranslated count is what the translate stage recorded, the disagreements are what the
+pass merge recorded, the onset is measured from the audio, and the offset, device, model
+and tags come from the probe, the transcriber and the language pair. The on-screen block is
+what the stage returned: the engine, the provider it ran on, the sampled frames, the
+fragments read, the discarded dialogue captions, the card count, the attribution texts,
+the count of attribution cards left untranslated and any note: that the engine read
+nothing, that the input has no picture, that the container reports no duration to sample a
+second from, that a sampled second could not be decoded, or that the run went to the CPU.
+The report is validated against `QaReport` before it is written, so a missing or unknown
+field is refused at the write.
 
-Where: `src/subsmith/pipeline/output.py` (`measure_qa`), `src/subsmith/onscreen/run.py`
-(`OnscreenQa`)
+Where: `src/subsmith/pipeline/output.py` (`measure_qa`), `src/subsmith/pipeline/qa.py`
+(`QaReport`, `write_qa`), `src/subsmith/onscreen/run.py` (`OnscreenQa`)
 
 ## recogniser
 
@@ -511,11 +539,18 @@ The CLI verb that turns videos or one job file into deliverables: `run <video>` 
 from the settings file and the flags, `run --job <file>` reads a `job.json`, and a named
 video can be repeated to run several in one invocation. A run accepts several target
 languages, recognizing once and translating, fitting and writing each target in turn, and
-exits 0 when every target is written. `--json` makes stdout one JSON object per event with
+exits 0 when every target is written; before
+any job directory exists it applies the skip rule's embedded-track verdict, asking on a
+terminal whether to generate anyway (Enter or `n` declines with exit 0, one skip event and
+no extraction) and generating without asking under `--regenerate`. Without a terminal, or
+under `--json`, it does not generate by default and its event names `--regenerate`; a skip
+on one video leaves the rest of a multi-video invocation to run, and the probe taken for the
+verdict is the one extraction reuses. `--json` makes stdout one JSON object per event with
 human lines on stderr; one SIGINT stops the run after the stage it is in and exits 130, and
 a second SIGINT ends it at once.
 
-Where: `src/subsmith/cli/run.py` (`main`), `src/subsmith/cli/__init__.py`
+Where: `src/subsmith/cli/run.py` (`main`, `_embedded_matches`),
+`src/subsmith/cli/__init__.py`
 
 ## screen budget
 
@@ -582,9 +617,14 @@ subtitle track whose marker resolves to the target, with forced and commentary t
 refused. A found target is not generated again, the `missing` list names the rest, and a
 skip line carries the raw marker read and the tag it resolved to; `force` names every target
 as missing while keeping that evidence. A marker that names the language without the region
-a target requires is a near miss, kept in `near_misses` and not a skip.
+a target requires is a near miss, kept in `near_misses` and not a skip; `watch` applies the
+verdict silently while `run` applies the same rule to an embedded track before extraction,
+asking on a terminal or naming `--regenerate` instead, and hands the probe read for that
+verdict to ingest instead of probing the input a second time.
 
-Where: `src/subsmith/watch/skip.py` (`decide`, `Decision`)
+Where: `src/subsmith/watch/skip.py` (`decide`, `Decision`),
+`src/subsmith/pipeline/ingest.py` (`MediaReading`, `read_media`), `src/subsmith/cli/run.py`
+(`_embedded_matches`)
 
 ## SRT
 
@@ -595,6 +635,17 @@ container offset is applied to the written copy only, and the cues in memory are
 mutated.
 
 Where: `src/subsmith/pipeline/srt.py`
+
+## status
+
+The CLI verb that reads the watch state files under `<home>/state/watch` and reports each
+root's last reconcile age, queue depth and per-verdict counts. Queue depth is the count of
+records still `queued`, and it exits 0 only while every root's last reconcile is within two
+`watch.reconcile_interval_s` intervals. A stale root exits 1 with its age; a readable
+directory with no state file exits 1 because the loop has never reconciled, and a state
+directory that cannot be listed exits 1 naming the directory and the error.
+
+Where: `src/subsmith/cli/status.py` (`read_state`, `main`)
 
 ## tag
 
@@ -652,6 +703,59 @@ config, a detector installs the ONNX file only. The recogniser's crop cap follow
 variant, because a server model is dynamic to a larger input.
 
 Where: `models.toml`, `src/subsmith/model_lock.py`, `src/subsmith/models.py`
+
+## watch state
+
+The JSON files under `<home>/state/watch` that `status` reads, one per watched root, keyed
+by a hash of the resolved root: a format version, the settings fingerprint, a
+`last_reconcile` ISO 8601 timestamp, and `files`, a map from a relative video path to a
+record holding its size, mtime, last verdict (`queued`, `started`, `skip`, `done` or
+`failed`), reason, attempt count, timestamp and job directory. A file is re-checked when
+its size or mtime changes or the fingerprint changes; a file that does not parse is
+discarded with one warning and rebuilt. A lock file beside each state file keeps a second
+watcher off the same root.
+
+Where: `src/subsmith/watch/state.py` (`RootState`, `FileRecord`, `WatchLock`),
+`src/subsmith/watch/loop.py`, `src/subsmith/cli/status.py` (`read_state`,
+`WATCH_STATE_DIR`)
+## watch
+
+One run of the directory watcher: `watch.include` plus the paths given on the command line,
+matched against the tree by globs in which `*` stays inside one segment, `**` as a whole
+segment crosses separators and matches zero or more segments, neither reaches or crosses a
+segment starting with a dot, a bare directory selects its immediate entries rather than the
+directory node, and a trailing `**` therefore also selects its own root when that root
+exists as a directory. An exclude wins over an include, and an excluded
+directory is pruned with its subtree and logged once. Include patterns must be absolute;
+relative excludes (the shipped defaults are relative) are anchored at each watched root.
+Every include root is tested against the excludes anchored at the root and at every ancestor
+directory, so a root whose own name an exclude matches (a hidden directory, a `Subs`
+directory, a sample file) is refused and a directory root is pruned and reported. A root
+nested at or below another include's static root has each ancestor inside that tree tested
+too, even when that include is depth-bounded, so naming a path below an excluded directory
+never overrides the exclude and the outermost excluded directory is pruned once; ancestors
+outside every other watched tree are not tested, which keeps a library below a hidden
+directory watchable. A command-line path joins `watch.include` for that run and is never
+written back to the settings file. The loop behind it runs an observer in `events = "auto"`
+mode and only a reconciling scan every `reconcile_interval_s` in `"scan"` mode, queues a
+file only after `settle_s` with an unchanged size and mtime, and runs one job child at a
+time in mtime order, each in its own process group. Each watched root gets an observer at
+the shallowest depth its include needs (one level unless a pattern reaches below it), each
+with its own observer so one refused root leaves the others watched; an include root is
+resolved before it is matched, watched and recorded, so an event under a symlinked root
+matches its pattern. A watch the kernel refuses (ENOSPC, EMFILE) leaves that subtree to
+the scan with one warning naming `fs.inotify.max_user_watches`, and an event for a file
+whose recorded verdict is `done`, `skip` or `failed` does not reopen it unless its size or
+mtime changed. The start line names each root and its filesystem,
+an excluded directory logs as `prune <path>`, a marker that names the language without the
+region a target requires logs as `near-miss <path> <tag>: <evidence>`, and
+`watch.job_timeout_s` of 0 derives each job timeout as six times the video duration with a
+900 second floor while a positive value fixes it. A transient failure is retried up to
+`max_attempts` before the failed verdict is recorded, and only a terminal failure counts
+toward the three consecutive same-class failures that stop the loop.
+
+Where: `src/subsmith/watch/glob.py`, `src/subsmith/watch/settings.py`,
+`src/subsmith/watch/loop.py`, `src/subsmith/watch/state.py`
 
 ## word
 

@@ -1,0 +1,204 @@
+"""The `qa.json` schema: the fields a finished run reports, and their validation.
+
+The schema is what makes the report checkable: a run writes the file through it, and a
+reader can refuse a report that lost a field or invented one instead of trusting it.
+"""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from subsmith.languages import load_pair
+from subsmith.onscreen import OnscreenStage
+from subsmith.pipeline.output import measure_qa
+from subsmith.pipeline.qa import OnscreenReport, QaReport
+from subsmith.pipeline.run import run_job
+from subsmith.pipeline.types import EngineName, FieldError, JobConfig
+from tests.fakes import FakeMediaRunner, FakeTranscriber, FakeTranslator
+from tests.onscreen.fakes import FakeEngine, FakeFrameSource, fragment
+
+REPORT_FIELDS = (
+    "cue_count",
+    "covered_duration_ms",
+    "average_cps",
+    "longest_line",
+    "overlap_count",
+    "max_cue_to_word_delta_ms",
+    "trims",
+    "condenses",
+    "glossary_warnings",
+    "glossary_warning",
+    "first_speech_onset_ms",
+    "first_cue_start_ms",
+    "untranslated_count",
+    "pass_disagreements",
+    "offset_ms",
+    "device",
+    "model",
+    "source_tag",
+    "target_tag",
+    "onscreen",
+)
+
+
+def make_job(tmp_path: Path) -> JobConfig:
+    source = tmp_path / "input.mkv"
+    source.write_bytes(b"not really media")
+    return JobConfig(
+        input_path=source,
+        job_dir=tmp_path / "job",
+        source_lang="ko",
+        target_lang="en",
+        model="tiny",
+        device="cpu",
+    )
+
+
+def test_qa_json_carries_every_listed_field_and_validates_against_the_schema(
+    tmp_path: Path,
+) -> None:
+    job = make_job(tmp_path)
+    stage = OnscreenStage(
+        engine=EngineName.LOCAL,
+        ocr=FakeEngine(
+            {
+                3000: (fragment("구독과 좋아요"),),
+                4000: (fragment("출처: MBC 뉴스"),),
+            },
+            provider="cuda",
+        ),
+        frames=FakeFrameSource(),
+    )
+
+    result = run_job(
+        job,
+        transcriber=FakeTranscriber(),
+        translator=FakeTranslator(),
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+        onscreen=stage,
+    )
+
+    report = json.loads(result.qa_path.read_text(encoding="utf-8"))
+    for field in REPORT_FIELDS:
+        assert field in report, field
+    assert report["source_tag"] == "ko"
+    assert report["target_tag"] == "en"
+    block = report["onscreen"]
+    assert block["engine"] == "local"
+    assert block["provider"] == "cuda"
+    assert block["cards"] == 2
+    assert block["attribution"] == ["출처: MBC 뉴스"]
+    assert block["untranslated_attribution"] == 1
+
+    validated = QaReport.from_dict(report)
+    assert validated.to_dict() == report
+
+
+def test_the_schema_refuses_a_report_that_does_not_match_it() -> None:
+    report = measure_qa([], (), device="cpu", model="tiny", source_tag="ko", target_tag="en")
+    missing = {key: value for key, value in report.items() if key != "source_tag"}
+    with pytest.raises(FieldError, match="source_tag"):
+        QaReport.from_dict(missing)
+    with pytest.raises(FieldError, match="unknown field"):
+        QaReport.from_dict({**report, "cue_ount": 0})
+
+    block = {
+        "engine": "local",
+        "provider": "cpu",
+        "frames_sampled": 1,
+        "fragments_read": 1,
+        "dialogue_discarded": 0,
+        "cards": 1,
+        "attribution": ["출처: MBC 뉴스"],
+        "untranslated_attribution": 0,
+        "notes": [],
+    }
+    with pytest.raises(FieldError, match="untranslated_attribution"):
+        QaReport.from_dict({**report, "onscreen": block})
+
+
+REPORT_TYPE_CASES = (
+    ("cue_count", "3", "cue_count"),
+    ("cue_count", True, "cue_count"),
+    ("cue_count", -1, "cue_count"),
+    ("covered_duration_ms", -1, "covered_duration_ms"),
+    ("average_cps", "fast", "average_cps"),
+    ("average_cps", True, "average_cps"),
+    ("average_cps", -0.5, "average_cps"),
+    ("longest_line", -1, "longest_line"),
+    ("max_cue_to_word_delta_ms", -1, "max_cue_to_word_delta_ms"),
+    ("trims", -1, "trims"),
+    ("condenses", True, "condenses"),
+    ("untranslated_count", -1, "untranslated_count"),
+    ("offset_ms", True, "offset_ms"),
+    ("first_speech_onset_ms", -5, "first_speech_onset_ms"),
+    ("first_cue_start_ms", "5", "first_cue_start_ms"),
+    ("device", 5, "device"),
+    ("device", "   ", "device"),
+    ("model", "", "model"),
+    ("source_tag", " ", "source_tag"),
+    ("target_tag", None, "target_tag"),
+    ("glossary_warning", 1, "glossary_warning"),
+    ("glossary_warnings", "not a list", "glossary_warnings"),
+    ("glossary_warnings", [1], "glossary_warnings"),
+    ("pass_disagreements", "not a list", "pass_disagreements"),
+    ("pass_disagreements", [True], "pass_disagreements"),
+)
+
+
+@pytest.mark.parametrize(("field", "value", "expected"), REPORT_TYPE_CASES)
+def test_the_schema_refuses_a_field_of_the_wrong_type(
+    field: str, value: object, expected: str
+) -> None:
+    report = measure_qa([], (), device="cpu", model="tiny", source_tag="ko", target_tag="en")
+    with pytest.raises(FieldError, match=expected):
+        QaReport.from_dict({**report, field: value})
+
+
+VALID_ONSCREEN_BLOCK = {
+    "engine": "local",
+    "provider": "cpu",
+    "frames_sampled": 1,
+    "fragments_read": 1,
+    "dialogue_discarded": 0,
+    "cards": 1,
+    "attribution": ["출처: MBC 뉴스"],
+    "untranslated_attribution": 1,
+    "notes": [],
+}
+
+ONSCREEN_TYPE_CASES = (
+    ("engine", " ", "onscreen.engine"),
+    ("provider", 1, "onscreen.provider"),
+    ("frames_sampled", "1", "onscreen.frames_sampled"),
+    ("cards", True, "onscreen.cards"),
+    ("dialogue_discarded", -1, "onscreen.dialogue_discarded"),
+    ("attribution", "not a list", "onscreen.attribution"),
+    ("attribution", [1], "onscreen.attribution"),
+    ("notes", 5, "onscreen.notes"),
+    ("notes", [None], "onscreen.notes"),
+)
+
+
+@pytest.mark.parametrize(("field", "value", "expected"), ONSCREEN_TYPE_CASES)
+def test_the_schema_refuses_a_malformed_onscreen_field(
+    field: str, value: object, expected: str
+) -> None:
+    report = measure_qa([], (), device="cpu", model="tiny", source_tag="ko", target_tag="en")
+    block = {**VALID_ONSCREEN_BLOCK, field: value}
+    with pytest.raises(FieldError, match=expected):
+        QaReport.from_dict({**report, "onscreen": block})
+
+
+@pytest.mark.parametrize("block", [5, [], None, "onscreen"])
+def test_the_schema_refuses_an_onscreen_block_that_is_not_an_object(block: object) -> None:
+    report = measure_qa([], (), device="cpu", model="tiny", source_tag="ko", target_tag="en")
+    with pytest.raises(FieldError, match=r"qa\.onscreen must be an object"):
+        QaReport.from_dict({**report, "onscreen": block})
+
+
+def test_onscreen_from_dict_refuses_a_non_mapping() -> None:
+    with pytest.raises(FieldError, match=r"onscreen must be an object"):
+        OnscreenReport.from_dict(5)  # type: ignore[arg-type]

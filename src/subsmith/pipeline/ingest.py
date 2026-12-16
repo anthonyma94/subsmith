@@ -424,6 +424,39 @@ def _parse_probe(
         raise ProbeError(f"ffprobe described {source} in a shape ingest cannot use: {exc}") from exc
 
 
+@dataclass(frozen=True, slots=True)
+class MediaReading:
+    """One ffprobe read: the parsed probe and the source audio's reported duration.
+
+    `audio_duration_ms` is the duration ffprobe reported for the audio stream extraction
+    will copy, which ingest compares the extracted file against; it is None when the
+    source has no audio stream or ffprobe reported no stream duration.
+    """
+
+    probe: Probe
+    audio_duration_ms: int | None = None
+
+
+def read_media(
+    source: str | Path,
+    runner: Runner | None = None,
+    *,
+    device: str = "unknown",
+    model: str = "",
+) -> MediaReading:
+    """Read one file once: the parsed probe and the audio duration extraction verifies.
+
+    A caller that needs the probe before a job directory exists (the CLI's existing-target
+    gate) hands this reading to ingest, so the input is probed once per run instead of once
+    per consumer. `audio_duration_ms` is the audio stream's own length, the same field
+    `probe.json` records, not the file's `format.duration`.
+    """
+    path = Path(source)
+    payload = _probe_payload(path, runner or SubprocessRunner())
+    probe = _parse_probe(payload, path, device=device, model=model)
+    return MediaReading(probe=probe, audio_duration_ms=probe.audio_duration_ms)
+
+
 def probe_media(
     source: str | Path,
     runner: Runner | None = None,
@@ -437,10 +470,7 @@ def probe_media(
     with a 400 ms offset it reads 2400 ms for 2 s of audio, because Matroska stores
     the end time. Use `audio.duration_ms` when the length of the audio matters.
     """
-    path = Path(source)
-    return _parse_probe(
-        _probe_payload(path, runner or SubprocessRunner()), path, device=device, model=model
-    )
+    return read_media(source, runner, device=device, model=model).probe
 
 
 def _audio_duration_ms(raw_audio: Mapping[str, Any], start_ms: int, source: Path) -> int | None:
@@ -594,6 +624,7 @@ def ingest(
     device: str = "unknown",
     model: str = "",
     runner: Runner | None = None,
+    reading: MediaReading | None = None,
 ) -> IngestResult:
     """Build a job directory: `probe.json` and `audio.wav`, in that trust order.
 
@@ -602,6 +633,11 @@ def ingest(
     commits the pair: if it exists, the `audio.wav` beside it passed verification.
     `device` and `model` are the recognition settings the caller recorded in
     `job.json`; ingest does not choose them.
+
+    `reading` is an ffprobe answer the caller already paid for, for example the CLI's
+    existing-target gate read. Passing it skips the second probe; its device and model
+    are replaced by this call's, because the reading was taken before the transcriber
+    was resolved.
     """
     input_path = Path(source)
     output_dir = Path(job_dir)
@@ -609,10 +645,13 @@ def ingest(
     if not input_path.is_file():
         raise IngestError(f"input file not found: {input_path}")
 
-    payload = _probe_payload(input_path, tool)
-    probe = _parse_probe(payload, input_path, device=device, model=model)
+    if reading is None:
+        payload = _probe_payload(input_path, tool)
+        probe = _parse_probe(payload, input_path, device=device, model=model)
+    else:
+        probe = replace(reading.probe, device=device, model=model)
     audio_stream = probe.audio_stream
-    if audio_stream is None:
+    if not probe.has_audio or audio_stream is None:
         raise NoAudioStreamError(
             f"{input_path} has no audio stream; there is nothing to transcribe"
         )
