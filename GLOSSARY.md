@@ -505,10 +505,11 @@ from the settings file and the flags, `run --job <file>` reads a `job.json`, and
 video can be repeated to run several in one invocation. A run accepts several target
 languages, recognizing once and translating, fitting and writing each target in turn; before
 any job directory exists it applies the skip rule's embedded-track verdict, asking on a
-terminal whether to generate anyway (Enter or `n` declines with exit 0 and no extraction)
-and generating without asking under `--regenerate`. Without a terminal, or under `--json`,
-it does not generate by default and its event names `--regenerate`, and it exits 0 when
-every target is written.
+terminal whether to generate anyway (Enter or `n` declines with exit 0, one skip event and
+no extraction) and generating without asking under `--regenerate`. Without a terminal, or
+under `--json`, it does not generate by default and its event names `--regenerate`; a skip
+on one video leaves the rest of a multi-video invocation to run, and the probe taken for the
+verdict is the one extraction reuses.
 
 Where: `src/subsmith/cli/run.py` (`main`, `_embedded_matches`),
 `src/subsmith/cli/__init__.py`
@@ -580,9 +581,11 @@ skip line carries the raw marker read and the tag it resolved to; `force` names 
 as missing while keeping that evidence. A marker that names the language without the region
 a target requires is a near miss, kept in `near_misses` and not a skip; `watch` applies the
 verdict silently while `run` applies the same rule to an embedded track before extraction,
-asking on a terminal or naming `--regenerate` instead.
+asking on a terminal or naming `--regenerate` instead, and hands the probe read for that
+verdict to ingest instead of probing the input a second time.
 
-Where: `src/subsmith/watch/skip.py` (`decide`, `Decision`), `src/subsmith/cli/run.py`
+Where: `src/subsmith/watch/skip.py` (`decide`, `Decision`),
+`src/subsmith/pipeline/ingest.py` (`MediaReading`, `read_media`), `src/subsmith/cli/run.py`
 (`_embedded_matches`)
 
 ## SRT

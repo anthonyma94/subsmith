@@ -17,7 +17,7 @@ import argparse
 import json
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TextIO
 
@@ -42,7 +42,13 @@ from subsmith.paths import (
 from subsmith.pipeline.ass import AssError, AssExistsError
 from subsmith.pipeline.cues import FitError
 from subsmith.pipeline.glossary import GlossaryError
-from subsmith.pipeline.ingest import IngestError, NoAudioStreamError, Runner, probe_media
+from subsmith.pipeline.ingest import (
+    IngestError,
+    MediaReading,
+    NoAudioStreamError,
+    Runner,
+    read_media,
+)
 from subsmith.pipeline.openai_client import (
     OpenAIChatClient,
     OpenAITermNominator,
@@ -273,27 +279,36 @@ def _stage_printer(events: _Events) -> StageCallback:
     return report
 
 
+@dataclass(frozen=True, slots=True)
+class _EmbeddedCheck:
+    """One video's gate result: the probe reading the pipeline reuses, and the matches."""
+
+    reading: MediaReading
+    matches: tuple[Existing, ...]
+
+
 def _embedded_matches(
     job: JobConfig,
     targets: Sequence[LanguageProfile],
     *,
     runner: Runner | None,
-) -> tuple[Existing, ...]:
+) -> _EmbeddedCheck:
     """The requested targets the video already carries as an embedded subtitle track.
 
     The probe runs once here, before any job directory exists, and the shared skip rule
-    answers, so `run` and `watch` cannot disagree about what a file carries. Only an
-    embedded match is this question: an existing sidecar stays the write stage's
-    `--overwrite` refusal.
+    answers, so `run` and `watch` cannot disagree about what a file carries. The reading
+    travels on to ingest, so the input is probed only once per run. Only an embedded match
+    is this question: an existing sidecar stays the write stage's `--overwrite` refusal.
     """
     path = job.input_path
     if not path.is_file():
         raise IngestError(f"input file not found: {path}")
-    probe = probe_media(path, runner)
-    if not probe.has_audio:
+    reading = read_media(path, runner)
+    if not reading.probe.has_audio:
         raise NoAudioStreamError(f"{path} has no audio stream; there is nothing to transcribe")
-    decision = decide(path, targets, probe=probe)
-    return tuple(match for match in decision.existing if match.evidence.kind == "embedded")
+    decision = decide(path, targets, probe=reading.probe)
+    matches = tuple(match for match in decision.existing if match.evidence.kind == "embedded")
+    return _EmbeddedCheck(reading=reading, matches=matches)
 
 
 def _ask_generate(video: Path, matches: Sequence[Existing]) -> bool:
@@ -386,6 +401,7 @@ def _execute(
     nominator: TermNominator | None,
     runner: Runner | None,
     onscreen: OnscreenStage | None,
+    reading: MediaReading | None,
 ) -> list[Path]:
     """Resolve the languages, wire the stages and run one job into its deliverables."""
     source = registry.profile(source_tag)
@@ -427,6 +443,7 @@ def _execute(
             onscreen=onscreen,
             source_path=options.job,
             deliverables=_deliverables(settings, job.input_path),
+            reading=reading,
         )
     except ProviderRefusal as refusal:
         raise ProviderRefusal(
@@ -528,15 +545,15 @@ def _run(
         source_profile = registry.profile(source)
         for target in target_profiles:
             require_role_fragments(LanguagePair(source=source_profile, target=target))
-        carried = _embedded_matches(job, target_profiles, runner=runner)
-        if carried and not options.regenerate:
+        check = _embedded_matches(job, target_profiles, runner=runner)
+        if check.matches and not options.regenerate:
             if not options.json and _is_terminal():
-                if not _ask_generate(job.input_path, carried):
-                    events.skip(job.input_path, carried, hint=False)
-                    return 0
+                if not _ask_generate(job.input_path, check.matches):
+                    events.skip(job.input_path, check.matches, hint=False)
+                    continue
             else:
-                events.skip(job.input_path, carried, hint=True)
-                return 0
+                events.skip(job.input_path, check.matches, hint=True)
+                continue
         written = _execute(
             job,
             source_tag=source,
@@ -551,6 +568,7 @@ def _run(
             nominator=nominator,
             runner=runner,
             onscreen=onscreen,
+            reading=check.reading,
         )
         for deliverable in written:
             events.wrote(deliverable)

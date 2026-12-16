@@ -18,6 +18,7 @@ interrupted. Every seam is injectable, so no test needs a model, a socket or a m
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -105,6 +106,36 @@ class EmbeddedTrackRunner(FakeMediaRunner):
                 "tags": {"language": "eng"},
             }
         )
+        return payload
+
+
+class OneEmbeddedTrackRunner(FakeMediaRunner):
+    """A media runner carrying the English subtitle track only in the named video."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__()
+        self._name = name
+        self._embedded = False
+
+    def run(self, argv: Sequence[str]) -> Any:
+        self._embedded = argv[0] == "ffprobe" and Path(argv[-1]).name == self._name
+        try:
+            return super().run(argv)
+        finally:
+            self._embedded = False
+
+    def _input_payload(self) -> dict[str, Any]:
+        payload = super()._input_payload()
+        if self._embedded:
+            streams = payload["streams"]
+            streams.append(
+                {
+                    "index": len(streams),
+                    "codec_type": "subtitle",
+                    "codec_name": "subrip",
+                    "tags": {"language": "eng"},
+                }
+            )
         return payload
 
 
@@ -1000,3 +1031,84 @@ def test_a_run_with_no_embedded_track_never_asks_and_proceeds(
         "write",
     ]
     assert err == ""
+
+
+def test_skipping_one_video_does_not_drop_the_rest_of_the_invocation(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = write_home(tmp_path)
+    first = write_video(tmp_path, "first.mkv")
+    second = write_video(tmp_path, "second.mkv")
+    monkeypatch.setattr(subsmith.cli.run, "_is_terminal", lambda: False)
+    refuse_a_prompt(monkeypatch)
+    runner = OneEmbeddedTrackRunner("first.mkv")
+
+    code, out, err = run_cli(
+        home, [str(first), str(second), "--source", "ko"], capsys, runner=runner
+    )
+
+    assert code == 0
+    skip_lines = [line for line in out.splitlines() if line.startswith("skip ")]
+    assert skip_lines == [
+        f'skip {first} en: embedded stream 2: language="eng" -> en;'
+        " pass --regenerate to generate anyway"
+    ]
+    assert out.splitlines()[0] == skip_lines[0]
+    assert not (tmp_path / "first.en.srt").exists()
+    assert (tmp_path / "second.en.srt").is_file()
+    assert (tmp_path / "second.en.ass").is_file()
+    assert err == ""
+    assert len([path for path in (tmp_path / "jobs").iterdir() if path.is_dir()]) == 1
+
+
+def test_several_targets_with_one_embedded_target_declines_the_whole_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An embedded match on one target declines all requested targets, per the design note.
+
+    The approved design (2026-12-14-existing-target-track-ask.md) states for several
+    requested targets with one or more already present: one question names each existing
+    target, yes generates all requested targets as usual, and no stops the whole run rather
+    than only the targets that exist. Without a terminal, no is the default.
+    """
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    monkeypatch.setattr(subsmith.cli.run, "_is_terminal", lambda: False)
+    refuse_a_prompt(monkeypatch)
+    runner = EmbeddedTrackRunner()
+
+    code, out, err = run_cli(
+        home,
+        [str(video), "--source", "ko", "--target", "en", "--target", "de"],
+        capsys,
+        runner=runner,
+        registry=three_languages(),
+    )
+
+    assert code == 0
+    assert out.splitlines() == [
+        f'skip {video} en: embedded stream 2: language="eng" -> en;'
+        " pass --regenerate to generate anyway"
+    ]
+    assert err == ""
+    assert not (tmp_path / "input.en.srt").exists()
+    assert not (tmp_path / "input.de.srt").exists()
+    assert not (tmp_path / "jobs").exists()
+
+
+def test_a_run_probes_the_input_once(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    runner = EmbeddedTrackRunner()
+
+    code, _, err = run_cli(
+        home, [str(video), "--source", "ko", "--regenerate"], capsys, runner=runner
+    )
+
+    assert code == 0, err
+    probes = [Path(call[-1]).name for call in runner.calls if call[0] == "ffprobe"]
+    assert probes == ["input.mkv", "audio.wav.part"]
+    job_dir = next(path for path in (tmp_path / "jobs").iterdir() if path.is_dir())
+    stored = json.loads((job_dir / "probe.json").read_text(encoding="utf-8"))
+    assert stored["device"] == "cpu"
+    assert stored["model"] == "fake-whisper"
