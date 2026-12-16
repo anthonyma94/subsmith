@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -33,8 +34,10 @@ from subsmith.languages.tags import Tag
 from subsmith.models import ModelFiles, ModelInstall, ModelSpec
 from subsmith.onscreen import OnscreenStage
 from subsmith.pipeline.glossary import NominatedTerm
+from subsmith.pipeline.ingest import probe_media
 from subsmith.pipeline.translate import ProviderRefusal
 from subsmith.pipeline.types import PASS_ONE, PASS_TWO, EngineName, JobConfig
+from subsmith.watch.skip import decide
 from tests.fakes import FakeMediaRunner, FakeNominator, FakeTranscriber, FakeTranslator
 from tests.onscreen.fakes import FakeEngine, FakeFrameSource, fragment
 
@@ -86,6 +89,43 @@ def write_video(tmp_path: Path, name: str = "input.mkv") -> Path:
     path = tmp_path / name
     path.write_bytes(b"not really media")
     return path
+
+
+class EmbeddedTrackRunner(FakeMediaRunner):
+    """A container carrying one subtitle track tagged `eng`, beside its video and audio."""
+
+    def _input_payload(self) -> dict[str, Any]:
+        payload = super()._input_payload()
+        streams = payload["streams"]
+        streams.append(
+            {
+                "index": len(streams),
+                "codec_type": "subtitle",
+                "codec_name": "subrip",
+                "tags": {"language": "eng"},
+            }
+        )
+        return payload
+
+
+def pretend_terminal(monkeypatch: pytest.MonkeyPatch, answer: str) -> list[str]:
+    """Run as if on a terminal answering `answer`, recording each prompt shown."""
+    prompts: list[str] = []
+
+    def reply(prompt: str = "") -> str:
+        prompts.append(prompt)
+        return answer
+
+    monkeypatch.setattr(subsmith.cli.run, "_is_terminal", lambda: True)
+    monkeypatch.setattr("builtins.input", reply)
+    return prompts
+
+
+def refuse_a_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
+    def reply(prompt: str = "") -> str:
+        raise AssertionError(f"prompted on a path that must not ask: {prompt}")
+
+    monkeypatch.setattr("builtins.input", reply)
 
 
 def write_job(tmp_path: Path, **overrides: object) -> tuple[Path, JobConfig]:
@@ -763,3 +803,200 @@ def test_a_job_file_inside_its_job_directory_is_not_rewritten(
     assert code == 0, err
     assert path.read_text(encoding="utf-8") == original
     assert (source.parent / "input.en.srt").is_file()
+
+
+# --- A requested target the video already carries as an embedded track -----------------
+
+
+@pytest.mark.parametrize("answer", ["", "n"])
+def test_a_terminal_run_asks_before_extraction_and_declining_exits_zero(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    answer: str,
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    prompts = pretend_terminal(monkeypatch, answer)
+    runner = EmbeddedTrackRunner()
+
+    code, out, err = run_cli(home, [str(video), "--source", "ko"], capsys, runner=runner)
+
+    assert code == 0
+    assert out.splitlines() == [f'skip {video} en: embedded stream 2: language="eng" -> en']
+    assert err == ""
+    assert prompts and "embedded stream 2" in prompts[0]
+    assert [call[0] for call in runner.calls] == ["ffprobe"]
+    assert not (tmp_path / "jobs").exists()
+    assert not (tmp_path / "input.en.srt").exists()
+    assert not (tmp_path / "input.en.ass").exists()
+
+
+def test_a_terminal_run_answering_yes_generates_despite_the_embedded_track(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    prompts = pretend_terminal(monkeypatch, "y")
+    runner = EmbeddedTrackRunner()
+
+    code, out, err = run_cli(home, [str(video), "--source", "ko"], capsys, runner=runner)
+
+    assert code == 0, err
+    assert prompts and "embedded stream 2" in prompts[0]
+    assert (tmp_path / "input.en.srt").is_file()
+    assert "probe: ok" in out
+    assert not any(line.startswith("skip ") for line in out.splitlines())
+
+
+def test_json_run_streams_stage_and_wrote_events_on_stdout_with_human_lines_on_stderr(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+
+    code, out, err = run_cli(home, [str(video), "--source", "ko", "--json"], capsys)
+
+    assert code == 0, err
+    events = [json.loads(line) for line in out.splitlines()]
+    assert [event["stage"] for event in events if event["event"] == "stage"] == [
+        "probe",
+        "extract",
+        "transcribe",
+        "glossary",
+        "onscreen",
+        "translate",
+        "fit",
+        "write",
+    ]
+    assert [event["path"] for event in events if event["event"] == "wrote"] == [
+        str(tmp_path / "input.en.srt"),
+        str(tmp_path / "input.en.ass"),
+    ]
+    assert "probe: ok" in err
+    assert "probe: ok" not in out
+
+
+def test_without_a_terminal_a_run_does_not_generate_and_names_regenerate(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    monkeypatch.setattr(subsmith.cli.run, "_is_terminal", lambda: False)
+    refuse_a_prompt(monkeypatch)
+    runner = EmbeddedTrackRunner()
+
+    code, out, err = run_cli(home, [str(video), "--source", "ko"], capsys, runner=runner)
+
+    assert code == 0
+    lines = out.splitlines()
+    assert len(lines) == 1
+    assert lines[0].startswith(f'skip {video} en: embedded stream 2: language="eng" -> en')
+    assert "--regenerate" in lines[0]
+    assert err == ""
+    assert [call[0] for call in runner.calls] == ["ffprobe"]
+    assert not (tmp_path / "jobs").exists()
+    assert not (tmp_path / "input.en.srt").exists()
+
+
+def test_json_run_never_generates_by_default_and_emits_one_json_skip_event(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    monkeypatch.setattr(subsmith.cli.run, "_is_terminal", lambda: True)
+    refuse_a_prompt(monkeypatch)
+    runner = EmbeddedTrackRunner()
+
+    code, out, err = run_cli(home, [str(video), "--source", "ko", "--json"], capsys, runner=runner)
+
+    assert code == 0
+    payload = json.loads(out)
+    assert payload["event"] == "skip"
+    assert payload["video"] == str(video)
+    assert payload["targets"] == [
+        {"tag": "en", "evidence": 'embedded stream 2: language="eng" -> en'}
+    ]
+    assert "--regenerate" in payload["hint"]
+    assert err == ""
+    assert [call[0] for call in runner.calls] == ["ffprobe"]
+    assert not (tmp_path / "jobs").exists()
+    assert not (tmp_path / "input.en.srt").exists()
+
+
+@pytest.mark.parametrize("terminal", [True, False])
+def test_regenerate_runs_the_usual_workflow_without_asking(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    terminal: bool,
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    monkeypatch.setattr(subsmith.cli.run, "_is_terminal", lambda: terminal)
+    refuse_a_prompt(monkeypatch)
+    runner = EmbeddedTrackRunner()
+
+    code, out, err = run_cli(
+        home, [str(video), "--source", "ko", "--regenerate"], capsys, runner=runner
+    )
+
+    assert code == 0, err
+    assert (tmp_path / "input.en.srt").is_file()
+    assert (tmp_path / "input.en.ass").is_file()
+    assert stages_of(out) == [
+        "probe",
+        "extract",
+        "transcribe",
+        "glossary",
+        "onscreen",
+        "translate",
+        "fit",
+        "write",
+    ]
+    assert any(call[0] == "ffmpeg" for call in runner.calls)
+
+
+def test_the_run_question_and_the_watch_skip_return_the_same_verdict_and_evidence(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    runner = EmbeddedTrackRunner()
+    watch_verdict = decide(video, [REGISTRY.profile("en")], probe=probe_media(video, runner))
+    assert watch_verdict.skip
+    assert watch_verdict.lines() == (f'skip {video} en: embedded stream 2: language="eng" -> en',)
+    prompts = pretend_terminal(monkeypatch, "n")
+
+    code, out, err = run_cli(home, [str(video), "--source", "ko"], capsys, runner=runner)
+
+    assert code == 0
+    assert out.splitlines() == list(watch_verdict.lines())
+    assert watch_verdict.lines()[0] in prompts[0]
+    assert err == ""
+
+
+def test_a_run_with_no_embedded_track_never_asks_and_proceeds(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    monkeypatch.setattr(subsmith.cli.run, "_is_terminal", lambda: True)
+    refuse_a_prompt(monkeypatch)
+
+    code, out, err = run_cli(home, [str(video), "--source", "ko"], capsys)
+
+    assert code == 0, err
+    assert (tmp_path / "input.en.srt").is_file()
+    assert (tmp_path / "input.en.ass").is_file()
+    assert stages_of(out) == [
+        "probe",
+        "extract",
+        "transcribe",
+        "glossary",
+        "onscreen",
+        "translate",
+        "fit",
+        "write",
+    ]
+    assert err == ""

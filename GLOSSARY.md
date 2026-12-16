@@ -503,10 +503,15 @@ Where: `src/subsmith/pipeline/translate.py`
 The CLI verb that turns videos or one job file into deliverables: `run <video>` builds a job
 from the settings file and the flags, `run --job <file>` reads a `job.json`, and a named
 video can be repeated to run several in one invocation. A run accepts several target
-languages, recognizing once and translating, fitting and writing each target in turn, and
-exits 0 when every target is written.
+languages, recognizing once and translating, fitting and writing each target in turn; before
+any job directory exists it applies the skip rule's embedded-track verdict, asking on a
+terminal whether to generate anyway (Enter or `n` declines with exit 0 and no extraction)
+and generating without asking under `--regenerate`. Without a terminal, or under `--json`,
+it does not generate by default and its event names `--regenerate`, and it exits 0 when
+every target is written.
 
-Where: `src/subsmith/cli/run.py` (`main`), `src/subsmith/cli/__init__.py`
+Where: `src/subsmith/cli/run.py` (`main`, `_embedded_matches`),
+`src/subsmith/cli/__init__.py`
 
 ## screen budget
 
@@ -573,9 +578,12 @@ subtitle track whose marker resolves to the target, with forced and commentary t
 refused. A found target is not generated again, the `missing` list names the rest, and a
 skip line carries the raw marker read and the tag it resolved to; `force` names every target
 as missing while keeping that evidence. A marker that names the language without the region
-a target requires is a near miss, kept in `near_misses` and not a skip.
+a target requires is a near miss, kept in `near_misses` and not a skip; `watch` applies the
+verdict silently while `run` applies the same rule to an embedded track before extraction,
+asking on a terminal or naming `--regenerate` instead.
 
-Where: `src/subsmith/watch/skip.py` (`decide`, `Decision`)
+Where: `src/subsmith/watch/skip.py` (`decide`, `Decision`), `src/subsmith/cli/run.py`
+(`_embedded_matches`)
 
 ## SRT
 

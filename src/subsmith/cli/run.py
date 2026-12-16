@@ -19,6 +19,7 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
+from typing import TextIO
 
 from subsmith.languages import LanguagePair, LanguageRegistry, ProfileError
 from subsmith.languages.profile import (
@@ -41,7 +42,7 @@ from subsmith.paths import (
 from subsmith.pipeline.ass import AssError, AssExistsError
 from subsmith.pipeline.cues import FitError
 from subsmith.pipeline.glossary import GlossaryError
-from subsmith.pipeline.ingest import IngestError, Runner
+from subsmith.pipeline.ingest import IngestError, NoAudioStreamError, Runner, probe_media
 from subsmith.pipeline.openai_client import (
     OpenAIChatClient,
     OpenAITermNominator,
@@ -61,6 +62,7 @@ from subsmith.pipeline.transcribe import FasterWhisperTranscriber, Transcription
 from subsmith.pipeline.translate import ProviderRefusal, TranslationError
 from subsmith.pipeline.types import EngineName, FieldError, JobConfig
 from subsmith.settings import Settings, SettingsError, load_settings
+from subsmith.watch.skip import Existing, decide
 
 # Everything the pipeline itself can refuse: exit 1 with the reason, never a traceback.
 PIPELINE_ERRORS = (
@@ -122,7 +124,11 @@ def load_job(path: Path) -> JobConfig:
 
 
 def build_onscreen(
-    pair: LanguagePair, job: JobConfig, paths: AppPaths | None = None
+    pair: LanguagePair,
+    job: JobConfig,
+    paths: AppPaths | None = None,
+    *,
+    stream: TextIO | None = None,
 ) -> OnscreenStage:
     """The local on-screen stage for one job, after stating what it installed.
 
@@ -130,6 +136,8 @@ def build_onscreen(
     user to choose or fetch a file; each pinned file gets one line saying whether this run
     wrote it. `paths` is the resolved app layout, so `--home` puts the models where the rest
     of the run keeps its state. The frame source decodes stills from the job's own video.
+    `stream` is where those human lines go: stdout by default, stderr when stdout carries
+    JSON.
     """
     layout = paths if paths is not None else app_paths()
     try:
@@ -144,8 +152,9 @@ def build_onscreen(
         )
     except (ModelError, OnscreenError) as error:
         raise ConfigurationError(str(error)) from error
+    destination = sys.stdout if stream is None else stream
     for line in resolved.lines():
-        print(line)
+        print(line, file=destination)
     return stage
 
 
@@ -180,10 +189,71 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="replace an existing deliverable, keeping the previous file as .bak",
     )
+    parser.add_argument(
+        "--regenerate",
+        action="store_true",
+        help="generate even when the video already carries an embedded track for a target",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="emit one JSON object per event on stdout; human lines move to stderr",
+    )
     return parser
 
 
-def _stage_printer() -> StageCallback:
+def _is_terminal() -> bool:
+    """Whether stdin is an interactive terminal a person can answer a question on."""
+    return bool(sys.stdin.isatty())
+
+
+class _Events:
+    """The run's line writer: plain lines on stdout, or JSON events plus human stderr.
+
+    Under `--json` stdout carries nothing but the event stream, so a script can parse every
+    line as one object; the human rendering still goes out, on stderr, for an operator
+    watching a terminal. A declined skip event is the exception: it prints its JSON object
+    and nothing else, because declining is a successful outcome and stderr stays empty.
+    """
+
+    def __init__(self, *, json_mode: bool) -> None:
+        self._json_mode = json_mode
+
+    def stage(self, stage: str, status: str) -> None:
+        self._emit({"event": "stage", "stage": stage, "status": status}, f"{stage}: {status}")
+
+    def wrote(self, path: Path) -> None:
+        self._emit({"event": "wrote", "path": str(path)}, f"wrote {path}")
+
+    def skip(self, video: Path, matches: Sequence[Existing], *, hint: bool) -> None:
+        """Report each target already carried as an embedded track, with its evidence."""
+        evidence = tuple((match, match.evidence.describe(match.target)) for match in matches)
+        if self._json_mode:
+            payload: dict[str, object] = {
+                "event": "skip",
+                "video": str(video),
+                "targets": [
+                    {"tag": str(match.target.tag), "evidence": described}
+                    for match, described in evidence
+                ],
+            }
+            if hint:
+                payload["hint"] = "--regenerate generates without asking"
+            print(json.dumps(payload, ensure_ascii=False))
+            return
+        suffix = "; pass --regenerate to generate anyway" if hint else ""
+        for match, described in evidence:
+            print(f"skip {video} {match.target.tag}: {described}{suffix}")
+
+    def _emit(self, payload: dict[str, str], human: str) -> None:
+        if self._json_mode:
+            print(json.dumps(payload, ensure_ascii=False))
+            print(human, file=sys.stderr)
+        else:
+            print(human)
+
+
+def _stage_printer(events: _Events) -> StageCallback:
     """The event stream: one `transcribe` line, three `translate`/`fit`/`write` for three.
 
     Recognition runs twice inside the transcribe stage (raw, then biased by the glossary).
@@ -198,9 +268,45 @@ def _stage_printer() -> StageCallback:
             if seen_transcribe:
                 return
             seen_transcribe = True
-        print(f"{stage}: {status}")
+        events.stage(stage, status)
 
     return report
+
+
+def _embedded_matches(
+    job: JobConfig,
+    targets: Sequence[LanguageProfile],
+    *,
+    runner: Runner | None,
+) -> tuple[Existing, ...]:
+    """The requested targets the video already carries as an embedded subtitle track.
+
+    The probe runs once here, before any job directory exists, and the shared skip rule
+    answers, so `run` and `watch` cannot disagree about what a file carries. Only an
+    embedded match is this question: an existing sidecar stays the write stage's
+    `--overwrite` refusal.
+    """
+    path = job.input_path
+    if not path.is_file():
+        raise IngestError(f"input file not found: {path}")
+    probe = probe_media(path, runner)
+    if not probe.has_audio:
+        raise NoAudioStreamError(f"{path} has no audio stream; there is nothing to transcribe")
+    decision = decide(path, targets, probe=probe)
+    return tuple(match for match in decision.existing if match.evidence.kind == "embedded")
+
+
+def _ask_generate(video: Path, matches: Sequence[Existing]) -> bool:
+    """Ask on a terminal whether to generate over a target track the video already has.
+
+    Enter or `n` declines; only `y` or `yes` proceeds with the usual workflow.
+    """
+    evidence = "\n".join(
+        f"skip {video} {match.target.tag}: {match.evidence.describe(match.target)}"
+        for match in matches
+    )
+    answer = input(f"{evidence}\nGenerate a new subtitle anyway? [y/N] ")
+    return answer.strip().lower() in {"y", "yes"}
 
 
 def _cue_for(settings: Settings, target: LanguageProfile) -> CueSettings:
@@ -273,6 +379,7 @@ def _execute(
     settings: Settings,
     paths: AppPaths,
     options: argparse.Namespace,
+    events: _Events,
     registry: LanguageRegistry,
     transcriber: Transcriber | None,
     translator_for: TranslatorFactory | None,
@@ -300,7 +407,12 @@ def _execute(
     # `off` is the one engine that reads nothing: the stage is absent rather than built and
     # then skipped, so a run with it resolves no model. Settings load already refused `llm`.
     if onscreen is None and settings.onscreen.engine != EngineName.OFF:
-        onscreen = build_onscreen(LanguagePair(source=source, target=targets[0]), job, paths)
+        onscreen = build_onscreen(
+            LanguagePair(source=source, target=targets[0]),
+            job,
+            paths,
+            stream=sys.stderr if options.json else sys.stdout,
+        )
     try:
         result = run_targets(
             job,
@@ -311,7 +423,7 @@ def _execute(
             nominator=nominator,
             cue_for=lambda target: _cue_for(settings, target),
             runner=runner,
-            on_stage=_stage_printer(),
+            on_stage=_stage_printer(events),
             onscreen=onscreen,
             source_path=options.job,
             deliverables=_deliverables(settings, job.input_path),
@@ -410,7 +522,21 @@ def _run(
             job = _job_from_settings(options, settings, video)
             targets = list(options.target) or [str(tag) for tag in settings.output.target_languages]
             jobs.append((job, job.source_lang, targets))
+    events = _Events(json_mode=bool(options.json))
     for job, source, targets in jobs:
+        target_profiles = [registry.profile(tag) for tag in targets]
+        source_profile = registry.profile(source)
+        for target in target_profiles:
+            require_role_fragments(LanguagePair(source=source_profile, target=target))
+        carried = _embedded_matches(job, target_profiles, runner=runner)
+        if carried and not options.regenerate:
+            if not options.json and _is_terminal():
+                if not _ask_generate(job.input_path, carried):
+                    events.skip(job.input_path, carried, hint=False)
+                    return 0
+            else:
+                events.skip(job.input_path, carried, hint=True)
+                return 0
         written = _execute(
             job,
             source_tag=source,
@@ -418,6 +544,7 @@ def _run(
             settings=settings,
             paths=paths,
             options=options,
+            events=events,
             registry=registry,
             transcriber=transcriber,
             translator_for=translator_for,
@@ -426,7 +553,7 @@ def _run(
             onscreen=onscreen,
         )
         for deliverable in written:
-            print(f"wrote {deliverable}")
+            events.wrote(deliverable)
     return 0
 
 
