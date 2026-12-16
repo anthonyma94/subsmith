@@ -55,6 +55,7 @@ from subsmith.pipeline.output import (
     write_json,
 )
 from subsmith.pipeline.protocols import TermNominator, Transcriber, Translator
+from subsmith.pipeline.qa import write_qa
 from subsmith.pipeline.srt import write_srt
 from subsmith.pipeline.translate import TRANSLATED_FILENAME, TranslationResult, translate_segments
 from subsmith.pipeline.types import (
@@ -134,25 +135,9 @@ class RunResult:
     work_dir: Path | None = None
 
     @property
-    def paths(self) -> dict[str, Path]:
-        """Every artifact of the job, by name, for a caller that wants to list them."""
-        work_dir = self.job.job_dir if self.work_dir is None else self.work_dir
-        paths = {
-            "job": self.job.job_dir / JOB_FILENAME,
-            "probe": self.job.job_dir / "probe.json",
-            "audio": self.audio.path,
-            "segments": self.job.job_dir / SEGMENTS_FILENAME,
-            "glossary": self.job.job_dir / GLOSSARY_FILENAME,
-            "translated": work_dir / TRANSLATED_FILENAME,
-            "cues": work_dir / CUES_FILENAME,
-            "qa": self.qa_path,
-        }
-        for name, path in (("srt", self.srt_path), ("ass", self.ass_path)):
-            if path is not None:
-                paths[name] = path
-        if self.onscreen is not None:
-            paths["onscreen"] = self.onscreen.path
-        return paths
+    def deliverables(self) -> tuple[Path, ...]:
+        """The files a person keeps for this target: the formats this run selected."""
+        return tuple(path for path in (self.srt_path, self.ass_path) if path is not None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,12 +156,12 @@ class RunSet:
     @property
     def deliverables(self) -> tuple[Path, ...]:
         """The files a person keeps, in target order, never a working file."""
-        return tuple(
-            path
-            for result in self.targets
-            for path in (result.srt_path, result.ass_path)
-            if path is not None
-        )
+        return tuple(path for result in self.targets for path in result.deliverables)
+
+    @property
+    def qa_reports(self) -> tuple[Path, ...]:
+        """One QA report per target, in target order, kept in the job directory."""
+        return tuple(result.qa_path for result in self.targets)
 
 
 @dataclass(frozen=True, slots=True)
@@ -399,6 +384,8 @@ def _tail(
     qa: dict[str, Any] = measure_qa(
         fitted.cues,
         head.segments,
+        source_tag=str(pair.source.tag),
+        target_tag=str(pair.target.tag),
         device=head.device,
         model=head.model,
         glossary=head.glossary.pairs,
@@ -409,8 +396,12 @@ def _tail(
         glossary_warning=head.glossary_warning,
     )
     if head.onscreen is not None:
-        qa["onscreen"] = head.onscreen.qa.to_dict()
-    qa_path = write_json(work_dir / QA_FILENAME, qa)
+        block = head.onscreen.qa.to_dict()
+        block["untranslated_attribution"] = sum(
+            1 for card in head.onscreen.cards if card.kind == "attribution"
+        )
+        qa["onscreen"] = block
+    qa_path = write_qa(work_dir / QA_FILENAME, qa)
 
     return RunResult(
         job=job,
@@ -504,7 +495,7 @@ def run_targets(
                         condenser=condenser,
                         on_stage=on_stage,
                         work_dir=job.job_dir / tag if shared else job.job_dir,
-                        deliverables=deliverables or Deliverables(job.job_dir),
+                        deliverables=deliverables or Deliverables(job.input_path.parent),
                     )
                 )
             return RunSet(
@@ -538,8 +529,9 @@ def run_job(
     """Run one job into its own directory, refusing a second live run.
 
     This is the single-target shape the pipeline's own tests and the job-file contract
-    drive: the SRT lands in the job directory beside the working files. The CLI writes the
-    deliverables a person keeps through `run_targets`, which is the same head and tail.
+    drive: the subtitle lands beside the video and the working files stay in the job
+    directory. The CLI writes the deliverables a person keeps through `run_targets`, which
+    is the same head and tail.
     """
     if onscreen is not None:
         resolve_engine(onscreen.engine)
@@ -571,7 +563,7 @@ def run_job(
                 condenser=condenser,
                 on_stage=on_stage,
                 work_dir=job.job_dir,
-                deliverables=Deliverables(job.job_dir, ("srt",)),
+                deliverables=Deliverables(job.input_path.parent, ("srt",)),
             )
     except JobLockedError as error:
         raise RunError(str(error)) from error

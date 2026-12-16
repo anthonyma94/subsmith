@@ -138,6 +138,8 @@ def measure_qa(
     cues: Sequence[Cue],
     segments: Sequence[Segment],
     *,
+    source_tag: str,
+    target_tag: str,
     device: str,
     model: str,
     glossary: Sequence[tuple[str, str]] = (),
@@ -178,6 +180,8 @@ def measure_qa(
         "offset_ms": offset_ms,
         "device": device,
         "model": model,
+        "source_tag": source_tag,
+        "target_tag": target_tag,
     }
 
 
