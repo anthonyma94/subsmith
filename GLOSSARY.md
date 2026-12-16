@@ -409,6 +409,8 @@ null title. ffmpeg does not write the Matroska IETF element (FFmpeg ticket 10291
 track muxed without that tag records a null IETF field and the marker falls back to
 `language` and `title`. It is stored as
 `probe.json` beside the extracted audio and exists only when the audio passed verification.
+It also records the source file's identity (size, modification time and SHA-256) and the
+audio stream's duration, so resume can check the file and its extracted audio still match.
 A file that cannot be read, or that carries no audio, fails here with the file named before
 any recognition is attempted.
 
@@ -474,14 +476,19 @@ Where: `src/subsmith/pipeline/glossary.py`, `src/subsmith/pipeline/prompt.py`
 
 A run given an existing job directory validates each stage's committed artifact (the
 `probe.json` and `audio.wav` pair, `segments.json` with `glossary.tsv`, `translated.json`,
-`cues.json`) and skips the stage when the artifact parses and the job snapshot names the
-same input and machine settings. The write stage still runs so its overwrite contract holds
-and `qa.json` stays current, and the on-screen stage still runs because `onscreen.json` does
-not carry its QA block; a snapshot for another input or settings starts the stages over.
+`cues.json`) and skips the stage when the artifact parses, the job snapshot names the same
+machine settings, `probe.json`'s recorded source identity (size, modification time, SHA-256
+and audio stream duration) matches the input, and the artifact's fingerprint matches the
+glossary, context and cue policy it was made from. The WAV must hold every frame its header
+declares and match the probed audio duration, and `segments.json` carries the glossary
+warning so a resumed run keeps it in `qa.json`. The write stage still runs so its overwrite
+contract holds and `qa.json` stays current, and the on-screen stage still runs because
+`onscreen.json` does not carry its QA block; any mismatch starts the stages over.
 
 Where: `src/subsmith/pipeline/run.py` (`_same_job_snapshot`, `_head`, `_tail`),
 `src/subsmith/pipeline/ingest.py` (`load_ingested`), `src/subsmith/pipeline/output.py`
-(`load_segments`, `load_cues`), `src/subsmith/pipeline/translate.py` (`load_translated`)
+(`load_segments`, `load_cues`, `cue_fingerprint`), `src/subsmith/pipeline/translate.py`
+(`load_translated`, `translation_fingerprint`)
 
 ## retry
 
@@ -612,10 +619,14 @@ Where: `src/subsmith/pipeline/translate.py`
 
 ## translated.json
 
-The translated text per segment id, rewritten atomically after every chunk. It is the resume
-point for a failed run and job state, never a deliverable.
+The translated text per segment id, rewritten atomically after every chunk, with a
+fingerprint of the segments, language pair, context and glossary it was made for. A complete
+file is reused on resume only when that fingerprint matches; a partial file left by a killed
+run makes the translate stage start again from the first chunk. Job state, never a
+deliverable.
 
-Where: `src/subsmith/pipeline/translate.py`
+Where: `src/subsmith/pipeline/translate.py` (`translate_segments`, `load_translated`,
+`translation_fingerprint`)
 
 ## trim
 

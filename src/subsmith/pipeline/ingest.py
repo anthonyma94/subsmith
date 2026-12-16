@@ -13,6 +13,7 @@ the container offset recorded here is what later stages apply to every cue.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -360,6 +361,12 @@ def _parse_probe(
     audio_start_ms = next(
         (stream.start_time_ms for stream in streams if stream.codec_type == "audio"), 0
     )
+    audio_stream = next((stream for stream in streams if stream.codec_type == "audio"), None)
+    audio_duration_ms = (
+        _stream_duration_ms(payload, audio_stream.index, source)
+        if audio_stream is not None
+        else None
+    )
     try:
         return Probe(
             container=format_name.strip(),
@@ -370,6 +377,7 @@ def _parse_probe(
             streams=tuple(streams),
             device=device,
             model=model,
+            audio_duration_ms=audio_duration_ms,
         )
     except FieldError as exc:
         raise ProbeError(f"ffprobe described {source} in a shape ingest cannot use: {exc}") from exc
@@ -544,17 +552,29 @@ def ingest(
 
     payload = _probe_payload(input_path, tool)
     probe = _parse_probe(payload, input_path, device=device, model=model)
-    if not probe.has_audio or probe.audio_stream is None:
+    audio_stream = probe.audio_stream
+    if audio_stream is None:
         raise NoAudioStreamError(
             f"{input_path} has no audio stream; there is nothing to transcribe"
         )
+    try:
+        stat = input_path.stat()
+        digest = _sha256_file(input_path)
+    except OSError as error:
+        raise IngestError(f"cannot read input file {input_path}: {error}") from error
+    probe = replace(
+        probe,
+        source_size_bytes=stat.st_size,
+        source_mtime_ns=stat.st_mtime_ns,
+        source_sha256=digest,
+    )
 
     output_dir.mkdir(parents=True, exist_ok=True)
     audio = extract_audio(
         input_path,
         probe,
         output_dir / AUDIO_FILENAME,
-        expected_duration_ms=_stream_duration_ms(payload, probe.audio_stream.index, input_path),
+        expected_duration_ms=_stream_duration_ms(payload, audio_stream.index, input_path),
         runner=tool,
     )
     probe_path = output_dir / PROBE_FILENAME
@@ -562,12 +582,24 @@ def ingest(
     return IngestResult(probe=probe, audio=audio, probe_path=probe_path)
 
 
-def load_ingested(job_dir: str | Path) -> IngestResult | None:
+def _sha256_file(path: Path) -> str:
+    """The content digest of one file, read in bounded blocks."""
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def load_ingested(job_dir: str | Path, *, source: str | Path | None = None) -> IngestResult | None:
     """The committed `probe.json` + `audio.wav` pair, or None when it cannot be trusted.
 
     `probe.json` commits the pair in ingest, so resume reads it back only after checking
-    the WAV beside it is still the 16 kHz mono s16le file ingest verified. A missing,
-    truncated or replaced audio file answers None and the stage runs again.
+    the WAV beside it is still the 16 kHz mono s16le file ingest verified: its data holds
+    every frame the header declares and its duration matches the probed audio stream. It
+    also checks the source file against the same identity (size, modification time and
+    SHA-256) the probe record carries. A missing, truncated, re-encoded or replaced input
+    answers None and the stage runs again.
     """
     directory = Path(job_dir)
     probe_path = directory / PROBE_FILENAME
@@ -586,6 +618,25 @@ def load_ingested(job_dir: str | Path) -> IngestResult | None:
         return None
     if not probe.has_audio:
         return None
+    if (
+        probe.source_size_bytes is None
+        or probe.source_mtime_ns is None
+        or probe.source_sha256 is None
+    ):
+        return None
+    if source is not None:
+        input_path = Path(source)
+        try:
+            stat = input_path.stat()
+            digest = _sha256_file(input_path)
+        except OSError:
+            return None
+        if (
+            stat.st_size != probe.source_size_bytes
+            or stat.st_mtime_ns != probe.source_mtime_ns
+            or digest != probe.source_sha256
+        ):
+            return None
     try:
         with wave.open(str(audio_path), "rb") as stream:
             if (
@@ -597,9 +648,21 @@ def load_ingested(job_dir: str | Path) -> IngestResult | None:
                 return None
             frames = stream.getnframes()
             rate = stream.getframerate()
-    except OSError, EOFError, wave.Error:
+            if frames <= 0:
+                return None
+            frame_size = stream.getsampwidth() * stream.getnchannels()
+            # Reading the last declared frame is the cheapest proof the data chunk holds
+            # every byte the header promises; a truncated file comes back short here.
+            stream.setpos(frames - 1)
+            if len(stream.readframes(1)) != frame_size:
+                return None
+    except OSError, EOFError, wave.Error, ValueError:
         return None
-    if frames <= 0:
+    duration_ms = round(frames * 1000 / rate)
+    if (
+        probe.audio_duration_ms is not None
+        and abs(duration_ms - probe.audio_duration_ms) > DURATION_TOLERANCE_MS
+    ):
         return None
     return IngestResult(
         probe=probe,
@@ -608,7 +671,7 @@ def load_ingested(job_dir: str | Path) -> IngestResult | None:
             codec_name=SAMPLE_CODEC,
             sample_rate_hz=rate,
             channels=CHANNELS,
-            duration_ms=round(frames * 1000 / rate),
+            duration_ms=duration_ms,
         ),
         probe_path=probe_path,
     )

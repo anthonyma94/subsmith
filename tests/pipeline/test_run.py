@@ -12,6 +12,8 @@ ffmpeg nor a model.
 from __future__ import annotations
 
 import json
+import os
+import wave
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -229,6 +231,174 @@ def test_a_corrupt_segments_artifact_reruns_recognition_and_builds_new_segments(
     assert stages == ["transcribe", "glossary", "transcribe", "translate", "fit", "write"]
     assert translator.requests
     assert result.srt_path is not None
+
+
+def test_a_replaced_input_file_invalidates_the_job_directory_artifacts(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path)
+    run(job)
+    original = source.stat()
+    content = source.read_bytes()
+    # Same size and modification time, different content: only a content identity
+    # catches a replacement that leaves the directory entry looking unchanged.
+    source.write_bytes(content[:-1] + bytes([content[-1] ^ 0xFF]))
+    os.utime(source, ns=(original.st_atime_ns, original.st_mtime_ns))
+    transcriber = FakeTranscriber()
+    translator = FakeTranslator()
+    stages: list[str] = []
+
+    result = run_job(
+        replace(job, overwrite=True),
+        transcriber=transcriber,
+        translator=translator,
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+        on_stage=lambda stage, status: stages.append(stage),
+    )
+
+    assert stages == [
+        "probe",
+        "extract",
+        "transcribe",
+        "glossary",
+        "transcribe",
+        "translate",
+        "fit",
+        "write",
+    ]
+    assert [call.pass_index for call in transcriber.calls] == [PASS_ONE, PASS_TWO]
+    assert translator.requests
+    assert result.srt_path is not None
+
+
+def test_editing_the_working_glossary_reruns_translate_and_fit(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path)
+    run(job)
+    glossary_path = job.job_dir / GLOSSARY_FILENAME
+    with glossary_path.open("a", encoding="utf-8") as stream:
+        stream.write("새말\tnew thing\tterm\n")
+    transcriber = FakeTranscriber()
+    translator = FakeTranslator()
+    stages: list[str] = []
+
+    result = run_job(
+        replace(job, overwrite=True),
+        transcriber=transcriber,
+        translator=translator,
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+        on_stage=lambda stage, status: stages.append(stage),
+    )
+
+    assert stages == ["translate", "fit", "write"]
+    assert transcriber.calls == []
+    assert translator.requests
+    assert ("새말", "new thing") in translator.requests[0].glossary
+    assert result.srt_path is not None
+
+
+def test_changing_the_cue_policy_reruns_only_fit(source: Path, tmp_path: Path) -> None:
+    job = make_job(source, tmp_path)
+    pair = load_pair("ko", "en")
+    run(job)
+    changed = pair.target.cue.model_copy(
+        update={"max_chars_per_line": pair.target.cue.max_chars_per_line - 1}
+    )
+    transcriber = FakeTranscriber()
+    translator = FakeTranslator()
+    stages: list[str] = []
+
+    result = run_job(
+        replace(job, overwrite=True),
+        transcriber=transcriber,
+        translator=translator,
+        pair=pair,
+        cue=changed,
+        runner=FakeMediaRunner(),
+        on_stage=lambda stage, status: stages.append(stage),
+    )
+
+    assert stages == ["fit", "write"]
+    assert transcriber.calls == []
+    assert translator.requests == []
+    assert result.srt_path is not None
+
+
+def test_a_truncated_audio_artifact_reruns_ingest_and_recognition(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path)
+    run(job)
+    audio_path = job.job_dir / "audio.wav"
+    payload = audio_path.read_bytes()
+    audio_path.write_bytes(payload[: len(payload) // 2])
+    transcriber = FakeTranscriber()
+    translator = FakeTranslator()
+    stages: list[str] = []
+
+    result = run_job(
+        replace(job, overwrite=True),
+        transcriber=transcriber,
+        translator=translator,
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+        on_stage=lambda stage, status: stages.append(stage),
+    )
+
+    assert stages == [
+        "probe",
+        "extract",
+        "transcribe",
+        "glossary",
+        "transcribe",
+        "translate",
+        "fit",
+        "write",
+    ]
+    assert [call.pass_index for call in transcriber.calls] == [PASS_ONE, PASS_TWO]
+    assert result.srt_path is not None
+
+
+def test_audio_whose_duration_disagrees_with_the_probe_is_not_reused(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path)
+    run(job)
+    audio_path = job.job_dir / "audio.wav"
+    with wave.open(str(audio_path), "wb") as stream:
+        stream.setnchannels(1)
+        stream.setsampwidth(2)
+        stream.setframerate(16_000)
+        stream.writeframes(bytes(2 * 16_000 * 5))
+    transcriber = FakeTranscriber()
+    stages: list[str] = []
+
+    run_job(
+        replace(job, overwrite=True),
+        transcriber=transcriber,
+        translator=FakeTranslator(),
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+        on_stage=lambda stage, status: stages.append(stage),
+    )
+
+    assert stages[:2] == ["probe", "extract"]
+    assert [call.pass_index for call in transcriber.calls] == [PASS_ONE, PASS_TWO]
+
+
+def test_a_resumed_run_keeps_the_glossary_warning_in_qa_json(source: Path, tmp_path: Path) -> None:
+    job = make_job(source, tmp_path)
+    run(job, nominator=FakeNominator(error="glossary endpoint unreachable"))
+    first_qa = read_json(job.job_dir / "qa.json")
+    assert first_qa["glossary_warning"] == "glossary endpoint unreachable"
+
+    result, stages = run(replace(job, overwrite=True))
+
+    assert stages == ["write"]
+    assert read_json(result.qa_path)["glossary_warning"] == "glossary endpoint unreachable"
 
 
 # --- the on-screen stage inside a job -------------------------------------------------

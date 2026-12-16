@@ -336,4 +336,4 @@ def _write_silent_wav(path: Path) -> None:
         stream.setnchannels(1)
         stream.setsampwidth(2)
         stream.setframerate(16_000)
-        stream.writeframes(bytes(2 * 16_000))
+        stream.writeframes(bytes(2 * 16_000 * 10))

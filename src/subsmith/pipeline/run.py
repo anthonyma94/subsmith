@@ -52,6 +52,7 @@ from subsmith.pipeline.output import (
     CUES_FILENAME,
     QA_FILENAME,
     SEGMENTS_FILENAME,
+    cue_fingerprint,
     first_speech_onset_ms,
     load_cues,
     load_segments,
@@ -293,7 +294,8 @@ def _head(
     # Probe and extraction are one call because ingest commits them together: probe.json
     # exists only if the audio beside it passed verification, so resuming reads a validated
     # artifact and skips both stages instead of re-probing the container.
-    ingested = load_ingested(job_dir) if resume_snapshot else None
+    ingested = load_ingested(job_dir, source=job.input_path) if resume_snapshot else None
+    reused_ingest = ingested is not None
     if ingested is None:
         ingested = ingest(
             job.input_path,
@@ -307,23 +309,25 @@ def _head(
 
     # Recognition and the glossary are committed together: glossary.tsv is written before
     # the second pass and segments.json after the merge, so a valid pair skips both stages.
-    segments_pair = load_segments(job_dir) if resume_snapshot else None
+    # When ingest had to run again, the old segments describe audio that is no longer the
+    # job's input, so recognition runs again too.
     glossary_path = job_dir / GLOSSARY_FILENAME
     glossary: Glossary | None = None
-    if segments_pair is not None and glossary_path.is_file():
-        try:
-            glossary = load_glossary(glossary_path)
-        except GlossaryError:
-            segments_pair = None
-    else:
-        segments_pair = None
-
     glossary_warning = ""
-    if segments_pair is not None and glossary is not None:
-        segments, disagreements = segments_pair
-        resumed = True
-    else:
-        resumed = False
+    resumed = False
+    segments: tuple[Segment, ...] = ()
+    disagreements: tuple[int, ...] = ()
+    if reused_ingest:
+        loaded = load_segments(job_dir)
+        if loaded is not None and glossary_path.is_file():
+            try:
+                glossary = load_glossary(glossary_path)
+            except GlossaryError:
+                glossary = None
+            if glossary is not None:
+                segments, disagreements, glossary_warning = loaded
+                resumed = True
+    if not resumed:
         language = source.whisper
         first_pass = tuple(
             transcriber.transcribe(ingested.audio.path, language=language, pass_index=PASS_ONE)
@@ -366,8 +370,10 @@ def _head(
             {
                 "segments": [segment.to_dict() for segment in segments],
                 "disagreements": list(disagreements),
+                "glossary_warning": glossary_warning,
             },
         )
+    assert glossary is not None
 
     # The picture's text is read once the speech that classifies it exists, and before
     # translation, which is where the cards it keeps would go next.
@@ -424,6 +430,8 @@ def _tail(
             segments=head.segments,
             source_lang=job.source_lang,
             target_lang=job.target_lang,
+            context=job.context,
+            glossary=head.glossary.pairs,
         )
         if reuse
         else None
@@ -443,9 +451,15 @@ def _tail(
     else:
         translation = loaded_translation
 
-    fitted: FitResult | None = load_cues(work_dir) if reuse else None
+    policy = CuePolicy(**cue.model_dump())
+    fingerprint = cue_fingerprint(
+        head.segments,
+        translation.translations,
+        policy,
+        head.glossary.targets,
+    )
+    fitted: FitResult | None = load_cues(work_dir, fingerprint=fingerprint) if reuse else None
     if fitted is None:
-        policy = CuePolicy(**cue.model_dump())
         fitted = fit_cues(
             head.segments,
             translation.translations,
@@ -460,6 +474,7 @@ def _tail(
         {
             "cues": [finished.to_dict() for finished in fitted.cues],
             "adjustments": [adjustment.to_dict() for adjustment in fitted.adjustments],
+            "fingerprint": fingerprint,
         },
     )
 
