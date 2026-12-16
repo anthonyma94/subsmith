@@ -6,8 +6,6 @@ whole BCP 47 tag as written, hyphens included. Every naming function takes a val
 `Tag`, because a bare string has never been checked to be well formed.
 """
 
-from __future__ import annotations
-
 from pathlib import Path
 
 import pytest
