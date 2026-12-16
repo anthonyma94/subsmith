@@ -6,8 +6,6 @@ up to that stage instead of half-written inside one. A second interrupt raises w
 process is, so a run never stays trapped behind a stage that refuses to end.
 """
 
-from __future__ import annotations
-
 import signal
 from types import FrameType
 from typing import Any

@@ -269,6 +269,19 @@ def _same_job_snapshot(snapshot: Path, job: JobConfig) -> bool:
     )
 
 
+def _read_working_glossary(path: Path) -> tuple[Glossary | None, str]:
+    """Read `glossary.tsv`, returning None and the parse error when the file is malformed.
+
+    The working file is user-editable, so a malformed row is an input problem rather
+    than a reason to abort after recognition: the caller rebuilds the glossary and
+    records the parse error in the run's glossary warning.
+    """
+    try:
+        return load_glossary(path), ""
+    except GlossaryError as error:
+        return None, str(error)
+
+
 def _head(
     job: JobConfig,
     *,
@@ -297,6 +310,10 @@ def _head(
     ingested = load_ingested(job_dir, source=job.input_path) if resume_snapshot else None
     reused_ingest = ingested is not None
     if ingested is None:
+        # The old segments describe audio that is no longer the job's input (a replaced
+        # file or a changed snapshot). Drop them before ingest writes the new pair, so a
+        # failed, interrupted or killed recognition cannot leave them for a later resume.
+        (job_dir / SEGMENTS_FILENAME).unlink(missing_ok=True)
         ingested = ingest(
             job.input_path,
             job_dir,
@@ -320,10 +337,7 @@ def _head(
     if reused_ingest:
         loaded = load_segments(job_dir)
         if loaded is not None and glossary_path.is_file():
-            try:
-                glossary = load_glossary(glossary_path)
-            except GlossaryError:
-                glossary = None
+            glossary, _ = _read_working_glossary(glossary_path)
             if glossary is not None:
                 segments, disagreements, glossary_warning = loaded
                 resumed = True
@@ -339,13 +353,22 @@ def _head(
             )
         report("transcribe")
 
-        glossary = load_glossary(glossary_path)
+        glossary, glossary_problem = _read_working_glossary(glossary_path)
+        if glossary is None:
+            glossary = Glossary()
+        warnings: list[str] = []
+        if glossary_problem:
+            warnings.append(
+                f"the working {GLOSSARY_FILENAME} could not be read and was rebuilt:"
+                f" {glossary_problem}"
+            )
         nominated: Sequence[NominatedTerm] = ()
         if nominator is not None:
             try:
                 nominated = tuple(nominator.nominate(first_pass, context=job.context))
             except NominatorError as error:
-                glossary_warning = str(error)
+                warnings.append(str(error))
+        glossary_warning = "; ".join(warnings)
         glossary = merge_glossary(
             glossary,
             nominated,

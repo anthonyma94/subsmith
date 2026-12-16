@@ -78,10 +78,21 @@ class Runner(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class SubprocessRunner:
-    """The real runner: the only code in this module that starts a process."""
+    """The real runner: the only code in this module that starts a process.
+
+    On POSIX the child gets its own session, so a terminal Ctrl-C reaches this process
+    and not ffmpeg or ffprobe: the stage can finish, report its artifacts, and the run
+    then stops at the next boundary with exit 130 instead of reporting a tool failure.
+    """
 
     def run(self, argv: Sequence[str]) -> CommandResult:
-        completed = subprocess.run(list(argv), capture_output=True, text=True, check=False)
+        completed = subprocess.run(
+            list(argv),
+            capture_output=True,
+            text=True,
+            check=False,
+            start_new_session=os.name == "posix",
+        )
         return CommandResult(completed.returncode, completed.stdout or "", completed.stderr or "")
 
 

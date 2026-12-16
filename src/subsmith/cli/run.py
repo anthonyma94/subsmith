@@ -376,6 +376,12 @@ def _execute(
     return list(result.deliverables)
 
 
+def _interrupted() -> int:
+    """Report an interrupt on stderr and return the documented interrupt exit code."""
+    print("subsmith-cli: interrupted", file=sys.stderr)
+    return 130
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -397,8 +403,9 @@ def main(
         options = _parser().parse_args(list(sys.argv[1:] if argv is None else argv))
     except SystemExit as exit_request:  # argparse already printed the usage problem
         return int(exit_request.code or 0)
+    interrupts = InterruptGuard()
     try:
-        with InterruptGuard() as interrupts:
+        with interrupts:
             return _run(
                 options,
                 paths=paths,
@@ -412,24 +419,31 @@ def main(
                 onscreen=onscreen,
                 registry=registry,
             )
+    except KeyboardInterrupt:
+        return _interrupted()
     except (ConfigurationError, SettingsError, ProfileError, FieldError, JobHeldError) as error:
+        if interrupts.requested:
+            return _interrupted()
         print(f"subsmith-cli: {error}", file=sys.stderr)
         return 2
     except ProviderRefusal as error:
+        if interrupts.requested:
+            return _interrupted()
         print(f"subsmith-cli: {error}", file=sys.stderr)
         return 4
     except (SrtExistsError, AssExistsError) as error:
+        if interrupts.requested:
+            return _interrupted()
         print(
             f"subsmith-cli: {error.path} already exists; pass --overwrite to replace it",
             file=sys.stderr,
         )
         return 1
     except PIPELINE_ERRORS as error:
+        if interrupts.requested:
+            return _interrupted()
         print(f"subsmith-cli: {error}", file=sys.stderr)
         return 1
-    except KeyboardInterrupt:
-        print("subsmith-cli: interrupted", file=sys.stderr)
-        return 130
 
 
 def _run(

@@ -225,10 +225,12 @@ The working file `glossary.tsv` in the job directory: rows of source term, targe
 and a free note. It is generated after the first recognition pass, used as hotwords for the
 second, injected into every translation prompt and audited against the finished cues; it is
 loaded and extended rather than replaced, so a re-run inherits the rows already in the file.
-A merge adds at most forty new rows, and a nominated term longer than forty characters is
-skipped; rows already in the file are kept as loaded. The file is UTF-8 with a byte order
-mark, because Excel on Windows reads BOM-less UTF-8 as ANSI and would show a non-Latin
-target as mojibake.
+A row that cannot be parsed does not abort the job after recognition: the stage rebuilds the
+file from the nominated terms and records the parse error in the glossary warning in
+`qa.json`. A merge adds at most forty new rows, and a nominated term longer than forty
+characters is skipped; rows already in the file are kept as loaded. The file is UTF-8 with
+a byte order mark, because Excel on Windows reads BOM-less UTF-8 as ANSI and would show a
+non-Latin target as mojibake.
 
 Where: `src/subsmith/pipeline/glossary.py`
 
@@ -483,7 +485,10 @@ glossary, context and cue policy it was made from. The WAV must hold every frame
 declares and match the probed audio duration, and `segments.json` carries the glossary
 warning so a resumed run keeps it in `qa.json`. The write stage still runs so its overwrite
 contract holds and `qa.json` stays current, and the on-screen stage still runs because
-`onscreen.json` does not carry its QA block; any mismatch starts the stages over.
+`onscreen.json` does not carry its QA block; any mismatch starts the stages over. When
+ingest has to run again, the old `segments.json` is removed before recognition begins, so a
+failed, interrupted or killed recognition cannot leave segments from the previous input
+beside the new `probe.json` and `audio.wav`.
 
 Where: `src/subsmith/pipeline/run.py` (`_same_job_snapshot`, `_head`, `_tail`),
 `src/subsmith/pipeline/ingest.py` (`load_ingested`), `src/subsmith/pipeline/output.py`

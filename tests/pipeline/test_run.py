@@ -272,6 +272,110 @@ def test_a_replaced_input_file_invalidates_the_job_directory_artifacts(
     assert result.srt_path is not None
 
 
+def test_a_failed_recognition_after_a_replaced_input_retranscribes_on_the_next_run(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path)
+    run(job)
+    content = source.read_bytes()
+    source.write_bytes(content + b"B")
+
+    class EmptyFirstPass(FakeTranscriber):
+        def transcribe(self, *args: Any, **kwargs: Any) -> list[Segment]:
+            if kwargs.get("pass_index", PASS_ONE) == PASS_ONE:
+                return []
+            return super().transcribe(*args, **kwargs)
+
+    with pytest.raises(EmptyTranscriptError):
+        run_job(
+            replace(job, overwrite=True),
+            transcriber=EmptyFirstPass(),
+            translator=FakeTranslator(),
+            pair=load_pair("ko", "en"),
+            runner=FakeMediaRunner(),
+        )
+
+    transcriber = FakeTranscriber()
+    stages: list[str] = []
+    result = run_job(
+        replace(job, overwrite=True),
+        transcriber=transcriber,
+        translator=FakeTranslator(),
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+        on_stage=lambda stage, status: stages.append(stage),
+    )
+
+    assert stages == ["transcribe", "glossary", "transcribe", "translate", "fit", "write"]
+    assert [call.pass_index for call in transcriber.calls] == [PASS_ONE, PASS_TWO]
+    assert result.srt_path is not None and result.srt_path.is_file()
+
+
+def test_a_failed_recognition_after_a_snapshot_change_retranscribes_on_the_next_run(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path)
+    run(job)
+
+    class EmptyFirstPass(FakeTranscriber):
+        def transcribe(self, *args: Any, **kwargs: Any) -> list[Segment]:
+            if kwargs.get("pass_index", PASS_ONE) == PASS_ONE:
+                return []
+            return super().transcribe(*args, **kwargs)
+
+    changed = replace(job, model="base", overwrite=True)
+    with pytest.raises(EmptyTranscriptError):
+        run_job(
+            changed,
+            transcriber=EmptyFirstPass(),
+            translator=FakeTranslator(),
+            pair=load_pair("ko", "en"),
+            runner=FakeMediaRunner(),
+        )
+
+    transcriber = FakeTranscriber()
+    stages: list[str] = []
+    result = run_job(
+        changed,
+        transcriber=transcriber,
+        translator=FakeTranslator(),
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+        on_stage=lambda stage, status: stages.append(stage),
+    )
+
+    assert stages == ["transcribe", "glossary", "transcribe", "translate", "fit", "write"]
+    assert [call.pass_index for call in transcriber.calls] == [PASS_ONE, PASS_TWO]
+    assert result.srt_path is not None and result.srt_path.is_file()
+
+
+def test_a_malformed_working_glossary_is_rebuilt_instead_of_failing_after_recognition(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path)
+    run(job)
+    glossary_path = job.job_dir / GLOSSARY_FILENAME
+    glossary_path.write_text("only one column\n", encoding="utf-8")
+    stages: list[str] = []
+
+    result = run_job(
+        replace(job, overwrite=True),
+        transcriber=FakeTranscriber(),
+        translator=FakeTranslator(),
+        nominator=FakeNominator((NominatedTerm("무슨", "what"),)),
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+        on_stage=lambda stage, status: stages.append(stage),
+    )
+
+    assert stages == ["transcribe", "glossary", "transcribe", "translate", "fit", "write"]
+    assert load_glossary(glossary_path).entries == (GlossaryEntry("무슨", "what", ""),)
+    warning = read_json(result.qa_path)["glossary_warning"]
+    assert "glossary.tsv" in warning
+    assert "line 1" in warning
+    assert result.srt_path is not None and result.srt_path.is_file()
+
+
 def test_editing_the_working_glossary_reruns_translate_and_fit(
     source: Path, tmp_path: Path
 ) -> None:

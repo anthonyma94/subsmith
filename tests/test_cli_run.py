@@ -41,6 +41,7 @@ from subsmith.models import ModelFiles, ModelInstall, ModelSpec
 from subsmith.onscreen import OnscreenStage
 from subsmith.paths import JobLock
 from subsmith.pipeline.glossary import NominatedTerm
+from subsmith.pipeline.ingest import CommandResult
 from subsmith.pipeline.protocols import ProgressCallback
 from subsmith.pipeline.translate import ProviderRefusal
 from subsmith.pipeline.types import PASS_ONE, PASS_TWO, EngineName, JobConfig, Segment
@@ -708,6 +709,94 @@ def test_exit_130_when_the_run_is_interrupted(
     assert code == 130
     assert "interrupted" in err
     assert "Traceback" not in err
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal delivery")
+def test_a_sigint_during_ffmpeg_ingest_exits_130_not_a_pipeline_failure(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class InterruptingMedia(FakeMediaRunner):
+        def run(self, argv: Sequence[str]) -> Any:
+            if argv[0] == "ffmpeg":
+                os.kill(os.getpid(), signal.SIGINT)
+                return CommandResult(255, "", "")
+            return super().run(argv)
+
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+
+    code, _, err = run_cli(
+        home,
+        [str(video), "--source", "ko"],
+        capsys,
+        runner=InterruptingMedia(),
+        onscreen=None,
+    )
+
+    assert code == 130
+    assert "interrupted" in err
+    assert "ffmpeg could not extract" not in err
+    assert "Traceback" not in err
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal delivery")
+def test_a_sigint_during_ffprobe_ingest_exits_130_not_a_pipeline_failure(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class InterruptingMedia(FakeMediaRunner):
+        def run(self, argv: Sequence[str]) -> Any:
+            if argv[0] == "ffprobe":
+                os.kill(os.getpid(), signal.SIGINT)
+                return CommandResult(1, "", "probe stopped by signal")
+            return super().run(argv)
+
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+
+    code, _, err = run_cli(
+        home,
+        [str(video), "--source", "ko"],
+        capsys,
+        runner=InterruptingMedia(),
+        onscreen=None,
+    )
+
+    assert code == 130
+    assert "interrupted" in err
+    assert "ffprobe could not read" not in err
+    assert "Traceback" not in err
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal delivery")
+def test_a_provider_refusal_after_a_pending_sigint_still_exits_130(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class RefusingAfterInterrupt(FakeTranslator):
+        def translate(self, request: Any) -> Any:
+            os.kill(os.getpid(), signal.SIGINT)
+            raise ProviderRefusal("content_policy_violation", call="translate")
+
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+
+    code, _, err = run_cli(
+        home,
+        [str(video), "--source", "ko"],
+        capsys,
+        translator_for=lambda target: RefusingAfterInterrupt(),
+        onscreen=None,
+    )
+
+    assert code == 130
+    assert "interrupted" in err
+    assert "content_policy_violation" not in err
+    assert "Traceback" not in err
+
+
+def test_the_interrupt_guard_module_keeps_python_314_annotations() -> None:
+    from subsmith.cli.interrupts import InterruptGuard
+
+    assert InterruptGuard.__enter__.__annotations__["return"] is InterruptGuard
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX signal delivery")
