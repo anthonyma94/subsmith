@@ -663,12 +663,18 @@ Where: `models.toml`, `src/subsmith/model_lock.py`, `src/subsmith/models.py`
 
 ## watch state
 
-The JSON files under `<home>/state/watch` that `status` reads, one per watched root: a
-`root` path, a `last_reconcile` ISO 8601 timestamp, and `files`, a map from a relative video
-path to a record whose `verdict` is `queued`, `skip`, `done` or `failed`. The other per-file
-fields a watcher may write are not required by the reader.
+The JSON files under `<home>/state/watch` that `status` reads, one per watched root, keyed
+by a hash of the resolved root: a format version, the settings fingerprint, a
+`last_reconcile` ISO 8601 timestamp, and `files`, a map from a relative video path to a
+record holding its size, mtime, last verdict (`queued`, `started`, `skip`, `done` or
+`failed`), reason, attempt count, timestamp and job directory. A file is re-checked when
+its size or mtime changes or the fingerprint changes; a file that does not parse is
+discarded with one warning and rebuilt. A lock file beside each state file keeps a second
+watcher off the same root.
 
-Where: `src/subsmith/cli/status.py` (`read_state`, `WATCH_STATE_DIR`)
+Where: `src/subsmith/watch/state.py` (`RootState`, `FileRecord`, `WatchLock`),
+`src/subsmith/watch/loop.py`, `src/subsmith/cli/status.py` (`read_state`,
+`WATCH_STATE_DIR`)
 ## watch
 
 One run of the directory watcher: `watch.include` plus the paths given on the command line,
@@ -687,9 +693,26 @@ too, even when that include is depth-bounded, so naming a path below an excluded
 never overrides the exclude and the outermost excluded directory is pruned once; ancestors
 outside every other watched tree are not tested, which keeps a library below a hidden
 directory watchable. A command-line path joins `watch.include` for that run and is never
-written back to the settings file.
+written back to the settings file. The loop behind it runs an observer in `events = "auto"`
+mode and only a reconciling scan every `reconcile_interval_s` in `"scan"` mode, queues a
+file only after `settle_s` with an unchanged size and mtime, and runs one job child at a
+time in mtime order, each in its own process group. Each watched root gets an observer at
+the shallowest depth its include needs (one level unless a pattern reaches below it), each
+with its own observer so one refused root leaves the others watched; an include root is
+resolved before it is matched, watched and recorded, so an event under a symlinked root
+matches its pattern. A watch the kernel refuses (ENOSPC, EMFILE) leaves that subtree to
+the scan with one warning naming `fs.inotify.max_user_watches`, and an event for a file
+whose recorded verdict is `done`, `skip` or `failed` does not reopen it unless its size or
+mtime changed. The start line names each root and its filesystem,
+an excluded directory logs as `prune <path>`, a marker that names the language without the
+region a target requires logs as `near-miss <path> <tag>: <evidence>`, and
+`watch.job_timeout_s` of 0 derives each job timeout as six times the video duration with a
+900 second floor while a positive value fixes it. A transient failure is retried up to
+`max_attempts` before the failed verdict is recorded, and only a terminal failure counts
+toward the three consecutive same-class failures that stop the loop.
 
-Where: `src/subsmith/watch/glob.py`, `src/subsmith/watch/settings.py`
+Where: `src/subsmith/watch/glob.py`, `src/subsmith/watch/settings.py`,
+`src/subsmith/watch/loop.py`, `src/subsmith/watch/state.py`
 
 ## word
 
