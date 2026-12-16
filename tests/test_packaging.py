@@ -1,0 +1,326 @@
+"""Packaging: the desktop archive, the Nix package and the two container images.
+
+The archive is a PyInstaller onedir tree carrying a decode-only ffmpeg; the Nix flake wraps
+the same package; both images build from one base stage and differ only in the CUDA wheels.
+The build files are asserted directly, and the CLI behaviour a packaged build promises
+(`--version`, `settings init` then `settings check` under `--home`) is run for real.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import re
+import runpy
+import tomllib
+from collections.abc import Sequence
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from subsmith import __version__
+from subsmith.cli import main
+
+ROOT = Path(__file__).resolve().parents[1]
+DOCKERFILES = ("Dockerfile.cpu", "Dockerfile.cuda")
+
+
+def invoke(arguments: Sequence[str], capsys: pytest.CaptureFixture[str]) -> tuple[int, str, str]:
+    code = main(list(arguments))
+    captured = capsys.readouterr()
+    return code, captured.out, captured.err
+
+
+def run_spec(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
+    """Execute the PyInstaller spec with a recording stub and return the recorded calls."""
+    ffmpeg_dir = tmp_path / "ffmpeg-bin"
+    ffmpeg_dir.mkdir()
+    (ffmpeg_dir / "ffmpeg").write_bytes(b"binary")
+    (ffmpeg_dir / "ffprobe").write_bytes(b"binary")
+    monkeypatch.setenv("SUBSMITH_FFMPEG_DIR", str(ffmpeg_dir))
+    calls: dict[str, list[tuple[tuple[Any, ...], dict[str, Any]]]] = {}
+
+    def record(name: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+        calls.setdefault(name, []).append((args, kwargs))
+
+    def analysis(*args: Any, **kwargs: Any) -> SimpleNamespace:
+        record("Analysis", args, kwargs)
+        scripts = args[0] if args else kwargs.get("scripts", [])
+        return SimpleNamespace(
+            pure=[],
+            scripts=scripts,
+            binaries=kwargs.get("binaries", []),
+            datas=kwargs.get("datas", []),
+        )
+
+    def pyz(*args: Any, **kwargs: Any) -> SimpleNamespace:
+        record("PYZ", args, kwargs)
+        return SimpleNamespace()
+
+    def exe(*args: Any, **kwargs: Any) -> SimpleNamespace:
+        record("EXE", args, kwargs)
+        return SimpleNamespace()
+
+    def collect(*args: Any, **kwargs: Any) -> SimpleNamespace:
+        record("COLLECT", args, kwargs)
+        return SimpleNamespace()
+
+    runpy.run_path(
+        str(ROOT / "packaging" / "subsmith.spec"),
+        init_globals={
+            "SPECPATH": str(ROOT / "packaging"),
+            "Analysis": analysis,
+            "PYZ": pyz,
+            "EXE": exe,
+            "COLLECT": collect,
+        },
+    )
+    return calls
+
+
+def call_kwargs(calls: dict[str, Any], name: str) -> dict[str, Any]:
+    _args, kwargs = calls[name][-1]
+    return dict(kwargs)
+
+
+def verify_module() -> dict[str, Any]:
+    path = ROOT / "packaging" / "verify_ffmpeg.py"
+    spec = importlib.util.spec_from_file_location("verify_ffmpeg_under_test", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return {
+        "verify_bundle": module.verify_bundle,
+        "FfmpegViolation": module.FfmpegViolation,
+    }
+
+
+def stages(text: str) -> list[tuple[str, list[str]]]:
+    """Every Dockerfile stage as (name, lines), header comments before the first FROM out."""
+    found: list[tuple[str, list[str]]] = []
+    name: str | None = None
+    lines: list[str] = []
+    for raw in text.splitlines():
+        line = raw.rstrip()
+        if line.startswith("FROM "):
+            if name is not None:
+                found.append((name, lines))
+            match = re.search(r"\bAS\s+(\S+)", line)
+            name = match.group(1) if match is not None else line
+            lines = [line]
+        elif name is not None:
+            lines.append(line)
+    if name is not None:
+        found.append((name, lines))
+    return found
+
+
+def stage_lines(text: str, name: str) -> list[str]:
+    for stage_name, lines in stages(text):
+        if stage_name == name:
+            return lines
+    raise AssertionError(f"no stage named {name}")
+
+
+def entrypoint(text: str) -> list[str]:
+    matches = re.findall(r"^ENTRYPOINT\s+(\[.*\])$", text, flags=re.MULTILINE)
+    assert len(matches) == 1, f"expected one ENTRYPOINT, found {matches}"
+    parsed: Any = json.loads(matches[0])
+    assert isinstance(parsed, list)
+    return [str(item) for item in parsed]
+
+
+def test_desktop_archive_is_onedir_and_bundles_ffmpeg_without_qt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls = run_spec(monkeypatch, tmp_path)
+
+    analysis = call_kwargs(calls, "Analysis")
+    args, analysis_args = calls["Analysis"][-1]
+    assert Path(args[0][0]) == ROOT / "packaging" / "entry.py"
+    assert str(ROOT / "src") in analysis["pathex"]
+    assert analysis["datas"] == [(str(ROOT / "models.lock"), "subsmith")]
+    binary_names = sorted(Path(source).name for source, _ in analysis["binaries"])
+    assert binary_names == ["ffmpeg", "ffprobe"]
+    excludes = set(analysis["excludes"])
+    assert {"PySide6", "shiboken6", "PyQt5", "PyQt6", "tkinter"} <= excludes
+
+    exe = call_kwargs(calls, "EXE")
+    assert exe["exclude_binaries"] is True
+    assert exe["name"] == "subsmith-cli"
+
+    collect = call_kwargs(calls, "COLLECT")
+    assert collect["name"] == "subsmith-cli"
+    assert Path(analysis_args["pathex"][0]).is_dir()
+
+
+def test_packaged_cli_answers_version_and_accepts_the_file_settings_init_writes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = tmp_path / "app"
+
+    code, out, err = invoke(["--version"], capsys)
+    assert code == 0, err
+    assert err == ""
+    assert out.strip() == f"subsmith-cli {__version__}"
+
+    code, out, err = invoke(["--home", str(home), "--version"], capsys)
+    assert code == 0, err
+    assert out.strip() == f"subsmith-cli {__version__}"
+
+    code, _, err = invoke(["--home", str(home), "settings", "init"], capsys)
+    assert code == 0, err
+    assert (home / "config" / "settings.toml").is_file()
+    code, out, err = invoke(["--home", str(home), "settings", "check"], capsys)
+    assert code == 0, err
+    assert out.strip() == f"{home / 'config' / 'settings.toml'}: ok"
+
+
+def test_ffmpeg_build_flags_disable_gpl_and_x264_x265() -> None:
+    text = (ROOT / "packaging" / "ffmpeg.sh").read_text(encoding="utf-8")
+    flags = set(re.findall(r"--[a-z0-9-]+", text))
+    required = {
+        "--disable-gpl",
+        "--disable-version3",
+        "--disable-nonfree",
+        "--disable-libx264",
+        "--disable-libx265",
+    }
+    assert required <= flags
+    forbidden = {"--enable-gpl", "--enable-nonfree", "--enable-libx264", "--enable-libx265"}
+    assert flags.isdisjoint(forbidden)
+
+
+@pytest.mark.parametrize(
+    ("configuration", "library", "message"),
+    [
+        ("configuration: --disable-gpl --disable-libx264 --disable-libx265", None, ""),
+        ("configuration: --disable-gpl --enable-libx264", None, "libx264"),
+        ("configuration: --disable-gpl --enable-libx265", None, "libx265"),
+        ("configuration: --enable-gpl --disable-libx264", None, "--enable-gpl"),
+        ("configuration: --disable-gpl --disable-libx264", "libx264.so.164", "libx264"),
+    ],
+)
+def test_ffmpeg_bundle_verifier_rejects_gpl_flags_and_gpl_only_libraries(
+    tmp_path: Path,
+    configuration: str,
+    library: str | None,
+    message: str,
+) -> None:
+    module = verify_module()
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    ffmpeg = bundle / "ffmpeg"
+    ffmpeg.write_bytes(b"fake")
+    if library is not None:
+        (bundle / library).write_bytes(b"gpl")
+
+    if message:
+        with pytest.raises(module["FfmpegViolation"], match=re.escape(message)):
+            module["verify_bundle"](bundle, ffmpeg, configuration=configuration)
+    else:
+        module["verify_bundle"](bundle, ffmpeg, configuration=configuration)
+
+
+def test_ffmpeg_bundle_verifier_reports_a_binary_that_cannot_report_its_build(
+    tmp_path: Path,
+) -> None:
+    module = verify_module()
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    ffmpeg = bundle / "ffmpeg"
+    ffmpeg.write_bytes(b"fake")
+
+    def failing(argv: Sequence[str]) -> tuple[int, str, str]:
+        assert Path(argv[0]) == ffmpeg
+        return 1, "", "not an executable"
+
+    with pytest.raises(module["FfmpegViolation"], match="exited 1"):
+        module["verify_bundle"](bundle, ffmpeg, runner=failing)
+
+
+def test_nix_flake_packages_the_cli_with_ffmpeg_and_no_qt() -> None:
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    project_version = pyproject["project"]["version"]
+    flake = (ROOT / "flake.nix").read_text(encoding="utf-8")
+
+    assert __version__ == project_version
+    assert "python.pkgs.buildPythonApplication" in flake
+    assert "pyproject = true;" in flake
+    assert f'version = "{project_version}";' in flake
+    assert "src = ./.;" in flake
+    assert "build-system = [ python.pkgs.hatchling ];" in flake
+    assert "wrapProgram $out/bin/subsmith-cli" in flake
+    assert "pkgs.ffmpeg" in flake
+    assert "default = subsmith;" in flake
+    assert "packages = forAllSystems packageFor;" in flake
+    assert "PySide6" not in flake
+    assert "PyQt" not in flake
+
+
+def test_both_images_share_one_base_stage_and_differ_only_by_cuda_libraries() -> None:
+    cpu_text = (ROOT / "Dockerfile.cpu").read_text(encoding="utf-8")
+    cuda_text = (ROOT / "Dockerfile.cuda").read_text(encoding="utf-8")
+
+    assert [name for name, _ in stages(cpu_text)] == ["base", "final"]
+    assert [name for name, _ in stages(cuda_text)] == ["base", "final"]
+    assert stage_lines(cpu_text, "base") == stage_lines(cuda_text, "base")
+    assert "nvidia-cublas" not in cpu_text
+    assert "nvidia-cudnn" not in cpu_text
+    assert "nvidia-cublas-cu12" in cuda_text
+    assert "nvidia-cudnn-cu12" in cuda_text
+
+    def without_cuda(lines: list[str]) -> list[str]:
+        return [
+            line for line in lines if "nvidia-cublas" not in line and "nvidia-cudnn" not in line
+        ]
+
+    assert without_cuda(stage_lines(cpu_text, "final")) == without_cuda(
+        stage_lines(cuda_text, "final")
+    )
+
+
+@pytest.mark.parametrize("dockerfile", DOCKERFILES)
+def test_each_image_entrypoint_answers_version_and_accepts_settings_init_file(
+    dockerfile: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = (ROOT / dockerfile).read_text(encoding="utf-8")
+    entry = entrypoint(text)
+    assert entry == ["subsmith-cli", "--home", "/app"]
+
+    home = tmp_path / dockerfile.replace(".", "-")
+    prefix = [str(home) if item == "/app" else item for item in entry[1:]]
+    code, out, err = invoke([*prefix, "--version"], capsys)
+    assert code == 0, err
+    assert out.strip() == f"subsmith-cli {__version__}"
+
+    code, _, err = invoke([*prefix, "settings", "init"], capsys)
+    assert code == 0, err
+    code, out, err = invoke([*prefix, "settings", "check"], capsys)
+    assert code == 0, err
+    assert out.strip() == f"{home / 'config' / 'settings.toml'}: ok"
+
+
+@pytest.mark.parametrize("dockerfile", DOCKERFILES)
+def test_image_sets_no_xdg_variable_and_writes_only_the_app_layout(
+    dockerfile: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = (ROOT / dockerfile).read_text(encoding="utf-8")
+
+    assert "XDG_" not in text
+    assert entrypoint(text) == ["subsmith-cli", "--home", "/app"]
+    assert "RUN chmod -R a-w /opt/app" in text
+    assert "PYTHONDONTWRITEBYTECODE=1" in text
+    created: set[str] = set()
+    for line in text.splitlines():
+        if "install -d" in line or "mkdir" in line:
+            created.update(re.findall(r"/app/\S*", line))
+    assert created == {"/app/config", "/app/data", "/app/state"}
+
+    home = tmp_path / dockerfile.replace(".", "-")
+    code, _, err = invoke(["--home", str(home), "settings", "init"], capsys)
+    assert code == 0, err
+    written = {path.relative_to(home).parts[0] for path in home.rglob("*") if path.exists()}
+    assert written == {"config", "data", "state"}

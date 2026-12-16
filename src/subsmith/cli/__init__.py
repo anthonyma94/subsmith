@@ -6,7 +6,8 @@ the source-target pairs this build can run, `probe` reads a video's streams and 
 without a job, `inspect` reports a job directory's artifacts and QA fields, and `status`
 answers whether the watch loop is fresh. `--home <dir>` moves config, data and state under
 one directory, which is the container layout, and `--verbose` widens the log; both come
-before the verb.
+before the verb. `--version` prints the package version and exits 0 without importing a
+verb's modules, which is what a packaged build or a container image is checked with.
 
 The verbs are imported inside `main` so that the settings and model commands do not load the
 pipeline's heavy modules: a machine is provisioned and a file validated without importing a
@@ -18,6 +19,7 @@ from __future__ import annotations
 import sys
 from collections.abc import Callable, Mapping, Sequence
 
+from subsmith import __version__
 from subsmith.languages.profile import LanguageProfile
 from subsmith.languages.profiles import REGISTRY, LanguageRegistry
 from subsmith.model_lock import Fetcher
@@ -72,6 +74,9 @@ def main(
     except ValueError as error:
         print(f"subsmith-cli: {error}", file=sys.stderr)
         return 2
+    if arguments[:1] == ["--version"]:
+        print(f"subsmith-cli {__version__}")
+        return 0
     paths: AppPaths | None = None
     if home is not None:
         try:
