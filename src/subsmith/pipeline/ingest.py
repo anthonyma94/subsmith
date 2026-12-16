@@ -194,6 +194,33 @@ def _seconds_to_ms(value: object, field: str, source: Path) -> int | None:
         ) from exc
 
 
+def _timestamp_to_ms(value: str, field: str, source: Path) -> int:
+    """Convert ffprobe's `HH:MM:SS.nnnnnnnnn` tag timestamp to whole milliseconds.
+
+    A Matroska DURATION tag is written as an end timestamp rather than seconds, and the
+    muxer writes nine fractional digits.
+    """
+    parts = value.strip().split(":")
+    if len(parts) != 3:
+        raise ProbeError(
+            f"ffprobe reported {field} as {value!r}, which is not a timestamp, in {source}"
+        )
+    try:
+        hours = int(parts[0])
+        minutes = int(parts[1])
+        seconds = Decimal(parts[2])
+    except (InvalidOperation, ValueError) as exc:
+        raise ProbeError(
+            f"ffprobe reported {field} as {value!r}, which is not a timestamp, in {source}"
+        ) from exc
+    if hours < 0 or not 0 <= minutes < 60 or not Decimal(0) <= seconds < Decimal(60):
+        raise ProbeError(
+            f"ffprobe reported {field} as {value!r}, which is not a timestamp, in {source}"
+        )
+    total = Decimal(hours * 3600 + minutes * 60) + seconds
+    return int((total * _MILLI).quantize(_ONE, rounding=ROUND_HALF_UP))
+
+
 def _token(value: object, fallback: str) -> str:
     if isinstance(value, str) and value.strip() and not any(c.isspace() for c in value.strip()):
         return value.strip()
@@ -362,11 +389,14 @@ def _parse_probe(
         (stream.start_time_ms for stream in streams if stream.codec_type == "audio"), 0
     )
     audio_stream = next((stream for stream in streams if stream.codec_type == "audio"), None)
-    audio_duration_ms = (
-        _stream_duration_ms(payload, audio_stream.index, source)
-        if audio_stream is not None
-        else None
-    )
+    audio_duration_ms: int | None = None
+    if audio_stream is not None:
+        raw_audio = next(
+            raw
+            for raw in raw_streams
+            if isinstance(raw, Mapping) and raw.get("index") == audio_stream.index
+        )
+        audio_duration_ms = _audio_duration_ms(raw_audio, audio_stream.start_time_ms, source)
     try:
         return Probe(
             container=format_name.strip(),
@@ -402,11 +432,29 @@ def probe_media(
     )
 
 
-def _stream_duration_ms(payload: Mapping[str, Any], index: int, source: Path) -> int | None:
-    for raw in _streams_of(payload, source):
-        if isinstance(raw, Mapping) and raw.get("index") == index:
-            return _seconds_to_ms(raw.get("duration"), f"stream {index} duration", source)
-    return None
+def _audio_duration_ms(raw_audio: Mapping[str, Any], start_ms: int, source: Path) -> int | None:
+    """The length of one audio stream, from whichever field its container reports.
+
+    MP4, MOV and WAV carry a stream `duration` that is already a length. Matroska has no
+    stream duration field: ffprobe reports the track's end timestamp as a `DURATION` tag,
+    so the length is that end minus the stream's own start time. A container that reports
+    neither leaves the length unknown rather than guessing from the whole-file duration,
+    which a longer video stream would inflate.
+    """
+    index = raw_audio.get("index")
+    duration_ms = _seconds_to_ms(raw_audio.get("duration"), f"stream {index} duration", source)
+    if duration_ms is not None:
+        return duration_ms
+    tag = _tag_text(raw_audio, "DURATION")
+    if tag is None:
+        return None
+    end_ms = _timestamp_to_ms(tag, f"stream {index} DURATION tag", source)
+    if end_ms < start_ms:
+        raise ProbeError(
+            f"ffprobe reported stream {index} DURATION tag {tag!r} ends before its start"
+            f" time {start_ms} ms in {source}"
+        )
+    return end_ms - start_ms
 
 
 def _verify_audio(
@@ -574,7 +622,7 @@ def ingest(
         input_path,
         probe,
         output_dir / AUDIO_FILENAME,
-        expected_duration_ms=_stream_duration_ms(payload, audio_stream.index, input_path),
+        expected_duration_ms=probe.audio_duration_ms,
         runner=tool,
     )
     probe_path = output_dir / PROBE_FILENAME
@@ -659,10 +707,11 @@ def load_ingested(job_dir: str | Path, *, source: str | Path | None = None) -> I
     except OSError, EOFError, wave.Error, ValueError:
         return None
     duration_ms = round(frames * 1000 / rate)
-    if (
-        probe.audio_duration_ms is not None
-        and abs(duration_ms - probe.audio_duration_ms) > DURATION_TOLERANCE_MS
-    ):
+    if probe.audio_duration_ms is None:
+        # A record that names no audio length cannot bound the WAV beside it, so the
+        # pair is not trusted on resume and ingest runs again instead.
+        return None
+    if abs(duration_ms - probe.audio_duration_ms) > DURATION_TOLERANCE_MS:
         return None
     return IngestResult(
         probe=probe,

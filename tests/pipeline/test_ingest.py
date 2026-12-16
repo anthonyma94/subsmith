@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import wave
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -27,6 +28,7 @@ from subsmith.pipeline.ingest import (
     NoAudioStreamError,
     ProbeError,
     ingest,
+    load_ingested,
     probe_media,
 )
 
@@ -43,6 +45,7 @@ def stream(
     *,
     start: str | None = "0.000000",
     duration: str | None = None,
+    duration_tag: str | None = None,
     language: str | None = None,
     language_ietf: str | None = None,
     title: str | None = None,
@@ -54,6 +57,8 @@ def stream(
     if duration is not None:
         raw["duration"] = duration
     tags: dict[str, str] = {}
+    if duration_tag is not None:
+        tags["DURATION"] = duration_tag
     if language is not None:
         tags["language"] = language
     if language_ietf is not None:
@@ -83,10 +88,11 @@ def payload(
 
 
 def audio_video_payload(*, audio_start: str | None = "0.400000") -> dict[str, Any]:
+    """A Matroska-shaped probe payload: the audio length lives only in tags.DURATION."""
     return payload(
         streams=[
             stream(0, "video", "h264", start="0.400000"),
-            stream(1, "audio", "aac", start=audio_start, duration="2.000000"),
+            stream(1, "audio", "aac", start=audio_start, duration_tag="00:00:02.400000000"),
         ]
     )
 
@@ -203,6 +209,70 @@ def test_probe_falls_back_to_the_audio_stream_duration(tmp_path: Path) -> None:
 
     assert probe.duration_ms == 2000
     assert probe.format_start_time_ms == 0
+
+
+def test_a_matroska_probe_records_the_audio_length_from_its_duration_tag(
+    tmp_path: Path,
+) -> None:
+    raw = payload(
+        streams=[stream(0, "audio", "aac", start="0.400000", duration_tag="00:00:02.423000000")],
+        format_start="0.400000",
+        duration="2.423000",
+    )
+    runner = FakeRunner(ok(raw))
+    source, _ = prober(tmp_path)
+
+    probe = probe_media(source, runner)
+
+    assert probe.audio_duration_ms == 2023
+
+
+def test_a_probe_with_no_stream_duration_leaves_the_audio_duration_unrecorded(
+    tmp_path: Path,
+) -> None:
+    raw = payload(
+        streams=[stream(0, "audio", "aac", start="0.000000")],
+        format_start="0.000000",
+        duration="2.000000",
+    )
+    runner = FakeRunner(ok(raw))
+    source, _ = prober(tmp_path)
+
+    probe = probe_media(source, runner)
+
+    assert probe.audio_duration_ms is None
+
+
+def write_wav(path: Path, seconds: int) -> None:
+    with wave.open(str(path), "wb") as stream:
+        stream.setnchannels(1)
+        stream.setsampwidth(2)
+        stream.setframerate(16_000)
+        stream.writeframes(bytes(2 * 16_000 * seconds))
+
+
+def test_load_ingested_rejects_a_wav_whose_length_differs_from_a_matroska_probe(
+    tmp_path: Path,
+) -> None:
+    runner = FakeRunner(ok(audio_video_payload()), ok(wav_payload()), ok(wav_payload()))
+    source, job_dir = prober(tmp_path)
+    ingest(source, job_dir, runner=runner)
+    write_wav(job_dir / "audio.wav", 5)
+
+    assert load_ingested(job_dir, source=source) is None
+
+
+def test_load_ingested_rejects_a_probe_record_with_no_audio_duration(tmp_path: Path) -> None:
+    runner = FakeRunner(ok(audio_video_payload()), ok(wav_payload()), ok(wav_payload()))
+    source, job_dir = prober(tmp_path)
+    ingest(source, job_dir, runner=runner)
+    write_wav(job_dir / "audio.wav", 2)
+    assert load_ingested(job_dir, source=source) is not None
+    stored = json.loads((job_dir / "probe.json").read_text(encoding="utf-8"))
+    stored["audio_duration_ms"] = None
+    (job_dir / "probe.json").write_text(json.dumps(stored), encoding="utf-8")
+
+    assert load_ingested(job_dir, source=source) is None
 
 
 # --- subtitle tracks ------------------------------------------------------------------

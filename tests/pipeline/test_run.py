@@ -389,6 +389,31 @@ def test_audio_whose_duration_disagrees_with_the_probe_is_not_reused(
     assert [call.pass_index for call in transcriber.calls] == [PASS_ONE, PASS_TWO]
 
 
+def test_a_resumed_job_whose_probe_record_has_no_audio_duration_reruns_ingest(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path)
+    run(job)
+    probe_path = job.job_dir / "probe.json"
+    stored = read_json(probe_path)
+    stored["audio_duration_ms"] = None
+    probe_path.write_text(json.dumps(stored), encoding="utf-8")
+    transcriber = FakeTranscriber()
+    stages: list[str] = []
+
+    run_job(
+        replace(job, overwrite=True),
+        transcriber=transcriber,
+        translator=FakeTranslator(),
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+        on_stage=lambda stage, status: stages.append(stage),
+    )
+
+    assert stages[:2] == ["probe", "extract"]
+    assert [call.pass_index for call in transcriber.calls] == [PASS_ONE, PASS_TWO]
+
+
 def test_a_resumed_run_keeps_the_glossary_warning_in_qa_json(source: Path, tmp_path: Path) -> None:
     job = make_job(source, tmp_path)
     run(job, nominator=FakeNominator(error="glossary endpoint unreachable"))

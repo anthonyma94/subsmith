@@ -613,7 +613,8 @@ Where: `src/subsmith/pipeline/glossary.py`
 The stage that turns segments into translated text without ever trusting a whole answer.
 Answers are keyed by segment id and nothing in the request or the answer carries a time, and
 a partly believable payload is rejected wholesale. `translated.json` is rewritten atomically
-after every chunk, so a network drop or a kill costs the chunk in flight and not the job.
+after every chunk, and a kill leaves a partial file that `load_translated` rejects: the next
+run translates again from the first chunk, while earlier stages resume from their artifacts.
 
 Where: `src/subsmith/pipeline/translate.py`
 
