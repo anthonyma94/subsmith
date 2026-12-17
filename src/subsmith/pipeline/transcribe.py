@@ -14,7 +14,6 @@ weights and passes it) and takes precedence over the model name.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from importlib import import_module
 from pathlib import Path
 from typing import Any, cast
 
@@ -51,11 +50,11 @@ class TranscriptionError(RuntimeError):
 def cuda_device_count() -> int:
     """How many CUDA devices CTranslate2 can see; a driver fault means zero."""
     try:
-        engine = import_module("ctranslate2")
+        import ctranslate2
     except ImportError:
         return 0
     try:
-        return int(engine.get_cuda_device_count())
+        return int(ctranslate2.get_cuda_device_count())
     except Exception:
         return 0
 
@@ -77,10 +76,10 @@ def _milliseconds(seconds: Any) -> int:
 
 def _model_class() -> Callable[..., Any]:
     try:
-        module = import_module("faster_whisper")
+        import faster_whisper
     except ImportError as error:  # pragma: no cover - the package is a hard dependency
         raise TranscriptionError("faster-whisper is not installed") from error
-    return cast(Callable[..., Any], module.WhisperModel)
+    return cast(Callable[..., Any], faster_whisper.WhisperModel)
 
 
 class FasterWhisperTranscriber:

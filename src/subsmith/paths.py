@@ -19,7 +19,6 @@ import unicodedata
 import uuid
 from collections.abc import MutableMapping
 from dataclasses import dataclass
-from importlib import import_module
 from pathlib import Path
 from typing import Any
 
@@ -187,13 +186,16 @@ class JobLock:
         handle = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
         try:
             if os.name == "nt":
-                msvcrt: Any = import_module("msvcrt")
+                import msvcrt as msvcrt_module
+
+                msvcrt: Any = msvcrt_module
                 if os.fstat(handle).st_size == 0:
                     os.write(handle, b"\0")
                 os.lseek(handle, 0, os.SEEK_SET)
                 msvcrt.locking(handle, msvcrt.LK_NBLCK, 1)
             else:
-                fcntl: Any = import_module("fcntl")
+                import fcntl
+
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as error:
             os.close(handle)
@@ -207,11 +209,14 @@ class JobLock:
         self._handle = None
         try:
             if os.name == "nt":
-                msvcrt: Any = import_module("msvcrt")
+                import msvcrt as msvcrt_module
+
+                msvcrt: Any = msvcrt_module
                 os.lseek(handle, 0, os.SEEK_SET)
                 msvcrt.locking(handle, msvcrt.LK_UNLCK, 1)
             else:
-                fcntl: Any = import_module("fcntl")
+                import fcntl
+
                 fcntl.flock(handle, fcntl.LOCK_UN)
         finally:
             os.close(handle)

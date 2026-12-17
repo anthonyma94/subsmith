@@ -4,8 +4,14 @@ The desktop archive only decodes and resamples audio, so the ffmpeg built into i
 an LGPL build with no x264, x265 or other GPL-only library. This check reads the binary's
 own configure line and walks the bundle for a GPL-only shared library, so a build that
 configured one in fails before the archive is written.
+
+A dependency wheel can bring its own shared libraries with an auditwheel hash in the name
+(PyAV's libx264-<hash>.so.165, for example). Those are the wheel's codecs, not the ffmpeg
+this project built and linked statically, so the bundle walk skips hash-mangled names and
+still rejects an unmangled library a GPL ffmpeg build would place beside its binary.
 """
 
+import re
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
@@ -28,6 +34,7 @@ FORBIDDEN_LIBRARY_PREFIXES: tuple[str, ...] = (
     "libxavs2",
     "libdavs2",
 )
+MANGLED_WHEEL_LIBRARY = re.compile(r"^lib[^/]+-[0-9a-f]{8}\.so(?:\.|$)")
 Runner = Callable[[Sequence[str]], tuple[int, str, str]]
 
 
@@ -65,8 +72,11 @@ def verify_bundle(
     for path in sorted(bundle.rglob("*")):
         if not path.is_file():
             continue
-        if path.name.startswith(FORBIDDEN_LIBRARY_PREFIXES):
-            raise FfmpegViolation(f"GPL-only ffmpeg component in the bundle: {path.name}")
+        if not path.name.startswith(FORBIDDEN_LIBRARY_PREFIXES):
+            continue
+        if MANGLED_WHEEL_LIBRARY.match(path.name):
+            continue
+        raise FfmpegViolation(f"GPL-only ffmpeg component in the bundle: {path.name}")
 
 
 def main(argv: Sequence[str] | None = None) -> int:

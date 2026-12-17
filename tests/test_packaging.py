@@ -6,6 +6,7 @@ The build files are asserted directly, and the CLI behaviour a packaged build pr
 (`--version`, `settings init` then `settings check` under `--home`) is run for real.
 """
 
+import ast
 import importlib.util
 import json
 import re
@@ -160,6 +161,82 @@ def build_module(monkeypatch: pytest.MonkeyPatch) -> Any:
     return module
 
 
+def runtime_import_targets() -> dict[str, set[str]]:
+    """Every literal runtime-import target under `src/subsmith`, with the files naming it."""
+    targets: dict[str, set[str]] = {}
+    for path in sorted((ROOT / "src" / "subsmith").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            function = node.func
+            dynamic = (
+                isinstance(function, ast.Name) and function.id in {"import_module", "__import__"}
+            ) or (
+                isinstance(function, ast.Attribute)
+                and function.attr == "import_module"
+                and isinstance(function.value, ast.Name)
+            )
+            if not dynamic:
+                continue
+            argument: ast.expr | None = node.args[0] if node.args else None
+            if argument is None:
+                argument = next(
+                    (keyword.value for keyword in node.keywords if keyword.arg == "name"),
+                    None,
+                )
+            if isinstance(argument, ast.Constant) and isinstance(argument.value, str):
+                targets.setdefault(argument.value, set()).add(str(path.relative_to(ROOT)))
+    return targets
+
+
+def static_import_names() -> set[str]:
+    """Every module name a static import statement in `src/subsmith` can load."""
+    names: set[str] = set()
+    for path in sorted((ROOT / "src" / "subsmith").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                names.add(node.module)
+                names.update(
+                    f"{node.module}.{alias.name}" for alias in node.names if alias.name != "*"
+                )
+    return names
+
+
+def test_every_runtime_import_is_static_or_listed_as_a_hidden_import(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """PyInstaller follows static imports only, so a literal runtime import needs both."""
+    calls = run_spec(monkeypatch, tmp_path)
+    hidden = set(call_kwargs(calls, "Analysis")["hiddenimports"])
+    imported = static_import_names()
+
+    missing: dict[str, list[str]] = {}
+    for target, files in runtime_import_targets().items():
+        if target in hidden:
+            continue
+        if any(name == target or name.startswith(f"{target}.") for name in imported):
+            continue
+        missing[target] = sorted(files)
+
+    assert missing == {}, (
+        "runtime imports PyInstaller cannot see: make the import static at its boundary "
+        "or add the module to hiddenimports in packaging/subsmith.spec"
+    )
+
+
+def test_ci_builds_and_smokes_the_desktop_archive() -> None:
+    workflow = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
+
+    assert "\n  desktop-archive:\n" in workflow
+    assert "packaging/archive_smoke.py" in workflow
+    assert "pyinstaller" in workflow.lower()
+    assert (ROOT / "packaging" / "archive_smoke.py").is_file()
+
+
 def test_desktop_archive_is_onedir_and_bundles_ffmpeg_without_qt(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -253,6 +330,23 @@ def test_ffmpeg_bundle_verifier_rejects_gpl_flags_and_gpl_only_libraries(
             module["verify_bundle"](bundle, ffmpeg, configuration=configuration)
     else:
         module["verify_bundle"](bundle, ffmpeg, configuration=configuration)
+
+
+def test_ffmpeg_bundle_verifier_accepts_a_dependency_wheels_mangled_codec_library(
+    tmp_path: Path,
+) -> None:
+    """PyAV's wheel ships libx264/libx265 under hashed names; they are not the bundled ffmpeg."""
+    module = verify_module()
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    ffmpeg = bundle / "ffmpeg"
+    ffmpeg.write_bytes(b"fake")
+    (bundle / "libx264-3d1f6fe9.so.165").write_bytes(b"wheel")
+    (bundle / "libx265-8033038c.so.217").write_bytes(b"wheel")
+
+    module["verify_bundle"](
+        bundle, ffmpeg, configuration="configuration: --disable-gpl --disable-libx264"
+    )
 
 
 def test_ffmpeg_bundle_verifier_reports_a_binary_that_cannot_report_its_build(
