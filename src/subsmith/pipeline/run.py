@@ -605,7 +605,7 @@ def run_targets(
     source: LanguageProfile,
     targets: Sequence[LanguageProfile],
     transcriber: Transcriber,
-    translator_for: Callable[[LanguageProfile], Translator],
+    translator_for: Callable[[LanguageProfile], Translator] | None = None,
     nominator: TermNominator | None = None,
     cue_for: Callable[[LanguageProfile], CueSettings] | None = None,
     runner: Runner | None = None,
@@ -621,7 +621,9 @@ def run_targets(
     """Run recognition once and translate, fit and write once per target.
 
     `translator_for` builds one translator per target, because a translator carries the
-    pair's two profiles. `cue_for` answers the four numbers the fit stage uses for a tag,
+    pair's two profiles; it may be omitted when no target differs from the source, and a
+    job that needs one without it is refused. `cue_for` answers the four numbers the fit
+    stage uses for a tag,
     which is how the settings object reaches it; the target's own profile answers when the
     caller passes none. `on_target` receives each finished target's result after its
     artifacts are committed, and `checkpoint` runs before the first target and again after
@@ -672,11 +674,18 @@ def run_targets(
                 checkpoint()
             for pair in pairs:
                 tag = str(pair.target.tag)
+                translator: Translator | None = None
+                if pair.translates:
+                    if translator_for is None:
+                        raise RunError(
+                            f"the target {tag} differs from {source.tag} and needs a translator"
+                        )
+                    translator = translator_for(pair.target)
                 result = _tail(
                     head,
                     job=replace(job, target_lang=tag),
                     pair=pair,
-                    translator=translator_for(pair.target) if pair.translates else None,
+                    translator=translator,
                     cue=(cue_for or _target_cue)(pair.target),
                     condenser=condenser,
                     on_stage=on_stage,

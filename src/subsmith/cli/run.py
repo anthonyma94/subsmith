@@ -431,15 +431,16 @@ def _execute(
     """Resolve the languages, wire the stages and run one job into its deliverables."""
     source = registry.profile(source_tag)
     targets = [registry.profile(tag) for tag in target_tags]
-    for target in targets:
-        require_role_fragments(LanguagePair(source=source, target=target))
+    pairs = [LanguagePair(source=source, target=target) for target in targets]
+    for pair in pairs:
+        require_role_fragments(pair)
 
     if transcriber is not None:
         engine = transcriber
     else:
         configure_model_cache(paths)
         engine = FasterWhisperTranscriber(job.model, device=job.device)
-    if translator_for is None:
+    if translator_for is None and any(pair.translates for pair in pairs):
         client = chat_client_from_settings(settings.translate)
         translator_for = _translator_factory(client, source)
         if nominator is None:
