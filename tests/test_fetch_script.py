@@ -9,6 +9,7 @@ proof that the wrapper and the installed app cannot drift apart.
 import hashlib
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -57,14 +58,40 @@ def lock_for(
     return path
 
 
-def run_install(tmp_path: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
-    environment = {
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+def fetch_environment(tmp_path: Path) -> dict[str, str]:
+    python_dir = str(Path(sys.executable).parent)
+    path = os.environ.get("PATH", "/usr/bin:/bin")
+    return {
+        "PATH": f"{python_dir}{os.pathsep}{path}",
         "HOME": str(tmp_path / "home"),
         "XDG_DATA_HOME": str(tmp_path / "xdg"),
+        "LOCALAPPDATA": str(tmp_path / "localappdata"),
+        "APPDATA": str(tmp_path / "appdata"),
+        "PYTHONPATH": str(REPO / "src"),
+        "PYTHONIOENCODING": "utf-8",
+        "PYTHON": "python" if os.name == "nt" else sys.executable,
     }
-    command = ["bash", str(FETCH_SCRIPT), *arguments]
-    return subprocess.run(command, capture_output=True, text=True, env=environment, timeout=180)
+
+
+def bash_executable() -> str:
+    if os.name == "nt":
+        candidate = Path(os.environ.get("PROGRAMFILES", "C:/Program Files")) / "Git/bin/bash.exe"
+        if candidate.is_file():
+            return str(candidate)
+    return "bash"
+
+
+def run_install(tmp_path: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
+    command = [bash_executable(), FETCH_SCRIPT.as_posix(), *arguments]
+    return subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=fetch_environment(tmp_path),
+        timeout=180,
+    )
 
 
 def install_language(
@@ -85,8 +112,18 @@ def install_language(
 def test_the_fetch_script_prints_the_same_default_directory_as_python(tmp_path: Path) -> None:
     result = run_install(tmp_path, "--print-models-dir")
 
+    expected = subprocess.run(
+        [sys.executable, "-m", "subsmith.models_cli", "dir"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=fetch_environment(tmp_path),
+        timeout=180,
+    )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == str(tmp_path / "xdg" / "subsmith" / "models")
+    assert expected.returncode == 0, expected.stderr
+    assert result.stdout.strip() == expected.stdout.strip()
 
 
 def test_the_fetch_script_installs_a_verified_file_and_serves_it_from_cache(

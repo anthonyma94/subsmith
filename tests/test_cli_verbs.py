@@ -49,7 +49,7 @@ location = "same_dir"
 target_languages = ["en"]
 
 [paths]
-job_root = "{job_root}"
+job_root = {job_root}
 
 [onscreen]
 engine = "off"
@@ -61,7 +61,7 @@ reconcile_interval_s = {interval}
 
 def write_home(tmp_path: Path, *, interval: int = 900) -> Path:
     home = tmp_path / "home"
-    text = SETTINGS.format(job_root=tmp_path / "jobs", interval=interval)
+    text = SETTINGS.format(job_root=json.dumps(str(tmp_path / "jobs")), interval=interval)
     path = home / "config" / "settings.toml"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
@@ -285,6 +285,7 @@ def test_inspect_refuses_a_path_that_is_not_a_directory(
     assert "absent" in err
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
 def test_inspect_exits_two_with_one_line_when_the_job_directory_is_unreadable(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -377,6 +378,7 @@ def test_status_exits_one_when_no_watch_state_exists(
     assert "never reconciled" in err
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
 def test_status_exits_one_naming_the_directory_when_watch_state_cannot_be_listed(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -524,6 +526,7 @@ for name in (
     "subsmith.cli.inspect",
     "subsmith.cli.status",
     "subsmith.cli.languages",
+    "subsmith.cli.watch",
     "subsmith.models_cli",
 ):
     importlib.import_module(name)
@@ -659,6 +662,7 @@ def test_inspect_reports_each_target_of_a_multi_target_job(
     assert "en/qa.cue_count:" in out
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
 def test_inspect_exits_two_with_one_line_naming_an_unreadable_target_directory(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -688,3 +692,25 @@ def test_status_reports_a_corrupt_state_file_and_exits_one(
 
     assert code == 1
     assert "broken.json" in err
+
+
+def test_watch_refuses_a_profile_that_cannot_be_the_source_naming_the_flag(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    media = tmp_path / "media"
+    media.mkdir()
+    path = home / "config" / "settings.toml"
+    text = path.read_text(encoding="utf-8")
+    path.write_text(
+        text.replace("[watch]\n", f'[watch]\ninclude = ["{media.as_posix()}"]\n').replace(
+            'target_languages = ["en"]', 'target_languages = ["ko"]'
+        ),
+        encoding="utf-8",
+    )
+
+    code, _, err = invoke(["--home", str(home), "watch", "--once", "--source", "en"], capsys)
+
+    assert code == 2
+    assert "en" in err
+    assert "source_rules" in err

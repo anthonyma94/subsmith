@@ -10,6 +10,7 @@ The shipped `en` profile is the target throughout, with one inline regional prof
 the near-miss case: the rule reads its vocabulary from the profile it is handed.
 """
 
+import os
 from pathlib import Path
 
 import pytest
@@ -133,6 +134,7 @@ def test_a_sidecar_in_a_subtitle_folder_satisfies_the_target(tmp_path: Path, fol
     assert str(sidecar) in decision.lines()[0]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
 def test_an_unreadable_subtitle_folder_is_a_miss_and_the_track_still_decides(
     tmp_path: Path,
 ) -> None:

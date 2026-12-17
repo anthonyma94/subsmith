@@ -76,7 +76,7 @@ location = "same_dir"
 target_languages = ["en"]
 
 [paths]
-job_root = "{job_root}"
+job_root = {job_root}
 
 [onscreen]
 engine = "off"
@@ -118,7 +118,7 @@ def write_home(
     home = tmp_path / "home"
     excludes = ("**/.*", "**/*.sample*", "**/Subs/**") if exclude is None else tuple(exclude)
     text = SETTINGS.format(
-        job_root=tmp_path / "jobs",
+        job_root=json.dumps(str(tmp_path / "jobs")),
         include=json.dumps(str(include)),
         exclude=json.dumps(list(excludes)),
         events=events,
@@ -634,7 +634,11 @@ def test_each_job_runs_as_a_child_in_its_own_process_group(
 
     launcher.spawn(child_argv(job, ["en"]), timeout_s=10.0)
 
-    assert recorded["kwargs"]["start_new_session"] is True
+    if os.name == "nt":
+        assert recorded["kwargs"]["creationflags"] == WINDOWS_CREATE_NEW_PROCESS_GROUP
+        assert "start_new_session" not in recorded["kwargs"]
+    else:
+        assert recorded["kwargs"]["start_new_session"] is True
     assert recorded["argv"][-4:] == ["--job", str(job), "--target", "en"]
     assert child_argv(job, ["en", "de"])[-4:] == ["--target", "en", "--target", "de"]
 
@@ -1188,6 +1192,7 @@ class SignalLauncher:
         return self.child
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal delivery")
 def test_sigterm_stops_the_loop_kills_the_child_and_leaves_the_job_resumable(
     tmp_path: Path,
 ) -> None:
@@ -1596,6 +1601,7 @@ def test_an_event_during_retry_backoff_does_not_queue_a_second_job(tmp_path: Pat
 # --- idle SIGTERM in auto mode is observed inside the observer wait ----------------------
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal delivery")
 def test_sigterm_while_idle_in_auto_mode_stops_promptly(tmp_path: Path) -> None:
     root = tmp_path / "tv"
     root.mkdir()
@@ -1850,6 +1856,7 @@ def test_auto_mode_falls_back_to_the_reconciling_scan_when_no_watch_can_be_added
     assert "fs.inotify.max_user_watches" in warnings[0]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mountinfo")
 def test_filesystem_of_reads_the_longest_matching_mount() -> None:
     table = (
         "31 1 8:2 / / rw,relatime - ext4 /dev/sda2 rw\n"

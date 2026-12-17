@@ -106,6 +106,7 @@ location = "same_dir"
 target_languages = ["en"]
 
 [watch]
+source_lang = "ko"
 include = []
 exclude = ["**/.*", "**/*.sample*", "**/Subs/**"]
 events = "auto"
@@ -240,6 +241,8 @@ class OutputSettings(_Strict):
     @field_validator("target_languages")
     @classmethod
     def _targets_are_shipped(cls, value: list[Tag]) -> list[Tag]:
+        if not value:
+            raise ProfileError("a job needs at least one target language")
         for tag in value:
             _profile_or_refusal(tag, note="a target must be one shipped language")
         return value
@@ -254,6 +257,7 @@ class BurnedInSettings(_Strict):
 
 
 class WatchSettings(_Strict):
+    source_lang: Tag = Field(default=Tag("ko"))
     include: list[str] = Field(default_factory=list)
     exclude: list[str] = Field(default_factory=lambda: list(DEFAULT_EXCLUDES))
     events: Literal["auto", "scan"] = "auto"
@@ -262,6 +266,12 @@ class WatchSettings(_Strict):
     max_attempts: int = Field(default=3, ge=1)
     job_timeout_s: int = Field(default=0, ge=0)
     burned_in: BurnedInSettings = Field(default_factory=BurnedInSettings)
+
+    @field_validator("source_lang")
+    @classmethod
+    def _source_is_shipped(cls, value: Tag) -> Tag:
+        _profile_or_refusal(value, note="watch uses one shipped source language tag")
+        return value
 
 
 class Settings(BaseSettings):

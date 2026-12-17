@@ -240,7 +240,12 @@ class WatchLock:
         return lock_path(self._state_dir, self._root)
 
     def acquire(self) -> None:
-        self._state_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            self._state_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            raise OSError(
+                f"cannot create watch state directory {self._state_dir}: {error}"
+            ) from error
         handle = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
         try:
             if os.name == "nt":
@@ -252,8 +257,9 @@ class WatchLock:
                 os.lseek(handle, 0, os.SEEK_SET)
                 msvcrt.locking(handle, msvcrt.LK_NBLCK, 1)
             else:
-                import fcntl
+                import fcntl as fcntl_module
 
+                fcntl: Any = fcntl_module
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as error:
             os.close(handle)
@@ -275,8 +281,9 @@ class WatchLock:
                 os.lseek(handle, 0, os.SEEK_SET)
                 msvcrt.locking(handle, msvcrt.LK_UNLCK, 1)
             else:
-                import fcntl
+                import fcntl as fcntl_module
 
+                fcntl: Any = fcntl_module
                 fcntl.flock(handle, fcntl.LOCK_UN)
         finally:
             os.close(handle)

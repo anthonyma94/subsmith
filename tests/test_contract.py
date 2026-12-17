@@ -1,5 +1,6 @@
 """Contract tests: the repo's own rules, enforced before any product code exists."""
 
+import os
 import re
 import tomllib
 from pathlib import Path
@@ -43,7 +44,8 @@ def test_version_is_semver() -> None:
 def test_commit_hook_is_versioned_and_installable() -> None:
     hook = ROOT / ".githooks" / "commit-msg"
     assert hook.is_file(), "the commit-msg hook must be in the repo"
-    assert hook.stat().st_mode & 0o111, "the commit-msg hook must be executable"
+    if os.name != "nt":
+        assert hook.stat().st_mode & 0o111, "the commit-msg hook must be executable"
     installer = (ROOT / "scripts" / "install-hooks.sh").read_text(encoding="utf-8")
     assert "core.hooksPath" in installer
 

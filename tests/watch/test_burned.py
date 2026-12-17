@@ -246,7 +246,7 @@ location = "same_dir"
 target_languages = ["en"]
 
 [paths]
-job_root = "{job_root}"
+job_root = {job_root}
 
 [onscreen]
 engine = "off"
@@ -322,7 +322,7 @@ def write_home(tmp_path: Path, root: Path, *, detect: bool = True) -> tuple[AppP
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         SETTINGS.format(
-            job_root=tmp_path / "jobs",
+            job_root=json.dumps(str(tmp_path / "jobs")),
             include=json.dumps(str(root)),
             detect="true" if detect else "false",
         ),

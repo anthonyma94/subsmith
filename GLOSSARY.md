@@ -180,9 +180,11 @@ Where: `models.toml`, `src/subsmith/model_lock.py`, `src/subsmith/models.py`
 
 Where recognition runs: `auto`, `cpu` or `cuda`. `auto` resolves to `cuda` when the machine
 has a CUDA device CTranslate2 can see, otherwise to `cpu`; an explicit device is kept as
-asked, and a driver fault counts as zero devices.
+asked, and a driver fault counts as zero devices. A run whose `auto` resolves to `cpu`
+prints one warning naming the CPU fallback.
 
-Where: `src/subsmith/pipeline/transcribe.py` (`resolve_device`)
+Where: `src/subsmith/pipeline/transcribe.py` (`resolve_device`),
+`src/subsmith/cli/run.py` (`_execute`)
 
 ## dialogue caption
 
@@ -792,7 +794,11 @@ too, even when that include is depth-bounded, so naming a path below an excluded
 never overrides the exclude and the outermost excluded directory is pruned once; ancestors
 outside every other watched tree are not tested, which keeps a library below a hidden
 directory watchable. A command-line path joins `watch.include` for that run and is never
-written back to the settings file. The loop behind it runs an observer in `events = "auto"`
+written back to the settings file. The watch verb runs the loop with the source language
+`watch.source_lang` (default `ko`, or `--source` for one run) and `output.target_languages` as
+the targets;
+--force processes a file the skip rule would skip and --once reconciles one pass and
+exits. The loop behind it runs an observer in `events = "auto"`
 mode and only a reconciling scan every `reconcile_interval_s` in `"scan"` mode, queues a
 file only after `settle_s` with an unchanged size and mtime, and runs one job child at a
 time in mtime order, each in its own process group. Each watched root gets an observer at
@@ -811,7 +817,8 @@ region a target requires logs as `near-miss <path> <tag>: <evidence>`, and
 toward the three consecutive same-class failures that stop the loop.
 
 Where: `src/subsmith/watch/glob.py`, `src/subsmith/watch/settings.py`,
-`src/subsmith/watch/loop.py`, `src/subsmith/watch/state.py`
+`src/subsmith/watch/loop.py`, `src/subsmith/watch/state.py`,
+`src/subsmith/cli/watch.py`
 
 ## word
 
