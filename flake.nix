@@ -12,6 +12,12 @@
       packageFor = pkgs:
         let
           python = pkgs.python314;
+          # The package literal `__version__` is the one project version; read it from the
+          # source file rather than restating it in the derivation.
+          projectVersion = builtins.head (
+            builtins.match ".*__version__ = \"([^\"]+)\".*"
+              (builtins.readFile ./src/subsmith/__init__.py)
+          );
           # nixpkgs av is 19, which pyproject forbids because faster-whisper 1.2.1
           # passes metadata_errors, an argument av 19 removed; pin the last compatible release.
           av = python.pkgs.av.overridePythonAttrs (old: {
@@ -25,7 +31,7 @@
           faster-whisper = python.pkgs.faster-whisper.override { av = av; };
           subsmith = python.pkgs.buildPythonApplication {
             pname = "subsmith";
-            version = "0.0.0";
+            version = projectVersion;
             pyproject = true;
             src = ./.;
 

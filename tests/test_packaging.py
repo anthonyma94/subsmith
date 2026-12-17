@@ -18,6 +18,7 @@ import subprocess
 import sys
 import time
 import tomllib
+import zipfile
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -642,13 +643,17 @@ def test_ffmpeg_bundle_verifier_reports_a_binary_that_cannot_report_its_build(
 
 def test_nix_flake_dependencies_match_pyproject_and_pin_av_below_19() -> None:
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    project_version = pyproject["project"]["version"]
+    project = pyproject["project"]
     flake = (ROOT / "flake.nix").read_text(encoding="utf-8")
 
-    assert __version__ == project_version
+    # The version is dynamic and hatchling reads the package literal; a static version key
+    # in pyproject would make the wheel metadata disagree with `subsmith-cli --version`.
+    assert "version" not in project
+    assert project["dynamic"] == ["version"]
+    assert pyproject["tool"]["hatch"]["version"]["path"] == "src/subsmith/__init__.py"
+
     assert "python.pkgs.buildPythonApplication" in flake
     assert "pyproject = true;" in flake
-    assert f'version = "{project_version}";' in flake
     assert "src = ./.;" in flake
     assert "build-system = [ python.pkgs.hatchling ];" in flake
     assert "wrapProgram $out/bin/subsmith-cli" in flake
@@ -656,6 +661,13 @@ def test_nix_flake_dependencies_match_pyproject_and_pin_av_below_19() -> None:
     assert "default = subsmith;" in flake
     assert "packages = forAllSystems packageFor;" in flake
     assert "PyQt" not in flake
+
+    # The derivation takes its version from the package file, not a literal restated here.
+    assert "builtins.readFile ./src/subsmith/__init__.py" in flake
+    assert 'builtins.match ".*__version__ = ' in flake
+    derivation = flake.split("buildPythonApplication", 1)[1].split("postInstall", 1)[0]
+    assert 'version = "' not in derivation
+    assert "version = projectVersion;" in derivation
 
     declared = {
         re.split(r"[<>=!~ ]", dependency.strip())[0].lower()
@@ -667,12 +679,45 @@ def test_nix_flake_dependencies_match_pyproject_and_pin_av_below_19() -> None:
     assert declared <= flake_dependencies, sorted(declared - flake_dependencies)
 
     av_override = re.search(
-        r"av = python\.pkgs\.av\.overridePythonAttrs \(.*?version = \"(\d+)\.",
-        flake,
-        re.DOTALL,
+        r"av = python\.pkgs\.av\.overridePythonAttrs \(.*?version = \"(\d+)\.", flake, re.DOTALL
     )
     assert av_override is not None
     assert int(av_override.group(1)) < 19
+
+
+def test_wheel_metadata_version_follows_the_package_literal(tmp_path: Path) -> None:
+    """Build a wheel from a tree whose package literal differs; METADATA must match it."""
+    tree = tmp_path / "tree"
+    (tree / "src").mkdir(parents=True)
+    shutil.copy2(ROOT / "pyproject.toml", tree / "pyproject.toml")
+    shutil.copy2(ROOT / "README.md", tree / "README.md")
+    shutil.copy2(ROOT / "models.lock", tree / "models.lock")
+    shutil.copytree(ROOT / "src" / "subsmith", tree / "src" / "subsmith")
+    init = tree / "src" / "subsmith" / "__init__.py"
+    literal = f'__version__ = "{__version__}"'
+    text = init.read_text(encoding="utf-8")
+    assert literal in text, "the package literal must be an assignment the backend can read"
+    probe = "9.9.9"
+    init.write_text(text.replace(literal, f'__version__ = "{probe}"', 1), encoding="utf-8")
+
+    dist = tmp_path / "dist"
+    completed = subprocess.run(
+        [sys.executable, "-m", "hatchling", "build", "-t", "wheel", "-d", str(dist)],
+        cwd=tree,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, f"{completed.stdout}\n{completed.stderr}"
+    wheels = list(dist.glob("*.whl"))
+    assert len(wheels) == 1, completed.stdout
+
+    with zipfile.ZipFile(wheels[0]) as wheel:
+        names = [name for name in wheel.namelist() if name.endswith(".dist-info/METADATA")]
+        assert len(names) == 1, names
+        metadata = wheel.read(names[0]).decode("utf-8")
+    versions = [line for line in metadata.splitlines() if line.startswith("Version: ")]
+    assert versions == [f"Version: {probe}"], metadata
 
 
 def test_nix_flake_exports_a_nixos_module_that_installs_the_package() -> None:

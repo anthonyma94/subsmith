@@ -5,6 +5,8 @@ import re
 import tomllib
 from pathlib import Path
 
+from subsmith import __version__
+
 ROOT = Path(__file__).resolve().parents[1]
 
 REQUIRED = (
@@ -36,9 +38,7 @@ SEMVER = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
 
 
 def test_version_is_semver() -> None:
-    data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    version = data["project"]["version"]
-    assert SEMVER.match(version), f"version {version!r} is not SemVer"
+    assert SEMVER.match(__version__), f"version {__version__!r} is not SemVer"
 
 
 def test_commit_hook_is_versioned_and_installable() -> None:

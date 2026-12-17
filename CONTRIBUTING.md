@@ -54,7 +54,8 @@ type(scope)!: description
 `scripts/install-hooks.sh` points the clone at `.githooks/`, which rejects a subject that
 does not match the format. Hooks are per clone, so run it once.
 
-Version policy: the version lives in `pyproject.toml` and is tagged `vX.Y.Z`. Before 1.0,
+Version policy: the version lives in the package as `__version__` in
+`src/subsmith/__init__.py` and is tagged `vX.Y.Z`. Before 1.0,
 a breaking change moves the minor version, because the public surface is not promised yet.
 Every release note is generated from the commits between tags; the release process lands
 with packaging (milestone M4).
