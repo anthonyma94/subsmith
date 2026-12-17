@@ -42,6 +42,7 @@
               python.pkgs.pydantic-settings
               python.pkgs.platformdirs
               python.pkgs.tomlkit
+              python.pkgs.watchdog
             ];
 
             nativeBuildInputs = [ pkgs.makeWrapper ];
