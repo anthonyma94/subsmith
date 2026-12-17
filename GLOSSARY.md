@@ -336,8 +336,9 @@ Where: `src/subsmith/languages/profile.py` (`LanguagePair`),
 
 ## language profile
 
-The module that holds what differs per language: prompt fragments, cue numbers, the codes a
-container writes, and the credit rule for on-screen cards. There is one Python module per
+The module that holds what differs per language: prompt fragments, cue numbers, the writing
+system its `script` slot declares, the codes a container writes, and the credit rule for
+on-screen cards. There is one Python module per
 language under `src/subsmith/languages/profiles/`, named by its canonical BCP 47 tag with
 the hyphen written as an underscore, and the registry refuses a module whose name disagrees
 with the tag it declares. A stage whose rules differ per language reads a slot from the
@@ -582,6 +583,19 @@ language's cue policy.
 
 Where: `src/subsmith/pipeline/types.py` (`MAX_BLOCK_LINES`, `MAX_GRAPHICS_LINES`,
 `MAX_DIALOGUE_LINES`)
+
+## script
+
+A writing system a language profile declares as a name and inclusive Unicode code point
+ranges, so a stage that classifies text by script reads the profile's `script` slot instead
+of holding ranges of its own. `covers` looks at letters only, so digits, spaces and
+punctuation are neither evidence for nor against the script, and it is true when the text
+has at least one letter and every letter falls in one of the ranges. Two profiles whose
+scripts are equal cannot be told apart by script, which the burned-in caption check reports
+as ambiguous.
+
+Where: `src/subsmith/languages/script.py` (`Script`, `LATIN`, `HANGUL`),
+`src/subsmith/languages/profile.py` (`LanguageProfile`)
 
 ## seam
 
