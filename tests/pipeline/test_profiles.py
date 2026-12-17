@@ -20,6 +20,7 @@ from subsmith.languages.profile import (
     require_role_fragments,
 )
 from subsmith.languages.profiles._defaults import CUE_DEFAULTS
+from subsmith.languages.script import LATIN
 from subsmith.languages.tags import Tag
 
 WORDS = ("Photo", "Credit")
@@ -41,6 +42,7 @@ def make_profile(
         prompt=PromptRules(source_rules=source_rules, target_rules=target_rules),
         cue=cue or CUE_DEFAULTS,
         codes=codes or Codes(),
+        script=LATIN,
         attribution=attribution,
         onscreen=OnscreenOcr(recognisers=()),
     )
@@ -69,6 +71,7 @@ def test_an_unknown_field_is_refused() -> None:
             prompt=PromptRules(),
             cue=CUE_DEFAULTS,
             codes=Codes(),
+            script=LATIN,
             attribution=None,
             onscreen=OnscreenOcr(recognisers=()),
             colour="blue",  # type: ignore[call-arg]  # the refusal is the point
@@ -84,6 +87,20 @@ def test_an_omitted_attribution_slot_is_refused() -> None:
             prompt=PromptRules(),
             cue=CUE_DEFAULTS,
             codes=Codes(),
+            script=LATIN,
+            onscreen=OnscreenOcr(recognisers=()),
+        )
+
+
+def test_an_omitted_script_slot_is_refused() -> None:
+    with pytest.raises(ValidationError, match="script"):
+        LanguageProfile(  # type: ignore[call-arg]  # the omission is the point
+            tag=Tag("aa"),
+            name="Source",
+            prompt=PromptRules(),
+            cue=CUE_DEFAULTS,
+            codes=Codes(),
+            attribution=None,
             onscreen=OnscreenOcr(recognisers=()),
         )
 

@@ -17,6 +17,7 @@ import pytest
 from subsmith.languages.profile import Codes, LanguageProfile, OnscreenOcr, PromptRules
 from subsmith.languages.profiles import REGISTRY
 from subsmith.languages.profiles._defaults import CUE_DEFAULTS
+from subsmith.languages.script import LATIN
 from subsmith.languages.tags import Tag
 from subsmith.pipeline.types import Probe, Stream
 from subsmith.watch.skip import Decision, decide
@@ -29,6 +30,7 @@ PT_BR = LanguageProfile(
     prompt=PromptRules(),
     cue=CUE_DEFAULTS,
     codes=Codes(aliases=("pob", "por", "por-pt")),
+    script=LATIN,
     attribution=None,
     onscreen=OnscreenOcr(recognisers=()),
 )

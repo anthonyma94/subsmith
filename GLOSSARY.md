@@ -56,6 +56,20 @@ silence would destroy the mapping back to the original timeline. `ingest` writes
 
 Where: `src/subsmith/pipeline/ingest.py`
 
+## burned-in captions
+
+Text rendered permanently into the picture, checked only after the sidecar and
+embedded-track checks miss. The check samples every `sample_interval_s` capped at
+`max_samples` and spread from the video's start to its end, hands only the lower band of
+each frame to the target's OCR engine, and counts sampled frames carrying a line in the
+target profile's script; the target is skipped when that share reaches `min_coverage`. A
+source and target that share a script reports `burned_in_ambiguous` and generates, with
+`detect` set to false the check reports it was off and generates, and five consecutive
+OCR failures on one file report `burned_in_unavailable` and generate.
+
+Where: `src/subsmith/watch/burned.py` (`BurnedInChecker`, `BurnedInVerdict`),
+`src/subsmith/languages/script.py` (`Script`), `src/subsmith/watch/loop.py` (`WatchLoop`)
+
 ## card
 
 One piece of on-screen text held over time, either a graphic or an attribution. Identical
@@ -322,8 +336,9 @@ Where: `src/subsmith/languages/profile.py` (`LanguagePair`),
 
 ## language profile
 
-The module that holds what differs per language: prompt fragments, cue numbers, the codes a
-container writes, and the credit rule for on-screen cards. There is one Python module per
+The module that holds what differs per language: prompt fragments, cue numbers, the writing
+system its `script` slot declares, the codes a container writes, and the credit rule for
+on-screen cards. There is one Python module per
 language under `src/subsmith/languages/profiles/`, named by its canonical BCP 47 tag with
 the hyphen written as an underscore, and the registry refuses a module whose name disagrees
 with the tag it declares. A stage whose rules differ per language reads a slot from the
@@ -569,6 +584,19 @@ language's cue policy.
 Where: `src/subsmith/pipeline/types.py` (`MAX_BLOCK_LINES`, `MAX_GRAPHICS_LINES`,
 `MAX_DIALOGUE_LINES`)
 
+## script
+
+A writing system a language profile declares as a name and inclusive Unicode code point
+ranges, so a stage that classifies text by script reads the profile's `script` slot instead
+of holding ranges of its own. `covers` looks at letters only, so digits, spaces and
+punctuation are neither evidence for nor against the script, and it is true when the text
+has at least one letter and every letter falls in one of the ranges. Two profiles whose
+scripts are equal cannot be told apart by script, which the burned-in caption check reports
+as ambiguous.
+
+Where: `src/subsmith/languages/script.py` (`Script`, `LATIN`, `HANGUL`),
+`src/subsmith/languages/profile.py` (`LanguageProfile`)
+
 ## seam
 
 A protocol that keeps a heavy dependency out of the default test suite: the transcriber, the
@@ -623,7 +651,8 @@ Where: `src/subsmith/watch/skip.py` (`_marker_of`, `SIDECAR_SUFFIXES`, `SIDECAR_
 The answer to whether a requested target language already exists for a video, read per
 target in cost order from a sidecar, a sidecar in a subtitle folder, then an embedded
 subtitle track whose marker resolves to the target, with forced and commentary tracks
-refused. A found target is not generated again, the `missing` list names the rest, and a
+refused, and in `watch`, after those miss, burned-in captions in the target's script. A
+found target is not generated again, the `missing` list names the rest, and a
 skip line carries the raw marker read and the tag it resolved to; `force` names every target
 as missing while keeping that evidence. A marker that names the language without the region
 a target requires is a near miss, kept in `near_misses` and not a skip; `watch` applies the

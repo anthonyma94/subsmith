@@ -22,6 +22,7 @@ from subsmith.languages.profile import (
 )
 from subsmith.languages.profiles import REGISTRY, LanguageRegistry, load_pair
 from subsmith.languages.profiles._defaults import CUE_DEFAULTS
+from subsmith.languages.script import LATIN
 from subsmith.languages.tags import Tag
 
 SHIPPED = tuple(module.__name__.rsplit(".", 1)[-1] for module in profile_package.MODULES)
@@ -41,6 +42,7 @@ def make_profile(
         prompt=PromptRules(source_rules=source_rules, target_rules=target_rules),
         cue=CUE_DEFAULTS,
         codes=Codes(aliases=aliases),
+        script=LATIN,
         attribution=None,
         onscreen=OnscreenOcr(recognisers=()),
     )

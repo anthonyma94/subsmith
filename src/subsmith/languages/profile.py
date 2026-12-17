@@ -24,6 +24,7 @@ from pydantic import (
 )
 
 from subsmith.languages.attribution import Attribution
+from subsmith.languages.script import Script
 from subsmith.languages.tags import Tag
 
 PositiveInt = Annotated[int, Field(gt=0, strict=True)]
@@ -164,6 +165,9 @@ class LanguageProfile(BaseModel):
     prompt: PromptRules
     cue: CueSettings
     codes: Codes
+    # The writing system the language is written in, so a stage that classifies text by
+    # script reads it here instead of holding script ranges of its own.
+    script: Script
     # Behaviour slots. A stage whose rules differ per language reads its slot here, and the
     # slot is required: a language states its rule, or states that it has none. A default
     # would let a new language forget the slot and silently lose the rule.

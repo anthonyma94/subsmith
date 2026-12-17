@@ -9,6 +9,7 @@ file, target filtering, stopping on SIGTERM and the per-root lock.
 from __future__ import annotations
 
 import errno
+import importlib
 import json
 import os
 import signal
@@ -33,11 +34,14 @@ from subsmith.languages.profile import (
 )
 from subsmith.languages.profiles import REGISTRY
 from subsmith.languages.profiles._defaults import CUE_DEFAULTS
+from subsmith.languages.script import LATIN
 from subsmith.languages.tags import Tag
+from subsmith.onscreen.types import Box, Fragment, Frame
 from subsmith.paths import AppPaths, app_paths
 from subsmith.pipeline.types import JobConfig, Probe
 from subsmith.settings import DEFAULT_SETTINGS, Settings, load_settings
 from subsmith.watch import state as watch_state
+from subsmith.watch.burned import BurnedInVerdict
 from subsmith.watch.loop import (
     WINDOWS_CREATE_NEW_PROCESS_GROUP,
     ChildOutcome,
@@ -95,6 +99,7 @@ def target_profile(tag: str) -> LanguageProfile:
         prompt=PromptRules(target_rules="Write the line plainly."),
         cue=CUE_DEFAULTS,
         codes=Codes(),
+        script=LATIN,
         attribution=None,
         onscreen=OnscreenOcr(recognisers=()),
     )
@@ -292,6 +297,12 @@ def no_probe(_video: Path) -> Probe:
     return Probe(container="matroska", duration_ms=120_000, streams=())
 
 
+def no_burned_in(video: Path, probe: Probe | None, target: LanguageProfile) -> BurnedInVerdict:
+    """A burned-in check that finds no captions, so loop tests stay off OCR and models."""
+    del probe
+    return BurnedInVerdict(video=video, target=target, verdict="burned_in", skip=False)
+
+
 def build_loop(
     paths: AppPaths,
     settings: Settings,
@@ -301,6 +312,7 @@ def build_loop(
     launcher: RecordingLauncher | None = None,
     observer_factory: Callable[[Sequence[Path]], Any] | None = None,
     prober: Callable[[Path], Probe | None] | None = None,
+    burned_in: Callable[[Path, Probe | None, LanguageProfile], BurnedInVerdict] | None = None,
     clock: FakeClock | None = None,
     retry_backoff_s: float = 0.0,
     warnings: list[str] | None = None,
@@ -316,6 +328,7 @@ def build_loop(
         launcher=launcher or RecordingLauncher(),
         prober=prober or no_probe,
         observer_factory=observer_factory,
+        burned_in=burned_in or no_burned_in,
         clock=clock or FakeClock(),
         retry_backoff_s=retry_backoff_s,
         stop_grace_s=0.01,
@@ -1192,6 +1205,7 @@ def test_sigterm_stops_the_loop_kills_the_child_and_leaves_the_job_resumable(
         targets=[EN],
         launcher=launcher,
         prober=no_probe,
+        burned_in=no_burned_in,
         clock=FakeClock(),
         stop_grace_s=0.01,
     )
@@ -1233,6 +1247,113 @@ def test_a_second_watcher_on_the_same_root_refuses_naming_the_root_and_lock(
     assert code == 4
     assert str(root.resolve()) in captured.err
     assert str(lock_path) in captured.err
+
+
+# --- the default burned-in checker: missing OCR models and the real wiring -----------
+
+
+def test_the_default_burned_in_checker_maps_missing_ocr_models_to_exit_four(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A missing target OCR model stops watch with exit 4 and the install command.
+
+    The loop builds its own burned-in checker here, so the target's OCR engine is looked
+    up in the home's empty models directory and the model error has to surface as one
+    stderr line with exit 4 rather than escape as a traceback.
+    """
+    root = tmp_path / "tv"
+    root.mkdir()
+    write_video(root / "show.mkv")
+    paths, settings = write_home(tmp_path, include=root)
+    launcher = RecordingLauncher()
+    loop = WatchLoop(
+        settings=settings,
+        include=[str(root)],
+        paths=paths,
+        source=KO,
+        targets=[EN],
+        launcher=launcher,
+        prober=no_probe,
+        clock=FakeClock(),
+        stop_grace_s=0.01,
+        warn=lambda message: None,
+        emit=lambda line: None,
+    )
+
+    code = loop.run(max_iterations=8)
+
+    captured = capsys.readouterr()
+    assert code == 4
+    assert launcher.argvs == []
+    assert "Traceback" not in captured.err
+    assert str(paths.models) in captured.err
+    assert "subsmith-cli models install --lang en" in captured.err
+
+
+def test_the_default_burned_in_checker_builds_the_target_ocr_and_skips_on_coverage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without an injected checker the loop builds the real one and applies its skip.
+
+    Only the OCR engine factory and the frame source are swapped: the real checker, its
+    target lookup (no download allowed) and its coverage verdict are what run.
+    """
+    root = tmp_path / "tv"
+    root.mkdir()
+    write_video(root / "show.mkv")
+    paths, settings = write_home(tmp_path, include=root)
+    engines: list[tuple[str, Path | None, bool]] = []
+
+    class FakeFrames:
+        def __init__(self, video: Path) -> None:
+            del video
+
+        def frame_at(self, time_ms: int) -> Frame:
+            return Frame(time_ms=time_ms, width=4, height=4, pixels=bytes(4 * 4 * 3))
+
+    class FakeEngine:
+        provider = "fake"
+
+        def read(self, frame: Frame) -> tuple[Fragment, ...]:
+            del frame
+            box = Box(x=0, y=0, width=1, height=1)
+            return (Fragment(text="Hello", confidence=0.9, box=box),)
+
+    class FakeOcr:
+        @staticmethod
+        def for_language(
+            language: str, *, directory: Path | None = None, allow_download: bool = True
+        ) -> FakeEngine:
+            engines.append((language, directory, allow_download))
+            return FakeEngine()
+
+    loop_module = importlib.import_module("subsmith.watch.loop")
+    monkeypatch.setattr(loop_module, "FfmpegFrameSource", FakeFrames)
+    monkeypatch.setattr(loop_module, "OnnxOcrEngine", FakeOcr)
+    launcher = RecordingLauncher()
+    emits: list[str] = []
+    loop = WatchLoop(
+        settings=settings,
+        include=[str(root)],
+        paths=paths,
+        source=KO,
+        targets=[EN],
+        launcher=launcher,
+        prober=no_probe,
+        clock=FakeClock(),
+        stop_grace_s=0.01,
+        warn=lambda message: None,
+        emit=emits.append,
+    )
+
+    code = loop.run(max_iterations=8)
+
+    assert code == 0
+    assert engines == [("en", paths.models, False)]
+    assert launcher.argvs == []
+    skips = [line for line in emits if line.startswith("skip ")]
+    assert len(skips) == 1
+    assert "burned_in coverage=1.00" in skips[0]
 
 
 # --- the real child command: runnable entry point, parent home, real observer defaults ----
@@ -1328,6 +1449,7 @@ def test_default_auto_mode_starts_a_real_observer_with_shipped_settings(
         source=KO,
         targets=[EN],
         prober=no_probe,
+        burned_in=no_burned_in,
         stop_grace_s=0.01,
         warn=lambda message: None,
         emit=lambda line: None,
@@ -1495,6 +1617,7 @@ def test_sigterm_while_idle_in_auto_mode_stops_promptly(tmp_path: Path) -> None:
         source=KO,
         targets=[EN],
         prober=no_probe,
+        burned_in=no_burned_in,
         observer_factory=lambda roots: SlowObserver(),
         stop_grace_s=0.01,
         warn=lambda message: None,
