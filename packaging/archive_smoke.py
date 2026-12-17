@@ -9,14 +9,18 @@ directory resumes after recognition and translates one segment through a local
 OpenAI-compatible stub endpoint. That path imports the OpenAI SDK from inside the bundle
 and fails if the SDK was not collected.
 
-The bundled ffmpeg is replaced with a stub that answers `-buildconf` and ffprobe, so the
-build needs neither a real ffmpeg build nor a model weight. Requires PyInstaller and the
-project's dependencies in the Python that runs it; CI installs both before calling.
+The extracted executable runs with every Python interpreter removed from PATH and with the
+platform user directories pointed at a scratch tree, so the smoke covers the desktop
+promise that the archive carries its own interpreter and writes its settings under the
+platform root. On Windows the ffmpeg and ffprobe stubs are compiled into real executables
+with PyInstaller, because the POSIX shell stubs cannot run there. Requires PyInstaller and
+the project's dependencies in the Python that runs it; CI installs both before calling.
 """
 
 import hashlib
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -24,6 +28,7 @@ import tarfile
 import tempfile
 import threading
 import wave
+import zipfile
 from collections.abc import Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -31,10 +36,15 @@ from typing import Any, ClassVar
 
 ROOT = Path(__file__).resolve().parents[1]
 LINUX_ARCHIVE = "subsmith-linux-x64.tar.gz"
+WINDOWS_ARCHIVE = "subsmith-windows-x64.zip"
 SAMPLE_RATE_HZ = 16_000
 SEGMENT_TEXT = "안녕하세요"
 TRANSLATION = "Hello from the archive smoke"
 REPLY = json.dumps({"1": TRANSLATION}, ensure_ascii=False)
+BUILDCONF = (
+    "configuration: --disable-gpl --disable-version3 --disable-nonfree"
+    " --disable-libx264 --disable-libx265"
+)
 
 PROBE_PAYLOAD: dict[str, Any] = {
     "format": {
@@ -54,10 +64,73 @@ PROBE_PAYLOAD: dict[str, Any] = {
     ],
 }
 
+WINDOWS_STUB_SOURCE = '''"""Stand-in ffmpeg and ffprobe executables for the archive smoke."""
+import json
+import sys
+from pathlib import Path
 
-def write_stub_ffmpeg(directory: Path) -> None:
-    """Two executable POSIX scripts: ffmpeg answers -buildconf, ffprobe prints one probe."""
+BUILDCONF = {buildconf!r}
+PROBE = {probe!r}
+
+if Path(sys.argv[0]).stem.lower().startswith("ffprobe"):
+    print(json.dumps(PROBE))
+    raise SystemExit(0)
+if sys.argv[1:] == ["-buildconf"]:
+    print(BUILDCONF)
+    raise SystemExit(0)
+print("archive_smoke: the ffmpeg stub only answers -buildconf", file=sys.stderr)
+raise SystemExit(1)
+'''
+
+
+def run(command: Sequence[str], *, env: dict[str, str], cwd: Path | None = None) -> None:
+    completed = subprocess.run(
+        list(command), cwd=cwd, env=env, capture_output=True, text=True, check=False
+    )
+    if completed.returncode != 0:
+        raise AssertionError(
+            f"{' '.join(command)} exited {completed.returncode}\n"
+            f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"
+        )
+
+
+def archive_name() -> str:
+    """The release archive name for the platform this script runs on."""
+    return WINDOWS_ARCHIVE if sys.platform == "win32" else LINUX_ARCHIVE
+
+
+def executable_name() -> str:
+    """The shipped executable's file name on this platform."""
+    return "subsmith-cli.exe" if sys.platform == "win32" else "subsmith-cli"
+
+
+def python_free_path(path: str) -> str:
+    """Drop every PATH entry that provides a Python interpreter."""
+    kept: list[str] = []
+    for entry in path.split(os.pathsep):
+        if not entry:
+            continue
+        directory = Path(entry)
+        try:
+            children = list(directory.iterdir()) if directory.is_dir() else []
+        except OSError:
+            children = []
+        provides_python = any(
+            child.is_file() and child.name.lower().startswith(("python", "pythonw"))
+            for child in children
+        )
+        if provides_python:
+            continue
+        kept.append(entry)
+    return os.pathsep.join(kept)
+
+
+def write_stub_ffmpeg(directory: Path, work: Path) -> None:
+    """Stand-ins for ffmpeg and ffprobe: buildconf on demand and one probe payload."""
     directory.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        write_windows_stub_ffmpeg(directory, work)
+        return
     ffmpeg = directory / "ffmpeg"
     ffmpeg.write_text(
         "#!/usr/bin/env sh\n"
@@ -78,6 +151,42 @@ def write_stub_ffmpeg(directory: Path) -> None:
     )
     for script in (ffmpeg, ffprobe):
         script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def write_windows_stub_ffmpeg(directory: Path, work: Path) -> None:
+    """Build one native stub executable and copy it under the ffprobe name."""
+    script = work / "stub_ffmpeg.py"
+    script.write_text(
+        WINDOWS_STUB_SOURCE.format(buildconf=BUILDCONF, probe=PROBE_PAYLOAD),
+        encoding="utf-8",
+    )
+    build = work / "stub-build"
+    build.mkdir()
+    run(
+        [
+            sys.executable,
+            "-m",
+            "PyInstaller",
+            "--nologo",
+            "--onefile",
+            "--clean",
+            "--distpath",
+            str(directory),
+            "--workpath",
+            str(build / "work"),
+            "--specpath",
+            str(build),
+            "--name",
+            "ffmpeg",
+            str(script),
+        ],
+        env=dict(os.environ),
+        cwd=work,
+    )
+    ffmpeg = directory / "ffmpeg.exe"
+    if not ffmpeg.is_file():
+        raise AssertionError(f"PyInstaller did not build the ffmpeg stub at {ffmpeg}")
+    shutil.copy2(ffmpeg, directory / "ffprobe.exe")
 
 
 def write_fixture(work: Path) -> tuple[Path, Path]:
@@ -205,40 +314,66 @@ def point_settings_at_stub(settings: Path, base_url: str) -> None:
     settings.write_text(text, encoding="utf-8")
 
 
-def run(command: Sequence[str], *, env: dict[str, str], cwd: Path | None = None) -> None:
-    completed = subprocess.run(
-        list(command), cwd=cwd, env=env, capture_output=True, text=True, check=False
-    )
-    if completed.returncode != 0:
-        raise AssertionError(
-            f"{' '.join(command)} exited {completed.returncode}\n"
-            f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"
-        )
+def artifact_environment(work: Path, stubs: Path) -> tuple[dict[str, str], Path]:
+    """An environment with no Python installed, and the config root the platform picks.
+
+    The platform user directories point at a scratch tree, so `settings init` writes under
+    `work` and the smoke never touches the machine's own profile. The stubs directory stays
+    on PATH for the probe call; it holds no Python.
+    """
+    user = work / "user"
+    env = dict(os.environ)
+    for name in (
+        "PYTHONPATH",
+        "PYTHONHOME",
+        "PYTHONSTARTUP",
+        "PYTHONEXECUTABLE",
+        "VIRTUAL_ENV",
+        "CONDA_PREFIX",
+        "__PYVENV_LAUNCHER__",
+    ):
+        env.pop(name, None)
+    env["PATH"] = os.pathsep.join((str(stubs), python_free_path(env.get("PATH", ""))))
+    if sys.platform == "win32":
+        local = user / "LocalAppData"
+        roaming = user / "AppData"
+        env["WIN_PD_OVERRIDE_LOCAL_APPDATA"] = str(local)
+        env["WIN_PD_OVERRIDE_APPDATA"] = str(roaming)
+        env["LOCALAPPDATA"] = str(local)
+        env["APPDATA"] = str(roaming)
+        env["USERPROFILE"] = str(user)
+        config_root = local / "subsmith"
+    else:
+        env["HOME"] = str(user)
+        env["XDG_CONFIG_HOME"] = str(user / "config")
+        env["XDG_DATA_HOME"] = str(user / "data")
+        env["XDG_STATE_HOME"] = str(user / "state")
+        config_root = user / "config" / "subsmith"
+    for name in ("python", "python3", "python.exe", "python3.exe"):
+        found = shutil.which(name, path=env["PATH"])
+        if found is not None:
+            raise AssertionError(
+                f"{name} is still on PATH at {found}; the artifact must run on a machine "
+                "with no Python installed"
+            )
+    return env, config_root
 
 
 def smoke(binary: Path, work: Path) -> None:
-    home = work / "home"
-    video, job_file = write_fixture(work)
     stubs = work / "ffmpeg-bin"
-    env = dict(os.environ)
-    env["PATH"] = f"{stubs}{os.pathsep}{env.get('PATH', '')}"
-    env.pop("PYTHONPATH", None)
-    env.pop("PYTHONHOME", None)
+    env, config_root = artifact_environment(work, stubs)
+    video, job_file = write_fixture(work)
 
     version = subprocess.run(
-        [str(binary), "--home", str(home), "--version"],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
+        [str(binary), "--version"], env=env, capture_output=True, text=True, check=False
     )
     if version.returncode != 0 or not version.stdout.startswith("subsmith-cli "):
         raise AssertionError(f"--version failed: {version.stdout!r} {version.stderr!r}")
 
-    run([str(binary), "--home", str(home), "settings", "init"], env=env)
-    settings = home / "config" / "settings.toml"
+    run([str(binary), "settings", "init"], env=env, cwd=work)
+    settings = config_root / "settings.toml"
     if not settings.is_file():
-        raise AssertionError("settings init did not write config/settings.toml")
+        raise AssertionError(f"settings init did not write {settings}")
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), TranslationStub)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -246,8 +381,8 @@ def smoke(binary: Path, work: Path) -> None:
     try:
         host, port = server.server_address[:2]
         point_settings_at_stub(settings, f"http://{host}:{port}")
-        run([str(binary), "--home", str(home), "settings", "check"], env=env)
-        run([str(binary), "--home", str(home), "run", "--job", str(job_file)], env=env)
+        run([str(binary), "settings", "check"], env=env, cwd=work)
+        run([str(binary), "run", "--job", str(job_file)], env=env, cwd=work)
     finally:
         server.shutdown()
         server.server_close()
@@ -264,16 +399,27 @@ def smoke(binary: Path, work: Path) -> None:
         )
 
 
+def extract_archive(archive: Path, work: Path) -> Path:
+    """Extract the release archive and return the shipped executable's path."""
+    extracted = work / "extracted"
+    extracted.mkdir()
+    if archive.suffix == ".zip":
+        with zipfile.ZipFile(archive) as zipped:
+            zipped.extractall(extracted)
+    else:
+        with tarfile.open(archive, "r:gz") as tar:
+            tar.extractall(extracted, filter="fully_trusted")
+    binary = extracted / "subsmith-cli" / executable_name()
+    if not binary.is_file():
+        raise AssertionError(f"the archive does not carry {binary.relative_to(extracted)}")
+    return binary
+
+
 def main() -> int:
-    if sys.platform == "win32":
-        print(
-            "archive_smoke: the stub ffmpeg scripts are POSIX shell; run on Linux", file=sys.stderr
-        )
-        return 3
     with tempfile.TemporaryDirectory(prefix="subsmith-archive-smoke-") as temporary:
         work = Path(temporary)
         stubs = work / "ffmpeg-bin"
-        write_stub_ffmpeg(stubs)
+        write_stub_ffmpeg(stubs, work)
         dist = work / "dist"
         build_env = dict(os.environ)
         build_env["SUBSMITH_FFMPEG_DIR"] = str(stubs)
@@ -283,16 +429,10 @@ def main() -> int:
             env=build_env,
             cwd=ROOT,
         )
-        archive = dist / LINUX_ARCHIVE
+        archive = dist / archive_name()
         if not archive.is_file():
             raise AssertionError(f"build.py did not write {archive}")
-        extracted = work / "extracted"
-        extracted.mkdir()
-        with tarfile.open(archive, "r:gz") as tar:
-            tar.extractall(extracted, filter="fully_trusted")
-        binary = extracted / "subsmith-cli" / "subsmith-cli"
-        if not binary.is_file():
-            raise AssertionError(f"the archive does not carry {binary.relative_to(extracted)}")
+        binary = extract_archive(archive, work)
         print("archive_smoke: smoking the extracted archive")
         smoke(binary, work)
     print("archive_smoke: pass")

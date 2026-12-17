@@ -28,6 +28,8 @@ dev = [
     "mypy",
     "pytest",
     "pytest-qt",
+    # The desktop archive smoke test builds a real PyInstaller bundle.
+    "pyinstaller",
 ]
 
 [project.scripts]
