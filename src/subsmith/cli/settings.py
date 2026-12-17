@@ -21,6 +21,7 @@ from subsmith.settings import (
     Settings,
     SettingsError,
     load_settings,
+    settings_warnings,
     write_default,
 )
 
@@ -107,6 +108,8 @@ def main(
         if arguments.command == "show":
             print(render(settings, reveal=bool(arguments.reveal)))
         else:
+            for warning in settings_warnings(settings):
+                print(f"subsmith-cli: warning: {warning}", file=sys.stderr)
             print(f"{paths.settings}: ok")
         return 0
     except SettingsError as error:

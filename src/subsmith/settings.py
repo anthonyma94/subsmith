@@ -330,6 +330,18 @@ class Settings(BaseSettings):
         return (TomlConfigSettingsSource(settings_cls),)
 
 
+def settings_warnings(settings: Settings) -> tuple[str, ...]:
+    """Accepted combinations worth one warning; the settings are still written as asked."""
+    warnings: list[str] = []
+    if settings.output.name == "jellyfin" and settings.output.location == "subs_folder":
+        warnings.append(
+            'output.name = "jellyfin" with output.location = "subs_folder": Jellyfin\'s'
+            " documentation reads subtitles from the video's folder, not a Subs folder;"
+            " the files are written as asked"
+        )
+    return tuple(warnings)
+
+
 def load_settings(
     path: str | os.PathLike[str],
     *,
@@ -741,5 +753,6 @@ __all__ = [
     "SettingsError",
     "load_settings",
     "resolve_references",
+    "settings_warnings",
     "write_default",
 ]

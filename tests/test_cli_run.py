@@ -79,7 +79,7 @@ engine = "off"
 def write_home(
     tmp_path: Path,
     *,
-    format: str = "both",
+    format: str | None = "both",
     job_root: Path | None = None,
     engine: str = "off",
     name: str = "plex",
@@ -89,7 +89,9 @@ def write_home(
     home = tmp_path / "home"
     root = tmp_path / "jobs" if job_root is None else job_root
     text = SETTINGS.format(job_root=root)
-    if format != "both":
+    if format is None:
+        text = text.replace('format = "both"\n', "")
+    elif format != "both":
         text = text.replace('format = "both"', f'format = "{format}"')
     if engine != "off":
         text = text.replace('engine = "off"', f'engine = "{engine}"')
@@ -281,6 +283,19 @@ def test_the_format_setting_selects_which_deliverables_are_written(
     assert written == expected
 
 
+def test_the_format_setting_defaults_to_both_when_no_value_is_set(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path, format=None)
+    video = write_video(tmp_path)
+
+    code, _, err = run_cli(home, [str(video), "--source", "ko"], capsys)
+
+    assert code == 0, err
+    written = sorted(path.name for path in video.parent.glob("input.en.*"))
+    assert written == ["input.en.ass", "input.en.srt"]
+
+
 @pytest.mark.parametrize(
     ("name", "location", "expected"),
     [
@@ -289,6 +304,7 @@ def test_the_format_setting_selects_which_deliverables_are_written(
         ("iso", "same_dir", "input.eng.srt"),
         ("plain", "same_dir", "input.en.srt"),
         ("iso", "subs_folder", "Subs/input.eng.srt"),
+        ("jellyfin", "subs_folder", "Subs/input.en.srt"),
     ],
 )
 def test_the_name_and_location_settings_select_the_deliverable_path(
