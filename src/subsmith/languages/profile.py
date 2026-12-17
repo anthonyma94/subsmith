@@ -195,18 +195,27 @@ class LanguageProfile(BaseModel):
 
 @dataclass(frozen=True, slots=True)
 class LanguagePair:
-    """A source and a target that the pipeline may translate between."""
+    """A source and a target the pipeline runs between."""
 
     source: LanguageProfile
     target: LanguageProfile
 
+    @property
+    def translates(self) -> bool:
+        """Whether the target differs from the source, so a prompt is composed for it."""
+        return self.source.tag != self.target.tag
+
 
 def require_role_fragments(pair: LanguagePair) -> None:
-    """Refuse a pair whose source or target fragment is blank.
+    """Refuse a pair whose role fragment is blank, when that role composes a prompt.
 
-    An empty fragment would silently drop the language's rules from every prompt, so it is
-    refused when the pair is resolved rather than at the first request.
+    A same-language pair composes no prompt at all: the recognised text is already in the
+    target language, so neither role asks for a fragment. A cross-language pair still
+    needs the source's source fragment and the target's target fragment, which is what
+    keeps a source-only profile from serving as the target of another language.
     """
+    if not pair.translates:
+        return
     for profile, field, role in (
         (pair.source, "source_rules", "source"),
         (pair.target, "target_rules", "target"),

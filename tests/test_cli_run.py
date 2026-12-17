@@ -1901,3 +1901,54 @@ def test_a_run_probes_the_input_once(tmp_path: Path, capsys: pytest.CaptureFixtu
     stored = json.loads((job_dir / "probe.json").read_text(encoding="utf-8"))
     assert stored["device"] == "cpu"
     assert stored["model"] == "fake-whisper"
+
+
+# --- default wiring of the translation client ------------------------------------------
+
+
+def blank_api_key(home: Path) -> None:
+    settings = home / "config" / "settings.toml"
+    text = settings.read_text(encoding="utf-8")
+    assert 'api_key = "sk-test"' in text
+    settings.write_text(text.replace('api_key = "sk-test"', 'api_key = ""'), encoding="utf-8")
+
+
+def test_a_same_language_run_needs_no_translation_key(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    blank_api_key(home)
+    video = write_video(tmp_path)
+
+    code, out, err = run_cli(
+        home,
+        [str(video), "--source", "ko", "--target", "ko"],
+        capsys,
+        translator_for=None,
+    )
+
+    assert code == 0, err
+    korean = video.parent / "input.ko.srt"
+    assert korean.is_file()
+    assert (video.parent / "input.ko.ass").is_file()
+    assert f"wrote {korean}" in out
+    assert not (video.parent / "input.en.srt").exists()
+
+
+def test_a_cross_language_run_still_refuses_a_blank_translation_key(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    blank_api_key(home)
+    video = write_video(tmp_path)
+
+    code, _, err = run_cli(
+        home,
+        [str(video), "--source", "ko", "--target", "en"],
+        capsys,
+        translator_for=None,
+    )
+
+    assert code == 2
+    assert "api_key must not be blank" in err
+    assert not (video.parent / "input.en.srt").exists()

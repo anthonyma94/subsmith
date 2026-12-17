@@ -5,12 +5,14 @@ and bundles is an LGPL build with no x264, x265 or other GPL-only component. Thi
 reads the binary's own configure line and refuses a GPL or non-free flag.
 
 The bundle also carries PyAV, the `av` wheel faster-whisper imports to decode audio. That
-wheel ships its own libavcodec with libx264 and libx265 as DT_NEEDED entries in its
-av.libs directory, and `import av` fails when those two files are removed, so the archive
-redistributes them under the wheel's auditwheel-hashed names. They are the only GPL-only
-libraries the bundle walk allows: the walk accepts them inside an av.libs directory and as
-the duplicate PyInstaller places beside it when that duplicate matches the wheel's file.
-Every other GPL-prefixed library is refused, hashed or not.
+wheel ships its own libavcodec with libx264 and libx265 as dependencies in its av.libs
+directory, and `import av` fails when those two files are removed, so the archive
+redistributes them under the hashed names the PyPI wheel uses. The Linux and Windows
+wheels of the pinned av 18.1.1 release name those files differently, and both pairs are
+pinned below. They are the only GPL-only libraries the bundle walk allows: the walk accepts
+them inside an av.libs directory and as the duplicate PyInstaller places beside it when
+that duplicate matches the wheel's file. Every other GPL-prefixed library is refused,
+hashed or not.
 """
 
 import hashlib
@@ -37,13 +39,15 @@ FORBIDDEN_LIBRARY_PREFIXES: tuple[str, ...] = (
     "libxavs2",
     "libdavs2",
 )
-# Auditwheel renames the shared libraries inside the wheel with an eight-hex-digit hash,
-# and the names change when the wheel is rebuilt, so these are the exact files the pinned
-# av 18.1.1 wheel installs. A new av release makes the walk refuse the renamed files until
-# the names are verified and updated here.
+# Auditwheel renames the shared libraries inside the Linux wheel with an eight-hex-digit
+# hash, and the Windows wheel builder names its DLLs with a different hash, so these are
+# the exact files the pinned av 18.1.1 wheels install on each platform. A new av release
+# makes the walk refuse the renamed files until the names are verified and updated here.
 PYAV_WHEEL_GPL_LIBRARIES: tuple[str, ...] = (
     "libx264-3d1f6fe9.so.165",
     "libx265-8033038c.so.217",
+    "libx264-165-fa4704cd96c1cfad651b35f85fcc2ee4.dll",
+    "libx265-02d87303439643618a5478d59627aaf7.dll",
 )
 PYAV_WHEEL_LIBRARY_DIRECTORY = "av.libs"
 Runner = Callable[[Sequence[str]], tuple[int, str, str]]

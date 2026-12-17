@@ -446,6 +446,8 @@ def test_languages_lists_the_source_target_pairs_this_build_can_run(
 
     assert code == 0, err
     assert "ko -> en" in out
+    assert "ko -> ko" in out
+    assert "en -> en" in out
     assert "en -> ko" not in out
 
 
@@ -458,17 +460,18 @@ def test_languages_filters_to_one_usable_target(capsys: pytest.CaptureFixture[st
 
     assert code == 0, err
     assert "ko -> en" in out
+    assert "en -> en" in out
     assert "ko -> de" not in out
 
 
-def test_languages_refuses_a_profile_that_cannot_be_a_target_naming_the_tag(
+def test_languages_lists_a_source_only_profile_as_a_target_of_itself(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    code, _, err = invoke(["languages", "ko"], capsys)
+    code, out, err = invoke(["languages", "ko"], capsys)
 
-    assert code == 2
-    assert "ko" in err
-    assert "target" in err
+    assert code == 0, err
+    assert "ko -> ko" in out
+    assert "en -> ko" not in out
 
 
 def test_languages_refuses_an_unknown_target_naming_the_tag(
@@ -700,7 +703,9 @@ def test_watch_refuses_a_profile_that_cannot_be_the_source_naming_the_flag(
     path = home / "config" / "settings.toml"
     text = path.read_text(encoding="utf-8")
     path.write_text(
-        text.replace("[watch]\n", f'[watch]\ninclude = ["{media.as_posix()}"]\n'),
+        text.replace("[watch]\n", f'[watch]\ninclude = ["{media.as_posix()}"]\n').replace(
+            'target_languages = ["en"]', 'target_languages = ["ko"]'
+        ),
         encoding="utf-8",
     )
 

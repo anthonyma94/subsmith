@@ -1,9 +1,10 @@
 """`subsmith-cli languages`: the source-target pairs this build can run.
 
-A pair is runnable when the source profile supplies `prompt.source_rules` and the target
-supplies `prompt.target_rules`, which is the same pair check a run performs before it
-starts. Naming a target filters the list to pairs into that target; a tag with no shipped
-profile, or a profile that cannot be a target, exits 2 with the tag in the message.
+A cross-language pair is runnable when the source profile supplies `prompt.source_rules`
+and the target supplies `prompt.target_rules`, which is the same pair check a run performs
+before it starts. A same-language pair composes no prompt, so it is runnable without either
+fragment and a source-only profile appears as the target of itself. Naming a target filters
+the list to pairs into that target; an unknown tag exits 2 with the tag in the message.
 """
 
 import argparse
@@ -31,10 +32,6 @@ def runnable_pairs(
             target = registry.profile(target_tag)
         except ProfileError as error:
             raise LanguagesError(str(error)) from error
-        if not target.prompt.target_rules.strip():
-            raise LanguagesError(
-                f"{target.tag} has no prompt.target_rules, so it cannot be the target"
-            )
     pairs: list[tuple[LanguageProfile, LanguageProfile]] = []
     for source in profiles:
         candidates = [target] if target is not None else profiles

@@ -231,3 +231,18 @@ def test_a_pair_with_both_fragments_is_accepted() -> None:
     target = make_profile("bb", source_rules="", target_rules="Write English.")
 
     require_role_fragments(LanguagePair(source=source, target=target))
+
+
+def test_a_same_language_pair_resolves_a_profile_carrying_neither_fragment() -> None:
+    """No prompt is composed for a same-language pair, so neither role asks for one."""
+    profile = make_profile("aa", source_rules="", target_rules="")
+
+    require_role_fragments(LanguagePair(source=profile, target=profile))
+
+
+def test_a_source_only_profile_is_still_refused_as_the_target_of_another_language() -> None:
+    source = make_profile("aa", source_rules="Keep honorifics.", target_rules="")
+    target = make_profile("bb", source_rules="Write Korean.", target_rules="")
+
+    with pytest.raises(ProfileError, match=r"bb has no prompt\.target_rules"):
+        require_role_fragments(LanguagePair(source=source, target=target))
