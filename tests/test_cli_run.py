@@ -1628,6 +1628,32 @@ def test_json_run_never_generates_by_default_and_emits_one_json_skip_event(
     assert not (tmp_path / "input.en.srt").exists()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal delivery")
+def test_a_sigint_during_the_preflight_probe_of_a_skipped_video_exits_130(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class InterruptingEmbedded(EmbeddedTrackRunner):
+        def run(self, argv: Sequence[str]) -> Any:
+            if argv[0] == "ffprobe":
+                os.kill(os.getpid(), signal.SIGINT)
+            return super().run(argv)
+
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    monkeypatch.setattr(subsmith.cli.run, "_is_terminal", lambda: False)
+    refuse_a_prompt(monkeypatch)
+
+    code, out, err = run_cli(
+        home, [str(video), "--source", "ko", "--json"], capsys, runner=InterruptingEmbedded()
+    )
+
+    assert code == 130
+    assert "interrupted" in err
+    assert out == ""
+    assert "Traceback" not in err
+    assert not (tmp_path / "jobs").exists()
+
+
 @pytest.mark.parametrize("terminal", [True, False])
 def test_regenerate_runs_the_usual_workflow_without_asking(
     tmp_path: Path,

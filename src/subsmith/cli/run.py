@@ -590,6 +590,10 @@ def _run(
         for target in target_profiles:
             require_role_fragments(LanguagePair(source=source_profile, target=target))
         check = _embedded_matches(job, target_profiles, runner=runner)
+        # The pre-flight probe runs outside the pipeline, so its pending interrupt is
+        # checked here: the skip branches below leave the loop without reaching the
+        # job-boundary check, and a skipped video must still exit 130 when interrupted.
+        interrupts.check()
         if check.matches and not options.regenerate:
             if not options.json and _is_terminal():
                 if not _ask_generate(job.input_path, check.matches):
