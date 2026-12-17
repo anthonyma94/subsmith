@@ -23,7 +23,8 @@ from typing import Any
 import pytest
 
 from subsmith.languages import load_pair
-from subsmith.languages.profile import CueSettings, LanguagePair
+from subsmith.languages.profile import CueSettings, LanguagePair, LanguageProfile
+from subsmith.languages.tags import Tag
 from subsmith.onscreen import OnscreenError, OnscreenStage, translated_cards
 from subsmith.paths import JobLock
 from subsmith.pipeline.glossary import (
@@ -1194,6 +1195,66 @@ def test_the_cue_policy_a_job_uses_is_the_target_s(source: Path, tmp_path: Path)
     durations = [cue.duration_ms for cue in result.fit.cues]
     assert durations, "the fixture must produce cues"
     assert all(2000 <= duration <= 2500 for duration in durations), durations
+
+
+def test_a_job_with_several_targets_transcribes_once_and_writes_a_set_per_target(
+    source: Path, tmp_path: Path
+) -> None:
+    """One recognition pass feeds both targets; each keeps its own cues and filenames."""
+    shipped = load_pair("ko", "en")
+    german = shipped.target.model_copy(
+        update={
+            "tag": Tag("de"),
+            "name": "German",
+            "cue": CueSettings(
+                max_chars_per_line=42,
+                max_cps=21.0,
+                min_duration_ms=2000,
+                max_duration_ms=2500,
+            ),
+        }
+    )
+    transcriber = FakeTranscriber()
+    translators: dict[str, FakeTranslator] = {}
+
+    def translator_for(target: LanguageProfile) -> FakeTranslator:
+        tag = str(target.tag)
+        translators[tag] = FakeTranslator()
+        return translators[tag]
+
+    stages: list[str] = []
+    result = run_targets(
+        make_job(source, tmp_path),
+        source=shipped.source,
+        targets=[shipped.target, german],
+        transcriber=transcriber,
+        translator_for=translator_for,
+        runner=FakeMediaRunner(),
+        on_stage=lambda stage, status: stages.append(stage),
+    )
+
+    assert [call.pass_index for call in transcriber.calls] == [PASS_ONE, PASS_TWO]
+    assert stages.count("transcribe") == 2
+    assert stages.count("translate") == 2
+    assert stages.count("fit") == 2
+    assert stages.count("write") == 2
+    assert set(translators) == {"en", "de"}
+    for tag, translator in translators.items():
+        assert translator.requests, tag
+        assert all(request.target_lang == tag for request in translator.requests)
+    assert result.deliverables == (
+        tmp_path / "input.en.srt",
+        tmp_path / "input.en.ass",
+        tmp_path / "input.de.srt",
+        tmp_path / "input.de.ass",
+    )
+    for path in result.deliverables:
+        assert path.is_file(), path
+    english_cues = result.targets[0].fit.cues
+    german_cues = result.targets[1].fit.cues
+    assert german_cues
+    assert all(2000 <= cue.duration_ms <= 2500 for cue in german_cues)
+    assert any(not (2000 <= cue.duration_ms <= 2500) for cue in english_cues)
 
 
 # --- no speech is a named failure -----------------------------------------------------
