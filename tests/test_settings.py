@@ -772,6 +772,17 @@ def test_a_target_tag_with_no_shipped_profile_is_refused_when_settings_load(
     assert "'zz'" in err, err
 
 
+def test_an_empty_target_language_list_is_refused_when_settings_load(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = tmp_path / "home"
+    write_settings(home, BASE + "\n[output]\ntarget_languages = []\n")
+    code, _, err = run_cli(["--home", str(home), "settings", "check"], capsys)
+    assert code == 2
+    assert "output.target_languages" in err, err
+    assert "at least one target language" in err, err
+
+
 def test_a_language_table_for_an_unshipped_tag_is_refused_naming_it(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -792,6 +803,18 @@ def test_a_setting_keyed_by_a_source_target_pair_is_refused(
     assert code == 2
     assert "'ko-en'" in err, err
     assert "source-target pair" in err, err
+
+
+def test_an_unshipped_watch_source_language_is_refused_without_the_language_table_hint(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = tmp_path / "home"
+    write_settings(home, BASE + '\n[watch]\nsource_lang = "jp"\n')
+    code, _, err = run_cli(["--home", str(home), "settings", "check"], capsys)
+    assert code == 2
+    assert "watch.source_lang" in err, err
+    assert "'jp'" in err, err
+    assert "language table" not in err, err
 
 
 # --- the output table: the format default and the vendor warning -----------------------

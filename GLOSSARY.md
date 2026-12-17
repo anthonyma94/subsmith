@@ -778,7 +778,8 @@ never overrides the exclude and the outermost excluded directory is pruned once;
 outside every other watched tree are not tested, which keeps a library below a hidden
 directory watchable. A command-line path joins `watch.include` for that run and is never
 written back to the settings file. The watch verb runs the loop with the source language
-from settings (or --source for one run) and `output.target_languages` as the targets;
+`watch.source_lang` (default `ko`, or `--source` for one run) and `output.target_languages` as
+the targets;
 --force processes a file the skip rule would skip and --once reconciles one pass and
 exits. The loop behind it runs an observer in `events = "auto"`
 mode and only a reconciling scan every `reconcile_interval_s` in `"scan"` mode, queues a

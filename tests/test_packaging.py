@@ -856,6 +856,11 @@ def test_ci_builds_both_archives_from_a_tag_and_attaches_them_to_the_release() -
     assert "secrets." not in workflow
     assert "environment:" not in workflow
 
+    publish = workflow_job(workflow, "publish")
+    assert (
+        "uses: actions/checkout@v4" in publish or "GH_REPO: ${{ github.repository }}" in publish
+    ), "the publish job needs a checkout or GH_REPO so gh can find the repository"
+
 
 def test_ci_runs_make_check_on_both_runners_and_gates_the_build_jobs() -> None:
     workflow = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
