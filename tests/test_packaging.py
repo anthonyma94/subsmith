@@ -12,6 +12,9 @@ import json
 import os
 import re
 import runpy
+import shutil
+import subprocess
+import sys
 import tomllib
 from collections.abc import Sequence
 from pathlib import Path
@@ -229,12 +232,101 @@ def test_every_runtime_import_is_static_or_listed_as_a_hidden_import(
     )
 
 
-def test_ci_builds_and_smokes_the_desktop_archive() -> None:
-    workflow = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
+def archive_smoke_module(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Load packaging/archive_smoke.py so its path scrubbing can be exercised directly."""
+    monkeypatch.syspath_prepend(str(ROOT / "packaging"))
+    path = ROOT / "packaging" / "archive_smoke.py"
+    spec = importlib.util.spec_from_file_location("archive_smoke_under_test", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
-    assert "\n  desktop-archive:\n" in workflow
-    assert "packaging/archive_smoke.py" in workflow
-    assert "pyinstaller" in workflow.lower()
+
+def test_archive_smoke_removes_every_python_from_the_artifact_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    module = archive_smoke_module(monkeypatch)
+    python_bin = tmp_path / "python-bin"
+    python_bin.mkdir()
+    (python_bin / "python3.14").write_text("", encoding="utf-8")
+    other_bin = tmp_path / "other-bin"
+    other_bin.mkdir()
+    (other_bin / "ffmpeg").write_text("", encoding="utf-8")
+
+    scrubbed = module.python_free_path(os.pathsep.join([str(python_bin), str(other_bin)]))
+
+    assert scrubbed == str(other_bin)
+
+
+@pytest.mark.slow
+def test_desktop_archive_runs_the_extracted_binary_with_no_python_installed() -> None:
+    """Build the host archive, extract it and run it with Python scrubbed from PATH."""
+    if importlib.util.find_spec("PyInstaller") is None:
+        pytest.skip("building the desktop archive needs PyInstaller")
+    completed = subprocess.run(
+        [sys.executable, str(ROOT / "packaging" / "archive_smoke.py")],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, f"{completed.stdout}\n{completed.stderr}"
+    assert "archive_smoke: pass" in completed.stdout
+
+
+@pytest.mark.slow
+def test_nix_build_produces_a_binary_that_starts_and_reports_its_version(
+    tmp_path: Path,
+) -> None:
+    """Run `nix build` on the flake, then start its binary from outside the source tree."""
+    nix = shutil.which("nix")
+    if nix is None:
+        pytest.skip("nix is not installed")
+    assert nix is not None
+    built = subprocess.run(
+        [nix, "build", "--no-link", "--print-out-paths", ".#default"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert built.returncode == 0, f"{built.stdout}\n{built.stderr}"
+    outputs = [line for line in built.stdout.splitlines() if line.strip()]
+    assert outputs, built.stdout
+    binary = Path(outputs[-1]) / "bin" / "subsmith-cli"
+    assert binary.is_file()
+    env = dict(os.environ)
+    env.pop("PYTHONPATH", None)
+    env.pop("PYTHONHOME", None)
+    version = subprocess.run(
+        [str(binary), "--version"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert version.returncode == 0, version.stderr
+    assert version.stdout.strip() == f"subsmith-cli {__version__}"
+
+
+def test_ci_builds_and_smokes_the_desktop_archive_on_both_platforms() -> None:
+    workflow = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
+    lines = workflow.splitlines()
+    start = lines.index("  desktop-archive:")
+    block: list[str] = []
+    for line in lines[start + 1 :]:
+        if line.strip() and not line.startswith("    "):
+            break
+        block.append(line)
+    job = "\n".join(block)
+
+    assert "ubuntu-latest" in job
+    assert "windows-latest" in job
+    assert "pyinstaller" in job.lower()
+    assert "PYTEST_DISABLE_PLUGIN_AUTOLOAD" in job
+    assert "test_desktop_archive_runs_the_extracted_binary_with_no_python_installed" in job
     assert (ROOT / "packaging" / "archive_smoke.py").is_file()
 
 
@@ -334,6 +426,10 @@ def test_ffmpeg_bundle_verifier_rejects_gpl_flags_and_gpl_only_libraries(
 
 
 PYAV_WHEEL_CODECS = ("libx264-3d1f6fe9.so.165", "libx265-8033038c.so.217")
+PYAV_WINDOWS_WHEEL_CODECS = (
+    "libx264-165-fa4704cd96c1cfad651b35f85fcc2ee4.dll",
+    "libx265-02d87303439643618a5478d59627aaf7.dll",
+)
 CLEAN_CONFIGURATION = (
     "configuration: --disable-gpl --disable-version3 --disable-nonfree"
     " --disable-libx264 --disable-libx265"
@@ -362,6 +458,25 @@ def test_ffmpeg_bundle_verifier_accepts_only_the_pyav_wheels_two_codec_files(
     assert exempted == PYAV_WHEEL_CODECS
 
 
+def test_ffmpeg_bundle_verifier_accepts_the_windows_pyav_wheels_two_codec_files(
+    tmp_path: Path,
+) -> None:
+    """The Windows av wheel keeps its two GPL-only DLLs in av.libs under hashed names."""
+    module = verify_module()
+    bundle = tmp_path / "bundle"
+    internal = bundle / "_internal"
+    wheel_libs = internal / "av.libs"
+    wheel_libs.mkdir(parents=True)
+    ffmpeg = internal / "ffmpeg.exe"
+    ffmpeg.write_bytes(b"fake")
+    for name in PYAV_WINDOWS_WHEEL_CODECS:
+        (wheel_libs / name).write_bytes(b"wheel codec")
+
+    exempted = module["verify_bundle"](bundle, ffmpeg, configuration=CLEAN_CONFIGURATION)
+
+    assert exempted == PYAV_WINDOWS_WHEEL_CODECS
+
+
 @pytest.mark.parametrize(
     ("directory", "library"),
     [
@@ -369,6 +484,7 @@ def test_ffmpeg_bundle_verifier_accepts_only_the_pyav_wheels_two_codec_files(
         ("av.libs", "libx265-01234567.so.217"),
         ("av.libs", "libxvid-12345678.so.1"),
         ("av.libs", "libx264.so.164"),
+        ("av.libs", "libx264-165-deadbeef.dll"),
         ("", "libx264-3d1f6fe9.so.165"),
     ],
 )

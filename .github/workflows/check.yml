@@ -82,15 +82,25 @@ jobs:
         run: packaging/image_smoke.sh
 
   desktop-archive:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
       - name: install the project and PyInstaller
+        shell: bash
         run: |
           uv venv --python 3.14
           VIRTUAL_ENV=.venv uv pip install -e '.[dev]' pyinstaller
       - name: build and smoke the desktop archive
-        run: PATH="$PWD/.venv/bin:$PATH" python packaging/archive_smoke.py
+        shell: bash
+        env:
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+        run: |
+          if [ -x .venv/bin/python ]; then python=./.venv/bin/python; else python=./.venv/Scripts/python.exe; fi
+          "$python" -m pytest -o addopts="-q" tests/test_packaging.py::test_desktop_archive_runs_the_extracted_binary_with_no_python_installed
