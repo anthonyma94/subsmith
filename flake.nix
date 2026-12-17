@@ -61,5 +61,25 @@
     in
     {
       packages = forAllSystems packageFor;
+
+      nixosModules.default = { config, lib, pkgs, ... }:
+        let
+          system = pkgs.stdenv.hostPlatform.system;
+        in
+        {
+          options.programs.subsmith = {
+            enable = lib.mkEnableOption "subsmith, a command line tool that turns a video into timed, translated subtitles";
+            package = lib.mkOption {
+              type = lib.types.package;
+              default = self.packages.${system}.default;
+              defaultText = lib.literalExpression "subsmith.packages.${system}.default";
+              description = "The subsmith package to install.";
+            };
+          };
+
+          config = lib.mkIf config.programs.subsmith.enable {
+            environment.systemPackages = [ config.programs.subsmith.package ];
+          };
+        };
     };
 }

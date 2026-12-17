@@ -459,6 +459,16 @@ def test_nix_flake_dependencies_match_pyproject_and_pin_av_below_19() -> None:
     assert int(av_override.group(1)) < 19
 
 
+def test_nix_flake_exports_a_nixos_module_that_installs_the_package() -> None:
+    flake = (ROOT / "flake.nix").read_text(encoding="utf-8")
+
+    assert "nixosModules.default = { config, lib, pkgs, ... }:" in flake
+    assert "options.programs.subsmith = {" in flake
+    assert "lib.mkEnableOption" in flake
+    assert "default = self.packages.${system}.default;" in flake
+    assert "environment.systemPackages = [ config.programs.subsmith.package ];" in flake
+
+
 def test_both_images_share_one_base_stage_and_differ_only_by_cuda_libraries() -> None:
     cpu_text = (ROOT / "Dockerfile.cpu").read_text(encoding="utf-8")
     cuda_text = (ROOT / "Dockerfile.cuda").read_text(encoding="utf-8")
