@@ -176,6 +176,14 @@ it, so the same sentence is not carried twice, once as speech and once as an on-
 
 Where: `src/subsmith/onscreen/classify.py`
 
+## event stream
+
+The lines a run writes as its stages and deliverables complete: `<stage>: ok` per stage and
+`wrote <path>` per deliverable on stdout, or with `--json` one JSON object per line on
+stdout and the human rendering on stderr, so stdout holds nothing but parseable objects.
+
+Where: `src/subsmith/cli/run.py` (`_Events`, `_stage_printer`)
+
 ## execution provider
 
 The backend that actually ran the on-screen models: `cpu` or `cuda` for the local ONNX
@@ -220,10 +228,13 @@ The working file `glossary.tsv` in the job directory: rows of source term, targe
 and a free note. It is generated after the first recognition pass, used as hotwords for the
 second, injected into every translation prompt and audited against the finished cues; it is
 loaded and extended rather than replaced, so a re-run inherits the rows already in the file.
+A file that cannot be read, including one saved in a legacy encoding, or a row that cannot
+be parsed does not abort the job after recognition: the stage rebuilds the file from the
+nominated terms and records the read or parse error in the glossary warning in `qa.json`.
 A merge adds at most forty new rows, and a nominated term longer than forty characters is
-skipped; rows already in the file are kept as loaded. The file is UTF-8 with a byte order
-mark, because Excel on Windows reads BOM-less UTF-8 as ANSI and would show a non-Latin
-target as mojibake.
+skipped; rows already in the file are kept as loaded. The file is UTF-8 with
+a byte order mark, because Excel on Windows reads BOM-less UTF-8 as ANSI and would show a
+non-Latin target as mojibake.
 
 Where: `src/subsmith/pipeline/glossary.py`
 
@@ -282,7 +293,8 @@ and `qa.json` when the job has several targets; a single-target job writes those
 the job directory itself. Its name is a generated 32 character hex id, never a user string,
 so no user text can collide with another job or hit a reserved name, and `--job-dir` names
 it for one video instead of generating one. It carries a `.lock` file held for the run, so
-a second run on the same directory refuses instead of interleaving writes.
+a second run on the same directory refuses instead of interleaving writes: it exits 2 with
+the directory named and leaves the first run's artifacts untouched.
 
 Where: `src/subsmith/paths.py` (`JobLock`, `JOB_ID`), `src/subsmith/pipeline/run.py`,
 `src/subsmith/cli/run.py`
@@ -427,6 +439,8 @@ null title. ffmpeg does not write the Matroska IETF element (FFmpeg ticket 10291
 track muxed without that tag records a null IETF field and the marker falls back to
 `language` and `title`. It is stored as
 `probe.json` beside the extracted audio and exists only when the audio passed verification.
+It also records the source file's identity (size, modification time and SHA-256) and the
+audio stream's duration, so resume can check the file and its extracted audio still match.
 A file that cannot be read, or that carries no audio, fails here with the file named before
 any recognition is attempted. The `probe` verb prints this reading's stream inventory and
 the skip rule's verdict for each target, creating no job directory and extracting no audio.
@@ -494,6 +508,27 @@ without a rendering is context only and is not injected as a rule.
 
 Where: `src/subsmith/pipeline/glossary.py`, `src/subsmith/pipeline/prompt.py`
 
+## resume
+
+A run given an existing job directory validates each stage's committed artifact (the
+`probe.json` and `audio.wav` pair, `segments.json` with `glossary.tsv`, `translated.json`,
+`cues.json`) and skips the stage when the artifact parses, the job snapshot names the same
+machine settings, `probe.json`'s recorded source identity (size, modification time, SHA-256
+and audio stream duration) matches the input, and the artifact's fingerprint matches the
+glossary, context and cue policy it was made from. The WAV must hold every frame its header
+declares and match the probed audio duration, and `segments.json` carries the glossary
+warning so a resumed run keeps it in `qa.json`. The write stage still runs so its overwrite
+contract holds and `qa.json` stays current, and the on-screen stage still runs because
+`onscreen.json` does not carry its QA block; any mismatch starts the stages over. When
+ingest has to run again, the old `segments.json` is removed before recognition begins, so a
+failed, interrupted or killed recognition cannot leave segments from the previous input
+beside the new `probe.json` and `audio.wav`.
+
+Where: `src/subsmith/pipeline/run.py` (`_same_job_snapshot`, `_head`, `_tail`),
+`src/subsmith/pipeline/ingest.py` (`load_ingested`), `src/subsmith/pipeline/output.py`
+(`load_segments`, `load_cues`, `cue_fingerprint`), `src/subsmith/pipeline/translate.py`
+(`load_translated`, `translation_fingerprint`)
+
 ## retry
 
 One second request within the same chunk, carrying the validator's own words about what was
@@ -508,13 +543,16 @@ Where: `src/subsmith/pipeline/translate.py`
 The CLI verb that turns videos or one job file into deliverables: `run <video>` builds a job
 from the settings file and the flags, `run --job <file>` reads a `job.json`, and a named
 video can be repeated to run several in one invocation. A run accepts several target
-languages, recognizing once and translating, fitting and writing each target in turn; before
+languages, recognizing once and translating, fitting and writing each target in turn, and
+exits 0 when every target is written; before
 any job directory exists it applies the skip rule's embedded-track verdict, asking on a
 terminal whether to generate anyway (Enter or `n` declines with exit 0, one skip event and
 no extraction) and generating without asking under `--regenerate`. Without a terminal, or
 under `--json`, it does not generate by default and its event names `--regenerate`; a skip
 on one video leaves the rest of a multi-video invocation to run, and the probe taken for the
-verdict is the one extraction reuses.
+verdict is the one extraction reuses. `--json` makes stdout one JSON object per event with
+human lines on stderr; one SIGINT stops the run after the stage it is in and exits 130, and
+a second SIGINT ends it at once.
 
 Where: `src/subsmith/cli/run.py` (`main`, `_embedded_matches`),
 `src/subsmith/cli/__init__.py`
@@ -637,16 +675,21 @@ Where: `src/subsmith/pipeline/glossary.py`
 The stage that turns segments into translated text without ever trusting a whole answer.
 Answers are keyed by segment id and nothing in the request or the answer carries a time, and
 a partly believable payload is rejected wholesale. `translated.json` is rewritten atomically
-after every chunk, so a network drop or a kill costs the chunk in flight and not the job.
+after every chunk, and a kill leaves a partial file that `load_translated` rejects: the next
+run translates again from the first chunk, while earlier stages resume from their artifacts.
 
 Where: `src/subsmith/pipeline/translate.py`
 
 ## translated.json
 
-The translated text per segment id, rewritten atomically after every chunk. It is the resume
-point for a failed run and job state, never a deliverable.
+The translated text per segment id, rewritten atomically after every chunk, with a
+fingerprint of the segments, language pair, context and glossary it was made for. A complete
+file is reused on resume only when that fingerprint matches; a partial file left by a killed
+run makes the translate stage start again from the first chunk. Job state, never a
+deliverable.
 
-Where: `src/subsmith/pipeline/translate.py`
+Where: `src/subsmith/pipeline/translate.py` (`translate_segments`, `load_translated`,
+`translation_fingerprint`)
 
 ## trim
 
@@ -668,12 +711,18 @@ Where: `models.toml`, `src/subsmith/model_lock.py`, `src/subsmith/models.py`
 
 ## watch state
 
-The JSON files under `<home>/state/watch` that `status` reads, one per watched root: a
-`root` path, a `last_reconcile` ISO 8601 timestamp, and `files`, a map from a relative video
-path to a record whose `verdict` is `queued`, `skip`, `done` or `failed`. The other per-file
-fields a watcher may write are not required by the reader.
+The JSON files under `<home>/state/watch` that `status` reads, one per watched root, keyed
+by a hash of the resolved root: a format version, the settings fingerprint, a
+`last_reconcile` ISO 8601 timestamp, and `files`, a map from a relative video path to a
+record holding its size, mtime, last verdict (`queued`, `started`, `skip`, `done` or
+`failed`), reason, attempt count, timestamp and job directory. A file is re-checked when
+its size or mtime changes or the fingerprint changes; a file that does not parse is
+discarded with one warning and rebuilt. A lock file beside each state file keeps a second
+watcher off the same root.
 
-Where: `src/subsmith/cli/status.py` (`read_state`, `WATCH_STATE_DIR`)
+Where: `src/subsmith/watch/state.py` (`RootState`, `FileRecord`, `WatchLock`),
+`src/subsmith/watch/loop.py`, `src/subsmith/cli/status.py` (`read_state`,
+`WATCH_STATE_DIR`)
 ## watch
 
 One run of the directory watcher: `watch.include` plus the paths given on the command line,
@@ -692,9 +741,26 @@ too, even when that include is depth-bounded, so naming a path below an excluded
 never overrides the exclude and the outermost excluded directory is pruned once; ancestors
 outside every other watched tree are not tested, which keeps a library below a hidden
 directory watchable. A command-line path joins `watch.include` for that run and is never
-written back to the settings file.
+written back to the settings file. The loop behind it runs an observer in `events = "auto"`
+mode and only a reconciling scan every `reconcile_interval_s` in `"scan"` mode, queues a
+file only after `settle_s` with an unchanged size and mtime, and runs one job child at a
+time in mtime order, each in its own process group. Each watched root gets an observer at
+the shallowest depth its include needs (one level unless a pattern reaches below it), each
+with its own observer so one refused root leaves the others watched; an include root is
+resolved before it is matched, watched and recorded, so an event under a symlinked root
+matches its pattern. A watch the kernel refuses (ENOSPC, EMFILE) leaves that subtree to
+the scan with one warning naming `fs.inotify.max_user_watches`, and an event for a file
+whose recorded verdict is `done`, `skip` or `failed` does not reopen it unless its size or
+mtime changed. The start line names each root and its filesystem,
+an excluded directory logs as `prune <path>`, a marker that names the language without the
+region a target requires logs as `near-miss <path> <tag>: <evidence>`, and
+`watch.job_timeout_s` of 0 derives each job timeout as six times the video duration with a
+900 second floor while a positive value fixes it. A transient failure is retried up to
+`max_attempts` before the failed verdict is recorded, and only a terminal failure counts
+toward the three consecutive same-class failures that stop the loop.
 
-Where: `src/subsmith/watch/glob.py`, `src/subsmith/watch/settings.py`
+Where: `src/subsmith/watch/glob.py`, `src/subsmith/watch/settings.py`,
+`src/subsmith/watch/loop.py`, `src/subsmith/watch/state.py`
 
 ## word
 

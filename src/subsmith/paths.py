@@ -43,6 +43,10 @@ class PathError(ValueError):
 class JobLockedError(Exception):
     """Another process holds the job directory."""
 
+    def __init__(self, directory: Path) -> None:
+        self.directory = Path(directory)
+        super().__init__(f"another run holds the job directory {self.directory}")
+
 
 @dataclass(frozen=True, slots=True)
 class AppPaths:
@@ -51,6 +55,13 @@ class AppPaths:
     data: Path
     config: Path
     state: Path
+    home: Path | None = None
+    """The `--home` root the layout came from, when one named it.
+
+    A watch job child is another process and reads the same settings file, so it needs the
+    same layout passed back; the platform layout carries None and the child resolves the
+    platform directories itself.
+    """
 
     @property
     def settings(self) -> Path:
@@ -94,6 +105,7 @@ def app_paths(
             data=root / "data",
             config=root / "config",
             state=root / "state",
+            home=root,
         )
     resolved = dirs if dirs is not None else PlatformDirs(appname=APP_NAME, appauthor=False)
     return AppPaths(
@@ -185,7 +197,7 @@ class JobLock:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as error:
             os.close(handle)
-            raise JobLockedError(f"another run holds {self.path}") from error
+            raise JobLockedError(self._directory) from error
         self._handle = handle
 
     def release(self) -> None:

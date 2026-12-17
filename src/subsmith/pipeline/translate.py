@@ -11,8 +11,11 @@ each id in the rejected chunk is asked for alone; an id that still fails keeps
 its source text and is flagged for QA, and the job moves on to the fit stage.
 
 `translated.json` is rewritten atomically after every chunk, so a network drop or a kill
-costs the chunk in flight, not the job. `TranslationUnit` carries an id and text and
-nothing else, and neither the request nor the answer carries a time.
+never corrupts it. A file from a run that died between chunks does not cover every segment,
+so `load_translated` rejects it and the translate stage restarts from the first chunk; a
+complete file is reused only when its fingerprint matches the segments, language pair,
+context and glossary it was made for. `TranslationUnit` carries an id and text and nothing
+else, and neither the request nor the answer carries a time.
 
 The network itself lives next door in `openai_client.py`; this module talks to the
 `Translator` protocol only.
@@ -20,6 +23,7 @@ The network itself lives next door in `openai_client.py`; this module talks to t
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import tempfile
@@ -242,6 +246,7 @@ class TranslationResult:
     entries: Mapping[int, TranslationEntry]
     chunks: tuple[ChunkRecord, ...]
     calls: int
+    fingerprint: str = ""
 
     @property
     def translations(self) -> dict[int, str]:
@@ -254,6 +259,7 @@ class TranslationResult:
     def document(self) -> dict[str, Any]:
         """The `translated.json` shape: id to text plus chunk and attempt per line."""
         return {
+            "fingerprint": self.fingerprint,
             "source_lang": self.source_lang,
             "target_lang": self.target_lang,
             "translations": {
@@ -335,6 +341,26 @@ def _ask_one(
         return None
 
 
+def translation_fingerprint(
+    segments: Sequence[Segment],
+    *,
+    source_lang: str,
+    target_lang: str,
+    context: str = "",
+    glossary: Sequence[tuple[str, str]] = (),
+) -> str:
+    """The identity of everything one translate stage reads besides the endpoint."""
+    payload = {
+        "source_lang": source_lang,
+        "target_lang": target_lang,
+        "context": context,
+        "segments": [[segment.id, segment.text] for segment in segments],
+        "glossary": [list(pair) for pair in glossary],
+    }
+    body = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
 def translate_segments(
     segments: Sequence[Segment],
     translator: Translator,
@@ -348,11 +374,18 @@ def translate_segments(
 ) -> TranslationResult:
     """Translate every segment and write `translated.json` after each chunk.
 
-    The file is the resume point: whatever finished before a failure is on disk,
-    and a failed chunk is recorded with its ids rather than dropped.
+    A failed chunk is recorded with its ids rather than dropped, and every write carries
+    a fingerprint of the inputs so resume can tell whether the file still applies.
     """
     chunks = chunk_segments(segments, size=chunk_size)
     path = Path(output_path)
+    fingerprint = translation_fingerprint(
+        segments,
+        source_lang=source_lang,
+        target_lang=target_lang,
+        context=context,
+        glossary=glossary,
+    )
     entries: dict[int, TranslationEntry] = {}
     records: list[ChunkRecord] = []
     previous: deque[str] = deque(maxlen=PREVIOUS_LINE_LIMIT)
@@ -422,6 +455,7 @@ def translate_segments(
                 entries=dict(entries),
                 chunks=tuple(records),
                 calls=calls.count,
+                fingerprint=fingerprint,
             ),
         )
 
@@ -431,6 +465,7 @@ def translate_segments(
         entries=dict(entries),
         chunks=tuple(records),
         calls=calls.count,
+        fingerprint=fingerprint,
     )
 
 
@@ -452,6 +487,117 @@ def write_translated(path: Path, result: TranslationResult) -> Path:
     return path
 
 
+def load_translated(
+    path: Path,
+    *,
+    segments: Sequence[Segment],
+    source_lang: str,
+    target_lang: str,
+    context: str = "",
+    glossary: Sequence[tuple[str, str]] = (),
+) -> TranslationResult | None:
+    """Read `translated.json` back when it matches these inputs and covers every segment.
+
+    A partial file from a run that died between chunks, a file for another language pair,
+    a file made from a different glossary or context, or one whose line shapes do not
+    match what this stage writes answers None, and the caller runs the stage again.
+    `calls` is not persisted, so a resumed result reports 0.
+    """
+    expected = translation_fingerprint(
+        segments,
+        source_lang=source_lang,
+        target_lang=target_lang,
+        context=context,
+        glossary=glossary,
+    )
+    try:
+        payload: Any = json.loads(Path(path).read_text(encoding="utf-8"))
+    except OSError, json.JSONDecodeError:
+        return None
+    if not isinstance(payload, Mapping):
+        return None
+    if payload.get("fingerprint") != expected:
+        return None
+    if payload.get("source_lang") != source_lang or payload.get("target_lang") != target_lang:
+        return None
+    raw = payload.get("translations")
+    if not isinstance(raw, Mapping):
+        return None
+    wanted = [segment.id for segment in segments]
+    wanted_set = set(wanted)
+    parsed: dict[int, TranslationEntry] = {}
+    for key, value in raw.items():
+        segment_id = _canonical_id(key)
+        if segment_id is None or segment_id not in wanted_set or segment_id in parsed:
+            return None
+        if not isinstance(value, Mapping):
+            return None
+        text = value.get("text")
+        chunk = value.get("chunk")
+        attempt = value.get("attempt")
+        qa_flags = value.get("qa_flags", [])
+        if not isinstance(text, str) or not text.strip():
+            return None
+        if isinstance(chunk, bool) or not isinstance(chunk, int) or chunk < 0:
+            return None
+        if isinstance(attempt, bool) or not isinstance(attempt, int) or attempt < 1:
+            return None
+        if not isinstance(qa_flags, list) or not all(isinstance(flag, str) for flag in qa_flags):
+            return None
+        parsed[segment_id] = TranslationEntry(
+            text=text, chunk=chunk, attempt=attempt, qa_flags=tuple(qa_flags)
+        )
+    if set(parsed) != wanted_set:
+        return None
+    raw_chunks = payload.get("chunks")
+    if not isinstance(raw_chunks, list) or not raw_chunks:
+        return None
+    records: list[ChunkRecord] = []
+    for record in raw_chunks:
+        if not isinstance(record, Mapping):
+            return None
+        index = record.get("index")
+        ids = record.get("ids")
+        status = record.get("status")
+        attempts = record.get("attempts")
+        failed = record.get("failed_ids", [])
+        error = record.get("error", "")
+        if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+            return None
+        if not isinstance(ids, list) or any(
+            isinstance(value, bool) or not isinstance(value, int) for value in ids
+        ):
+            return None
+        if status not in (CHUNK_OK, CHUNK_FALLBACK, CHUNK_FAILED):
+            return None
+        if isinstance(attempts, bool) or not isinstance(attempts, int) or attempts < 1:
+            return None
+        if not isinstance(failed, list) or any(
+            isinstance(value, bool) or not isinstance(value, int) for value in failed
+        ):
+            return None
+        if not isinstance(error, str):
+            return None
+        records.append(
+            ChunkRecord(
+                index=index,
+                ids=tuple(ids),
+                status=status,
+                attempts=attempts,
+                failed_ids=tuple(failed),
+                error=error,
+            )
+        )
+    return TranslationResult(
+        source_lang=source_lang,
+        target_lang=target_lang,
+        entries={segment_id: parsed[segment_id] for segment_id in wanted},
+        chunks=tuple(records),
+        calls=0,
+        fingerprint=expected,
+    )
+
+
 __all__ = [
     "CHUNK_FAILED",
     "CHUNK_FALLBACK",
@@ -471,7 +617,9 @@ __all__ = [
     "TranslationError",
     "TranslationResult",
     "chunk_segments",
+    "load_translated",
     "translate_segments",
+    "translation_fingerprint",
     "validate_translation",
     "write_translated",
 ]

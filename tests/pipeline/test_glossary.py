@@ -101,6 +101,13 @@ def test_a_row_without_three_columns_names_the_line(tmp_path: Path) -> None:
         load_glossary(path)
 
 
+def test_a_file_that_is_not_utf8_is_refused_as_a_glossary_error(tmp_path: Path) -> None:
+    path = tmp_path / GLOSSARY_FILENAME
+    path.write_bytes(b"term\trender\tnote\n\xff\xfe\tx\ty\n")
+    with pytest.raises(GlossaryError, match="utf-8"):
+        load_glossary(path)
+
+
 def test_a_repeated_source_term_is_refused(tmp_path: Path) -> None:
     path = tmp_path / GLOSSARY_FILENAME
     path.write_text(

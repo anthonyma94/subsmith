@@ -19,6 +19,7 @@ import pytest
 
 from subsmith.pipeline.output import (
     SEGMENTS_FILENAME,
+    OutputError,
     first_speech_onset_ms,
     glossary_audit,
     measure_qa,
@@ -232,6 +233,15 @@ def test_silence_has_no_onset(tmp_path: Path) -> None:
         stream.setframerate(16_000)
         stream.writeframes(bytes(2 * 16_000))
     assert first_speech_onset_ms(path) is None
+
+
+def test_a_truncated_wav_raises_the_output_error_not_a_bare_value_error(tmp_path: Path) -> None:
+    path = write_wav(tmp_path / "truncated.wav", lead_ms=0, tone_ms=40)
+    payload = path.read_bytes()
+    path.write_bytes(payload[:-1])
+
+    with pytest.raises(OutputError, match="cannot measure speech onset"):
+        first_speech_onset_ms(path)
 
 
 # --- the written segments.json --------------------------------------------------------

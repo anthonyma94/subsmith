@@ -21,6 +21,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TextIO
 
+from subsmith.cli.interrupts import InterruptGuard
 from subsmith.languages import LanguagePair, LanguageRegistry, ProfileError
 from subsmith.languages.profile import (
     CueSettings,
@@ -60,7 +61,9 @@ from subsmith.pipeline.output import OutputError
 from subsmith.pipeline.protocols import TermNominator, Transcriber, Translator
 from subsmith.pipeline.run import (
     Deliverables,
+    JobHeldError,
     RunError,
+    RunResult,
     StageCallback,
     run_targets,
 )
@@ -260,12 +263,15 @@ class _Events:
             print(human)
 
 
-def _stage_printer(events: _Events) -> StageCallback:
+def _stage_printer(events: _Events, interrupts: InterruptGuard) -> StageCallback:
     """The event stream: one `transcribe` line, three `translate`/`fit`/`write` for three.
 
     Recognition runs twice inside the transcribe stage (raw, then biased by the glossary).
     The lane's stream names that stage once, so the glossary-biased pass is reported under
-    the same stage rather than as a second one.
+    the same stage rather than as a second one. After each stage the guard is checked, so a
+    SIGINT that arrived during the stage stops the run before the next one starts. Probe
+    defers to extract because ingestion commits both together, and write defers to the
+    pipeline's target boundary, which runs after the wrote events for its deliverables.
     """
     seen_transcribe = False
 
@@ -273,9 +279,23 @@ def _stage_printer(events: _Events) -> StageCallback:
         nonlocal seen_transcribe
         if stage == "transcribe":
             if seen_transcribe:
+                interrupts.check()
                 return
             seen_transcribe = True
         events.stage(stage, status)
+        if stage in ("probe", "write"):
+            return
+        interrupts.check()
+
+    return report
+
+
+def _wrote_printer(events: _Events) -> Callable[[RunResult], None]:
+    """Emit one wrote event per deliverable as each target finishes."""
+
+    def report(result: RunResult) -> None:
+        for path in result.deliverables:
+            events.wrote(path)
 
     return report
 
@@ -399,6 +419,7 @@ def _execute(
     paths: AppPaths,
     options: argparse.Namespace,
     events: _Events,
+    interrupts: InterruptGuard,
     registry: LanguageRegistry,
     transcriber: Transcriber | None,
     translator_for: TranslatorFactory | None,
@@ -406,7 +427,7 @@ def _execute(
     runner: Runner | None,
     onscreen: OnscreenStage | None,
     reading: MediaReading | None,
-) -> list[Path]:
+) -> None:
     """Resolve the languages, wire the stages and run one job into its deliverables."""
     source = registry.profile(source_tag)
     targets = [registry.profile(tag) for tag in target_tags]
@@ -434,7 +455,7 @@ def _execute(
             stream=sys.stderr if options.json else sys.stdout,
         )
     try:
-        result = run_targets(
+        run_targets(
             job,
             source=source,
             targets=targets,
@@ -443,10 +464,12 @@ def _execute(
             nominator=nominator,
             cue_for=lambda target: _cue_for(settings, target),
             runner=runner,
-            on_stage=_stage_printer(events),
+            on_stage=_stage_printer(events, interrupts),
             onscreen=onscreen,
             source_path=options.job,
             deliverables=_deliverables(settings, job.input_path),
+            on_target=_wrote_printer(events),
+            checkpoint=interrupts.check,
             reading=reading,
         )
     except ProviderRefusal as refusal:
@@ -455,7 +478,12 @@ def _execute(
             f" {job.input_path}: {refusal}",
             call=refusal.call,
         ) from refusal
-    return list(result.deliverables)
+
+
+def _interrupted() -> int:
+    """Report an interrupt on stderr and return the documented interrupt exit code."""
+    print("subsmith-cli: interrupted", file=sys.stderr)
+    return 130
 
 
 def main(
@@ -479,36 +507,47 @@ def main(
         options = _parser().parse_args(list(sys.argv[1:] if argv is None else argv))
     except SystemExit as exit_request:  # argparse already printed the usage problem
         return int(exit_request.code or 0)
+    interrupts = InterruptGuard()
     try:
-        return _run(
-            options,
-            paths=paths,
-            environ=environ,
-            transcriber=transcriber,
-            translator_for=translator_for,
-            nominator=nominator,
-            runner=runner,
-            onscreen=onscreen,
-            registry=registry,
-        )
-    except (ConfigurationError, SettingsError, ProfileError, FieldError) as error:
+        with interrupts:
+            return _run(
+                options,
+                paths=paths,
+                environ=environ,
+                events=_Events(json_mode=bool(options.json)),
+                interrupts=interrupts,
+                transcriber=transcriber,
+                translator_for=translator_for,
+                nominator=nominator,
+                runner=runner,
+                onscreen=onscreen,
+                registry=registry,
+            )
+    except KeyboardInterrupt:
+        return _interrupted()
+    except (ConfigurationError, SettingsError, ProfileError, FieldError, JobHeldError) as error:
+        if interrupts.requested:
+            return _interrupted()
         print(f"subsmith-cli: {error}", file=sys.stderr)
         return 2
     except ProviderRefusal as error:
+        if interrupts.requested:
+            return _interrupted()
         print(f"subsmith-cli: {error}", file=sys.stderr)
         return 4
     except (SrtExistsError, AssExistsError) as error:
+        if interrupts.requested:
+            return _interrupted()
         print(
             f"subsmith-cli: {error.path} already exists; pass --overwrite to replace it",
             file=sys.stderr,
         )
         return 1
     except PIPELINE_ERRORS as error:
+        if interrupts.requested:
+            return _interrupted()
         print(f"subsmith-cli: {error}", file=sys.stderr)
         return 1
-    except KeyboardInterrupt:
-        print("subsmith-cli: interrupted", file=sys.stderr)
-        return 130
 
 
 def _run(
@@ -516,6 +555,8 @@ def _run(
     *,
     paths: AppPaths,
     environ: Mapping[str, str] | None,
+    events: _Events,
+    interrupts: InterruptGuard,
     transcriber: Transcriber | None,
     translator_for: TranslatorFactory | None,
     nominator: TermNominator | None,
@@ -543,7 +584,6 @@ def _run(
             job = _job_from_settings(options, settings, video)
             targets = list(options.target) or [str(tag) for tag in settings.output.target_languages]
             jobs.append((job, job.source_lang, targets))
-    events = _Events(json_mode=bool(options.json))
     for job, source, targets in jobs:
         target_profiles = [registry.profile(tag) for tag in targets]
         source_profile = registry.profile(source)
@@ -558,7 +598,7 @@ def _run(
             else:
                 events.skip(job.input_path, check.matches, hint=True)
                 continue
-        written = _execute(
+        _execute(
             job,
             source_tag=source,
             target_tags=targets,
@@ -566,6 +606,7 @@ def _run(
             paths=paths,
             options=options,
             events=events,
+            interrupts=interrupts,
             registry=registry,
             transcriber=transcriber,
             translator_for=translator_for,
@@ -574,8 +615,10 @@ def _run(
             onscreen=onscreen,
             reading=check.reading,
         )
-        for deliverable in written:
-            events.wrote(deliverable)
+        # The last target checkpoint ran inside the pipeline, after that target's wrote
+        # events; a SIGINT that arrived after it is still pending, and the job boundary is
+        # where it ends the run instead of being reported as a success.
+        interrupts.check()
     return 0
 
 
