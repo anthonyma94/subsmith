@@ -21,7 +21,6 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from importlib import import_module
 from typing import Any, Protocol
 
 from subsmith.languages.profile import LanguageProfile
@@ -197,10 +196,10 @@ class OpenAIChatClient:
                 base_url=self.base_url, api_key=self.api_key, timeout=self.timeout_s
             )
         try:
-            sdk = import_module("openai")
+            import openai
         except ImportError as error:
             raise RequestFailed("the openai package is not installed") from error
-        return sdk.OpenAI(base_url=self.base_url, api_key=self.api_key, timeout=self.timeout_s)
+        return openai.OpenAI(base_url=self.base_url, api_key=self.api_key, timeout=self.timeout_s)
 
 
 def chat_client_from_settings(

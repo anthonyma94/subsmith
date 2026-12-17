@@ -70,9 +70,10 @@ files = ["src"]
 module = ["onnxruntime", "onnxruntime.*"]
 ignore_missing_imports = true
 
-# faster-whisper's download helper is not typed and the package carries no marker for it.
+# faster-whisper and the CTranslate2 runtime it uses are not typed, and the download helper
+# carries no marker for it.
 [[tool.mypy.overrides]]
-module = ["faster_whisper.utils"]
+module = ["ctranslate2", "ctranslate2.*", "faster_whisper", "faster_whisper.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

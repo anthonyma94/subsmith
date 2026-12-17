@@ -14,6 +14,8 @@ venv/
 build/
 dist/
 *.spec
+# authored PyInstaller specs are source, not build output
+!packaging/subsmith.spec
 
 # runtime artifacts, never commit
 /work/

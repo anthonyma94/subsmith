@@ -16,7 +16,6 @@ parent, so the next start counts that attempt and retries the file.
 from __future__ import annotations
 
 import contextlib
-import importlib
 import os
 import re
 import signal
@@ -320,14 +319,16 @@ def default_observer_factory(
     runs the scan alone.
     """
     try:
-        events_module: Any = importlib.import_module("watchdog.events")
-        observers_module: Any = importlib.import_module("watchdog.observers")
+        import watchdog.events as events_module
+        import watchdog.observers as observers_module
     except ImportError as error:
         raise WatchFatal(
             'watch.events = "auto" needs the watchdog package; install it or set'
             ' watch.events = "scan"'
         ) from error
-    queue: Any = importlib.import_module("queue").Queue()
+    import queue
+
+    files: Any = queue.Queue()
     handler_class: Any = events_module.FileSystemEventHandler
 
     def on_any_event(event: Any) -> None:
@@ -335,7 +336,7 @@ def default_observer_factory(
             return
         path = getattr(event, "src_path", None)
         if path is not None:
-            queue.put(FileEvent(Path(str(path)), str(getattr(event, "event_type", "changed"))))
+            files.put(FileEvent(Path(str(path)), str(getattr(event, "event_type", "changed"))))
 
     handler: Any = handler_class()
     handler.on_any_event = on_any_event
@@ -363,7 +364,7 @@ def default_observer_factory(
         observers.append(observer)
     if not observers:
         return None
-    return _WatchdogAdapter(observers=tuple(observers), queue=queue)
+    return _WatchdogAdapter(observers=tuple(observers), queue=files)
 
 
 def filesystem_of(path: Path, *, table: str | None = None) -> str:

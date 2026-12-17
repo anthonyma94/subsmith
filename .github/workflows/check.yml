@@ -73,3 +73,24 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: PATH="$PWD/.venv/bin:$PATH" pytest -q -m slow tests
+
+  images:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: build both images and check their runtime contract
+        run: packaging/image_smoke.sh
+
+  desktop-archive:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: install the project and PyInstaller
+        run: |
+          uv venv --python 3.14
+          VIRTUAL_ENV=.venv uv pip install -e '.[dev]' pyinstaller
+      - name: build and smoke the desktop archive
+        run: PATH="$PWD/.venv/bin:$PATH" python packaging/archive_smoke.py

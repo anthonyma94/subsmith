@@ -1,0 +1,32 @@
+# syntax=docker/dockerfile:1
+# CPU image: Python, ffmpeg and the project. Dockerfile.cuda repeats this base stage
+# verbatim and adds the CUDA libraries, so the two images cannot drift on Python, ffmpeg
+# or the installed package.
+FROM python:3.14-slim AS base
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PATH=/opt/app/venv/bin:$PATH
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN python -m venv /opt/app/venv
+
+WORKDIR /opt/app
+COPY pyproject.toml README.md models.lock ./
+COPY src ./src
+RUN pip install --no-cache-dir .
+
+# Runtime state lives only under /app; the code in /opt/app is made read-only below.
+RUN install -d -m 0755 /app /app/config /app/data /app/state
+
+FROM base AS final
+
+WORKDIR /app
+RUN chmod -R a-w /opt/app
+VOLUME ["/app"]
+ENTRYPOINT ["subsmith-cli", "--home", "/app"]
+# The watch loop is not available yet; the default command must be a verb this CLI runs.
+CMD ["languages"]

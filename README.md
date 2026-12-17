@@ -12,7 +12,9 @@ repository holds the code, the tests and the contract that runs them.
 
 - Python 3.14, PySide6 (Qt widgets), faster-whisper, ffmpeg
 - Windows and Linux. macOS is out of scope until asked for.
-- MIT licensed. Bundled ffmpeg is decode-only, so no GPL obligation lands on users.
+- MIT licensed. Bundled ffmpeg is a decode-only LGPL build. The desktop archive also carries
+  the PyPI `av` wheel's own libx264 and libx265 libraries, which faster-whisper's decode path
+  links in and which are GPL-only.
 
 ## Layout
 
@@ -32,3 +34,34 @@ make fmt       # rewrite formatting
 ```
 
 Commits are Conventional Commits, versions are SemVer. See `CONTRIBUTING.md`.
+
+## NixOS
+
+The flake exposes the package per system and a NixOS module. Follow the system's nixpkgs
+so the package builds against the same evaluation as the rest of the system:
+
+```nix
+{
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    subsmith = {
+      url = "github:anthonyma94/subsmith";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+  };
+
+  outputs = { self, nixpkgs, subsmith, ... }: {
+    nixosConfigurations.forge = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [
+        ./configuration.nix
+        subsmith.nixosModules.default
+        { programs.subsmith.enable = true; }
+      ];
+    };
+  };
+}
+```
+
+`programs.subsmith.package` overrides the package, for example to use a build from another
+flake input.
