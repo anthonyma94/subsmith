@@ -133,7 +133,7 @@ def write_stub_ffmpeg(directory: Path, work: Path) -> None:
         return
     ffmpeg = directory / "ffmpeg"
     ffmpeg.write_text(
-        "#!/usr/bin/env sh\n"
+        "#!/bin/sh\n"
         'if [ "${1:-}" = "-buildconf" ]; then\n'
         "  printf 'configuration: --disable-gpl --disable-version3"
         " --disable-nonfree --disable-libx264 --disable-libx265\\n'\n"
@@ -146,7 +146,7 @@ def write_stub_ffmpeg(directory: Path, work: Path) -> None:
     ffprobe = directory / "ffprobe"
     payload = json.dumps(PROBE_PAYLOAD)
     ffprobe.write_text(
-        f"#!/usr/bin/env sh\ncat <<'ARCHIVE_SMOKE_PROBE'\n{payload}\nARCHIVE_SMOKE_PROBE\n",
+        f"#!/bin/sh\nprintf '%s\\n' '{payload}'\n",
         encoding="utf-8",
     )
     for script in (ffmpeg, ffprobe):

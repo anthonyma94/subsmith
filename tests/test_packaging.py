@@ -325,7 +325,7 @@ def test_ci_builds_and_smokes_the_desktop_archive_on_both_platforms() -> None:
     assert "ubuntu-latest" in job
     assert "windows-latest" in job
     assert "pyinstaller" in job.lower()
-    assert "-p no:pytestqt" in job
+    assert "PYTEST_DISABLE_PLUGIN_AUTOLOAD" in job
     assert "test_desktop_archive_runs_the_extracted_binary_with_no_python_installed" in job
     assert (ROOT / "packaging" / "archive_smoke.py").is_file()
 
@@ -426,6 +426,10 @@ def test_ffmpeg_bundle_verifier_rejects_gpl_flags_and_gpl_only_libraries(
 
 
 PYAV_WHEEL_CODECS = ("libx264-3d1f6fe9.so.165", "libx265-8033038c.so.217")
+PYAV_WINDOWS_WHEEL_CODECS = (
+    "libx264-165-fa4704cd96c1cfad651b35f85fcc2ee4.dll",
+    "libx265-02d87303439643618a5478d59627aaf7.dll",
+)
 CLEAN_CONFIGURATION = (
     "configuration: --disable-gpl --disable-version3 --disable-nonfree"
     " --disable-libx264 --disable-libx265"
@@ -454,6 +458,25 @@ def test_ffmpeg_bundle_verifier_accepts_only_the_pyav_wheels_two_codec_files(
     assert exempted == PYAV_WHEEL_CODECS
 
 
+def test_ffmpeg_bundle_verifier_accepts_the_windows_pyav_wheels_two_codec_files(
+    tmp_path: Path,
+) -> None:
+    """The Windows av wheel keeps its two GPL-only DLLs in av.libs under hashed names."""
+    module = verify_module()
+    bundle = tmp_path / "bundle"
+    internal = bundle / "_internal"
+    wheel_libs = internal / "av.libs"
+    wheel_libs.mkdir(parents=True)
+    ffmpeg = internal / "ffmpeg.exe"
+    ffmpeg.write_bytes(b"fake")
+    for name in PYAV_WINDOWS_WHEEL_CODECS:
+        (wheel_libs / name).write_bytes(b"wheel codec")
+
+    exempted = module["verify_bundle"](bundle, ffmpeg, configuration=CLEAN_CONFIGURATION)
+
+    assert exempted == PYAV_WINDOWS_WHEEL_CODECS
+
+
 @pytest.mark.parametrize(
     ("directory", "library"),
     [
@@ -461,6 +484,7 @@ def test_ffmpeg_bundle_verifier_accepts_only_the_pyav_wheels_two_codec_files(
         ("av.libs", "libx265-01234567.so.217"),
         ("av.libs", "libxvid-12345678.so.1"),
         ("av.libs", "libx264.so.164"),
+        ("av.libs", "libx264-165-deadbeef.dll"),
         ("", "libx264-3d1f6fe9.so.165"),
     ],
 )
