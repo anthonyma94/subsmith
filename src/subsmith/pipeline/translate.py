@@ -512,7 +512,7 @@ def load_translated(
     )
     try:
         payload: Any = json.loads(Path(path).read_text(encoding="utf-8"))
-    except OSError, json.JSONDecodeError:
+    except OSError, UnicodeDecodeError, json.JSONDecodeError:
         return None
     if not isinstance(payload, Mapping):
         return None

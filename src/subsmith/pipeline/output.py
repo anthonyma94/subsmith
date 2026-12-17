@@ -202,7 +202,7 @@ def load_segments(
     path = Path(job_dir) / SEGMENTS_FILENAME
     try:
         payload: Any = json.loads(path.read_text(encoding="utf-8"))
-    except OSError, json.JSONDecodeError:
+    except OSError, UnicodeDecodeError, json.JSONDecodeError:
         return None
     if not isinstance(payload, Mapping) or set(payload) - {
         "segments",
@@ -269,7 +269,7 @@ def load_cues(work_dir: str | Path, *, fingerprint: str) -> FitResult | None:
     path = Path(work_dir) / CUES_FILENAME
     try:
         payload: Any = json.loads(path.read_text(encoding="utf-8"))
-    except OSError, json.JSONDecodeError:
+    except OSError, UnicodeDecodeError, json.JSONDecodeError:
         return None
     if not isinstance(payload, Mapping) or set(payload) != {
         "cues",

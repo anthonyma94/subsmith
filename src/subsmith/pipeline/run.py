@@ -245,7 +245,7 @@ def _same_job_snapshot(snapshot: Path, job: JobConfig) -> bool:
         if not isinstance(payload, Mapping):
             return False
         stored = JobConfig.from_dict(payload)
-    except OSError, json.JSONDecodeError, FieldError:
+    except OSError, UnicodeDecodeError, json.JSONDecodeError, FieldError:
         return False
     base = snapshot.parent
     stored_input = (

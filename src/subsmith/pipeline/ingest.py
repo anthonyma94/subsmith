@@ -706,7 +706,7 @@ def load_ingested(job_dir: str | Path, *, source: str | Path | None = None) -> I
         return None
     try:
         payload: Any = json.loads(probe_path.read_text(encoding="utf-8"))
-    except OSError, json.JSONDecodeError:
+    except OSError, UnicodeDecodeError, json.JSONDecodeError:
         return None
     if not isinstance(payload, Mapping):
         return None

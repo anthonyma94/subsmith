@@ -350,6 +350,73 @@ def test_a_corrupt_segments_artifact_reruns_recognition_and_builds_new_segments(
     assert result.srt_path is not None
 
 
+@pytest.mark.parametrize(
+    ("artifact", "expected_stages"),
+    [
+        (
+            "segments.json",
+            ["transcribe", "glossary", "transcribe", "translate", "fit", "write"],
+        ),
+        ("translated.json", ["translate", "fit", "write"]),
+        ("cues.json", ["fit", "write"]),
+        (
+            "probe.json",
+            [
+                "probe",
+                "extract",
+                "transcribe",
+                "glossary",
+                "transcribe",
+                "translate",
+                "fit",
+                "write",
+            ],
+        ),
+        (
+            "job.json",
+            [
+                "probe",
+                "extract",
+                "transcribe",
+                "glossary",
+                "transcribe",
+                "translate",
+                "fit",
+                "write",
+            ],
+        ),
+    ],
+)
+def test_a_non_utf8_working_artifact_reruns_its_stage(
+    source: Path, tmp_path: Path, artifact: str, expected_stages: list[str]
+) -> None:
+    job = make_job(source, tmp_path)
+    run(job)
+    (job.job_dir / artifact).write_bytes(b"\xff\xfe\x00 not utf-8")
+    transcriber = FakeTranscriber()
+    translator = FakeTranslator()
+    stages: list[str] = []
+
+    result = run_job(
+        replace(job, overwrite=True),
+        transcriber=transcriber,
+        translator=translator,
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+        on_stage=lambda stage, status: stages.append(stage),
+    )
+
+    assert stages == expected_stages
+    if "transcribe" in expected_stages:
+        assert [call.pass_index for call in transcriber.calls] == [PASS_ONE, PASS_TWO]
+    else:
+        assert transcriber.calls == []
+    if "translate" in expected_stages:
+        assert translator.requests
+    assert result.srt_path is not None
+    assert result.srt_path.is_file()
+
+
 def test_a_replaced_input_file_invalidates_the_job_directory_artifacts(
     source: Path, tmp_path: Path
 ) -> None:
