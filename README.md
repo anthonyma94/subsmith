@@ -12,7 +12,9 @@ repository holds the code, the tests and the contract that runs them.
 
 - Python 3.14, PySide6 (Qt widgets), faster-whisper, ffmpeg
 - Windows and Linux. macOS is out of scope until asked for.
-- MIT licensed. Bundled ffmpeg is decode-only, so no GPL obligation lands on users.
+- MIT licensed. Bundled ffmpeg is a decode-only LGPL build. The desktop archive also carries
+  the PyPI `av` wheel's own libx264 and libx265 libraries, which faster-whisper's decode path
+  links in and which are GPL-only.
 
 ## Layout
 

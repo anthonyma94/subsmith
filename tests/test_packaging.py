@@ -9,6 +9,7 @@ The build files are asserted directly, and the CLI behaviour a packaged build pr
 import ast
 import importlib.util
 import json
+import os
 import re
 import runpy
 import tomllib
@@ -332,21 +333,78 @@ def test_ffmpeg_bundle_verifier_rejects_gpl_flags_and_gpl_only_libraries(
         module["verify_bundle"](bundle, ffmpeg, configuration=configuration)
 
 
-def test_ffmpeg_bundle_verifier_accepts_a_dependency_wheels_mangled_codec_library(
+PYAV_WHEEL_CODECS = ("libx264-3d1f6fe9.so.165", "libx265-8033038c.so.217")
+CLEAN_CONFIGURATION = (
+    "configuration: --disable-gpl --disable-version3 --disable-nonfree"
+    " --disable-libx264 --disable-libx265"
+)
+
+
+def test_ffmpeg_bundle_verifier_accepts_only_the_pyav_wheels_two_codec_files(
     tmp_path: Path,
 ) -> None:
-    """PyAV's wheel ships libx264/libx265 under hashed names; they are not the bundled ffmpeg."""
+    """PyAV's wheel bundles libx264 and libx265; those exact files and their links pass."""
+    module = verify_module()
+    bundle = tmp_path / "bundle"
+    internal = bundle / "_internal"
+    wheel_libs = internal / "av.libs"
+    wheel_libs.mkdir(parents=True)
+    ffmpeg = internal / "ffmpeg"
+    ffmpeg.write_bytes(b"fake")
+    (wheel_libs / PYAV_WHEEL_CODECS[0]).write_bytes(b"x264 wheel")
+    (wheel_libs / PYAV_WHEEL_CODECS[1]).write_bytes(b"x265 wheel")
+    # PyInstaller picks the wheel's av.libs directory and links the two codecs beside it.
+    os.link(wheel_libs / PYAV_WHEEL_CODECS[0], internal / PYAV_WHEEL_CODECS[0])
+    (internal / PYAV_WHEEL_CODECS[1]).write_bytes(b"x265 wheel")
+
+    exempted = module["verify_bundle"](bundle, ffmpeg, configuration=CLEAN_CONFIGURATION)
+
+    assert exempted == PYAV_WHEEL_CODECS
+
+
+@pytest.mark.parametrize(
+    ("directory", "library"),
+    [
+        ("av.libs", "libx264-deadbeef.so.165"),
+        ("av.libs", "libx265-01234567.so.217"),
+        ("av.libs", "libxvid-12345678.so.1"),
+        ("av.libs", "libx264.so.164"),
+        ("", "libx264-3d1f6fe9.so.165"),
+    ],
+)
+def test_ffmpeg_bundle_verifier_rejects_gpl_libraries_outside_the_pinned_pyav_files(
+    tmp_path: Path, directory: str, library: str
+) -> None:
+    """Only the pinned PyAV files are exempt; other GPL-only names fail, hashed or not."""
     module = verify_module()
     bundle = tmp_path / "bundle"
     bundle.mkdir()
     ffmpeg = bundle / "ffmpeg"
     ffmpeg.write_bytes(b"fake")
-    (bundle / "libx264-3d1f6fe9.so.165").write_bytes(b"wheel")
-    (bundle / "libx265-8033038c.so.217").write_bytes(b"wheel")
+    target = bundle / directory / library if directory else bundle / library
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"gpl")
 
-    module["verify_bundle"](
-        bundle, ffmpeg, configuration="configuration: --disable-gpl --disable-libx264"
-    )
+    with pytest.raises(module["FfmpegViolation"], match=re.escape(library)):
+        module["verify_bundle"](bundle, ffmpeg, configuration=CLEAN_CONFIGURATION)
+
+
+def test_ffmpeg_bundle_verifier_rejects_a_pinned_codec_name_that_is_not_the_wheels_file(
+    tmp_path: Path,
+) -> None:
+    """A same-named file beside av.libs is exempt only when it matches the wheel's copy."""
+    module = verify_module()
+    bundle = tmp_path / "bundle"
+    internal = bundle / "_internal"
+    wheel_libs = internal / "av.libs"
+    wheel_libs.mkdir(parents=True)
+    ffmpeg = internal / "ffmpeg"
+    ffmpeg.write_bytes(b"fake")
+    (wheel_libs / PYAV_WHEEL_CODECS[0]).write_bytes(b"x264 wheel")
+    (internal / PYAV_WHEEL_CODECS[0]).write_bytes(b"a GPL ffmpeg build")
+
+    with pytest.raises(module["FfmpegViolation"], match=re.escape(PYAV_WHEEL_CODECS[0])):
+        module["verify_bundle"](bundle, ffmpeg, configuration=CLEAN_CONFIGURATION)
 
 
 def test_ffmpeg_bundle_verifier_reports_a_binary_that_cannot_report_its_build(

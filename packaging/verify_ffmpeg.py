@@ -1,17 +1,20 @@
-"""Reject a bundled ffmpeg that carries a GPL-only component.
+"""Check that a bundled ffmpeg is decode-only and the bundle adds no GPL-only library.
 
-The desktop archive only decodes and resamples audio, so the ffmpeg built into it must be
-an LGPL build with no x264, x265 or other GPL-only library. This check reads the binary's
-own configure line and walks the bundle for a GPL-only shared library, so a build that
-configured one in fails before the archive is written.
+The desktop archive only decodes and resamples audio, so the ffmpeg this project builds
+and bundles is an LGPL build with no x264, x265 or other GPL-only component. This check
+reads the binary's own configure line and refuses a GPL or non-free flag.
 
-A dependency wheel can bring its own shared libraries with an auditwheel hash in the name
-(PyAV's libx264-<hash>.so.165, for example). Those are the wheel's codecs, not the ffmpeg
-this project built and linked statically, so the bundle walk skips hash-mangled names and
-still rejects an unmangled library a GPL ffmpeg build would place beside its binary.
+The bundle also carries PyAV, the `av` wheel faster-whisper imports to decode audio. That
+wheel ships its own libavcodec with libx264 and libx265 as DT_NEEDED entries in its
+av.libs directory, and `import av` fails when those two files are removed, so the archive
+redistributes them under the wheel's auditwheel-hashed names. They are the only GPL-only
+libraries the bundle walk allows: the walk accepts them inside an av.libs directory and as
+the duplicate PyInstaller places beside it when that duplicate matches the wheel's file.
+Every other GPL-prefixed library is refused, hashed or not.
 """
 
-import re
+import hashlib
+import os
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
@@ -34,7 +37,15 @@ FORBIDDEN_LIBRARY_PREFIXES: tuple[str, ...] = (
     "libxavs2",
     "libdavs2",
 )
-MANGLED_WHEEL_LIBRARY = re.compile(r"^lib[^/]+-[0-9a-f]{8}\.so(?:\.|$)")
+# Auditwheel renames the shared libraries inside the wheel with an eight-hex-digit hash,
+# and the names change when the wheel is rebuilt, so these are the exact files the pinned
+# av 18.1.1 wheel installs. A new av release makes the walk refuse the renamed files until
+# the names are verified and updated here.
+PYAV_WHEEL_GPL_LIBRARIES: tuple[str, ...] = (
+    "libx264-3d1f6fe9.so.165",
+    "libx265-8033038c.so.217",
+)
+PYAV_WHEEL_LIBRARY_DIRECTORY = "av.libs"
 Runner = Callable[[Sequence[str]], tuple[int, str, str]]
 
 
@@ -57,26 +68,58 @@ def build_configuration(ffmpeg: Path, runner: Runner | None = None) -> str:
     return out
 
 
+def _wheel_library_copies(bundle: Path) -> dict[str, Path]:
+    """The PyAV wheel's own copy of each allowed codec library inside the bundle."""
+    copies: dict[str, Path] = {}
+    for name in PYAV_WHEEL_GPL_LIBRARIES:
+        for path in sorted(bundle.rglob(name)):
+            if path.is_file() and path.parent.name == PYAV_WHEEL_LIBRARY_DIRECTORY:
+                copies[name] = path
+                break
+    return copies
+
+
+def _matches_wheel_file(path: Path, wheel_copy: Path) -> bool:
+    """Whether ``path`` is the wheel's file: the same inode, or the same bytes as a copy."""
+    if os.path.samefile(path, wheel_copy):
+        return True
+    if path.stat().st_size != wheel_copy.stat().st_size:
+        return False
+    return hashlib.sha256(path.read_bytes()).digest() == hashlib.sha256(
+        wheel_copy.read_bytes()
+    ).digest()
+
+
 def verify_bundle(
     bundle: Path,
     ffmpeg: Path,
     *,
     configuration: str | None = None,
     runner: Runner | None = None,
-) -> None:
-    """Raise ``FfmpegViolation`` when the build flags or a bundled library are GPL-only."""
+) -> tuple[str, ...]:
+    """Refuse GPL-only libraries outside PyAV's codecs; return the exempted file names."""
     config = build_configuration(ffmpeg, runner) if configuration is None else configuration
     enabled = [flag for flag in FORBIDDEN_FLAGS if flag in config]
     if enabled:
         raise FfmpegViolation(f"bundled ffmpeg was built with {', '.join(enabled)}")
+    wheel_copies = _wheel_library_copies(bundle)
+    exempted: set[str] = set()
     for path in sorted(bundle.rglob("*")):
         if not path.is_file():
             continue
         if not path.name.startswith(FORBIDDEN_LIBRARY_PREFIXES):
             continue
-        if MANGLED_WHEEL_LIBRARY.match(path.name):
+        if (
+            path.name in PYAV_WHEEL_GPL_LIBRARIES
+            and path.parent.name == PYAV_WHEEL_LIBRARY_DIRECTORY
+        ):
+            exempted.add(path.name)
+            continue
+        wheel_copy = wheel_copies.get(path.name)
+        if wheel_copy is not None and _matches_wheel_file(path, wheel_copy):
             continue
         raise FfmpegViolation(f"GPL-only ffmpeg component in the bundle: {path.name}")
+    return tuple(sorted(exempted))
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -87,11 +130,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     bundle, ffmpeg = Path(arguments[0]), Path(arguments[1])
     try:
-        verify_bundle(bundle, ffmpeg)
+        exempted = verify_bundle(bundle, ffmpeg)
     except FfmpegViolation as error:
         print(f"verify_ffmpeg: {error}", file=sys.stderr)
         return 1
-    print(f"verify_ffmpeg: {ffmpeg} is decode-only and carries no GPL-only library")
+    accepted = (
+        f"; GPL-only libraries accepted from PyAV's wheel: {', '.join(exempted)}"
+        if exempted
+        else ""
+    )
+    print(f"verify_ffmpeg: {ffmpeg} is decode-only{accepted}")
     return 0
 
 
