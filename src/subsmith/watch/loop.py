@@ -32,11 +32,15 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from subsmith.languages.profile import LanguageProfile
+from subsmith.models import ModelError
+from subsmith.onscreen.frames import FfmpegFrameSource
+from subsmith.onscreen.onnx_engine import OnnxOcrEngine
 from subsmith.paths import AppPaths, new_job_id, resolve_user_path
 from subsmith.pipeline.ingest import IngestError
 from subsmith.pipeline.output import write_json
 from subsmith.pipeline.types import JobConfig, Probe
 from subsmith.settings import Settings
+from subsmith.watch.burned import BurnedInChecker, BurnedInVerdict
 from subsmith.watch.glob import Glob, compile_exclude, compile_pattern, select
 from subsmith.watch.skip import decide
 from subsmith.watch.state import (
@@ -88,6 +92,9 @@ _MOUNT_ESCAPE = re.compile(r"\\([0-7]{3})")
 
 class WatchFatal(Exception):
     """A condition that must stop the loop with exit 4 and one line naming the cause."""
+
+
+BurnedInCheck = Callable[[Path, Probe | None, LanguageProfile], BurnedInVerdict]
 
 
 class FailureClass(StrEnum):
@@ -482,6 +489,7 @@ class WatchLoop:
         launcher: JobLauncher | None = None,
         prober: Prober | None = None,
         observer_factory: ObserverFactory | None = None,
+        burned_in: BurnedInCheck | None = None,
         clock: Clock | None = None,
         force: bool = False,
         retry_backoff_s: float = DEFAULT_RETRY_BACKOFF_S,
@@ -497,6 +505,17 @@ class WatchLoop:
         self._launcher: JobLauncher = launcher or SubprocessJobLauncher()
         self._prober: Prober = prober or _default_probe
         self._observer_factory = observer_factory
+        self._ocr_engines: dict[str, OnnxOcrEngine] = {}
+        self._burned_in: BurnedInCheck = (
+            burned_in
+            if burned_in is not None
+            else BurnedInChecker(
+                source=source,
+                settings=settings.watch.burned_in,
+                frames_for=FfmpegFrameSource,
+                ocr_for=self._ocr_for,
+            ).check
+        )
         self._clock = clock
         self._force = force
         self._retry_backoff_s = retry_backoff_s
@@ -519,6 +538,21 @@ class WatchLoop:
         self._failure_class: FailureClass | None = None
         self._failure_count = 0
         self._reconcile_count = 0
+
+    def _ocr_for(self, target: LanguageProfile) -> OnnxOcrEngine:
+        """The local OCR engine for one target, built once and kept for the loop's life.
+
+        Burned-in captions are read with the target's recogniser, so an English target uses
+        the English model, and a second file with the same target reuses the loaded session.
+        """
+        key = str(target.tag)
+        engine = self._ocr_engines.get(key)
+        if engine is None:
+            engine = OnnxOcrEngine.for_language(
+                key, directory=self._paths.models, allow_download=False
+            )
+            self._ocr_engines[key] = engine
+        return engine
 
     @property
     def reconcile_count(self) -> int:
@@ -826,8 +860,26 @@ class WatchLoop:
                 f"near-miss {entry.path} {near.target.tag}: {near.evidence.describe(near.target)}"
             )
         missing = decision.missing
+        burned_reasons: list[str] = []
+        if missing and not self._force:
+            remaining: list[LanguageProfile] = []
+            for target in missing:
+                try:
+                    verdict = self._burned_in(entry.path, probe, target)
+                except ModelError as error:
+                    raise WatchFatal(str(error)) from error
+                for line in verdict.lines():
+                    self._emit(line)
+                if verdict.skip:
+                    burned_reasons.append(f"{verdict.verdict} {verdict.evidence}")
+                else:
+                    remaining.append(target)
+            missing = tuple(remaining)
         if not missing:
-            reason = "; ".join(match.evidence.describe(match.target) for match in decision.existing)
+            reasons = [
+                match.evidence.describe(match.target) for match in decision.existing
+            ] + burned_reasons
+            reason = "; ".join(reasons)
             state.files[entry.relative] = FileRecord(
                 verdict="skip",
                 reason=reason,

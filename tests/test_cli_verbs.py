@@ -25,6 +25,7 @@ from subsmith.languages import LanguageRegistry
 from subsmith.languages.profile import Codes, LanguageProfile, OnscreenOcr, PromptRules
 from subsmith.languages.profiles import REGISTRY
 from subsmith.languages.profiles._defaults import CUE_DEFAULTS
+from subsmith.languages.script import LATIN
 from subsmith.languages.tags import Tag
 from subsmith.onscreen import OnscreenStage
 from subsmith.pipeline.ingest import CommandResult
@@ -109,6 +110,7 @@ def german_profile() -> LanguageProfile:
         prompt=PromptRules(target_rules="Write German subtitles plainly."),
         cue=CUE_DEFAULTS,
         codes=Codes(whisper="de"),
+        script=LATIN,
         attribution=None,
         onscreen=OnscreenOcr(recognisers=()),
     )

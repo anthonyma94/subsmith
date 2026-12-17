@@ -33,11 +33,13 @@ from subsmith.languages.profile import (
 )
 from subsmith.languages.profiles import REGISTRY
 from subsmith.languages.profiles._defaults import CUE_DEFAULTS
+from subsmith.languages.script import LATIN
 from subsmith.languages.tags import Tag
 from subsmith.paths import AppPaths, app_paths
 from subsmith.pipeline.types import JobConfig, Probe
 from subsmith.settings import DEFAULT_SETTINGS, Settings, load_settings
 from subsmith.watch import state as watch_state
+from subsmith.watch.burned import BurnedInVerdict
 from subsmith.watch.loop import (
     WINDOWS_CREATE_NEW_PROCESS_GROUP,
     ChildOutcome,
@@ -95,6 +97,7 @@ def target_profile(tag: str) -> LanguageProfile:
         prompt=PromptRules(target_rules="Write the line plainly."),
         cue=CUE_DEFAULTS,
         codes=Codes(),
+        script=LATIN,
         attribution=None,
         onscreen=OnscreenOcr(recognisers=()),
     )
@@ -236,6 +239,12 @@ def no_probe(_video: Path) -> Probe:
     return Probe(container="matroska", duration_ms=120_000, streams=())
 
 
+def no_burned_in(video: Path, probe: Probe | None, target: LanguageProfile) -> BurnedInVerdict:
+    """A burned-in check that finds no captions, so loop tests stay off OCR and models."""
+    del probe
+    return BurnedInVerdict(video=video, target=target, verdict="burned_in", skip=False)
+
+
 def build_loop(
     paths: AppPaths,
     settings: Settings,
@@ -245,6 +254,7 @@ def build_loop(
     launcher: RecordingLauncher | None = None,
     observer_factory: Callable[[Sequence[Path]], Any] | None = None,
     prober: Callable[[Path], Probe | None] | None = None,
+    burned_in: Callable[[Path, Probe | None, LanguageProfile], BurnedInVerdict] | None = None,
     clock: FakeClock | None = None,
     retry_backoff_s: float = 0.0,
     warnings: list[str] | None = None,
@@ -260,6 +270,7 @@ def build_loop(
         launcher=launcher or RecordingLauncher(),
         prober=prober or no_probe,
         observer_factory=observer_factory,
+        burned_in=burned_in or no_burned_in,
         clock=clock or FakeClock(),
         retry_backoff_s=retry_backoff_s,
         stop_grace_s=0.01,
@@ -900,6 +911,7 @@ def test_sigterm_stops_the_loop_kills_the_child_and_leaves_the_job_resumable(
         targets=[EN],
         launcher=launcher,
         prober=no_probe,
+        burned_in=no_burned_in,
         clock=FakeClock(),
         stop_grace_s=0.01,
     )
@@ -1036,6 +1048,7 @@ def test_default_auto_mode_starts_a_real_observer_with_shipped_settings(
         source=KO,
         targets=[EN],
         prober=no_probe,
+        burned_in=no_burned_in,
         stop_grace_s=0.01,
         warn=lambda message: None,
         emit=lambda line: None,
@@ -1203,6 +1216,7 @@ def test_sigterm_while_idle_in_auto_mode_stops_promptly(tmp_path: Path) -> None:
         source=KO,
         targets=[EN],
         prober=no_probe,
+        burned_in=no_burned_in,
         observer_factory=lambda roots: SlowObserver(),
         stop_grace_s=0.01,
         warn=lambda message: None,

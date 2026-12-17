@@ -36,6 +36,7 @@ from subsmith.languages import LanguageProfile, load_pair
 from subsmith.languages.profile import Codes, OnscreenOcr, PromptRules
 from subsmith.languages.profiles import REGISTRY, LanguageRegistry
 from subsmith.languages.profiles._defaults import CUE_DEFAULTS
+from subsmith.languages.script import LATIN
 from subsmith.languages.tags import Tag
 from subsmith.models import ModelFiles, ModelInstall, ModelSpec
 from subsmith.onscreen import OnscreenStage
@@ -228,6 +229,7 @@ def synthetic_profile(tag: str, name: str) -> LanguageProfile:
         prompt=PromptRules(target_rules=f"Write {name} subtitles plainly."),
         cue=CUE_DEFAULTS,
         codes=Codes(whisper=tag[:2]),
+        script=LATIN,
         attribution=None,
         onscreen=OnscreenOcr(recognisers=()),
     )

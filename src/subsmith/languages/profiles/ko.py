@@ -3,6 +3,7 @@
 from subsmith.languages.attribution import WordAttribution
 from subsmith.languages.profile import Codes, LanguageProfile, OnscreenOcr, PromptRules
 from subsmith.languages.profiles._defaults import CUE_DEFAULTS, LATIN_CREDIT_WORDS
+from subsmith.languages.script import HANGUL
 from subsmith.languages.tags import Tag
 
 SOURCE_RULES = """\
@@ -25,6 +26,7 @@ PROFILE = LanguageProfile(
     prompt=PromptRules(source_rules=SOURCE_RULES),
     cue=CUE_DEFAULTS,
     codes=Codes(aliases=("kor",), iso_639_2b="kor"),
+    script=HANGUL,
     attribution=WordAttribution(
         words=LATIN_CREDIT_WORDS + KOREAN_CREDIT_WORDS,
         space_separated=KOREAN_SPACE_SEPARATED,

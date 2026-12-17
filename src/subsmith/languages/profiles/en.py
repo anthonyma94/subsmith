@@ -3,6 +3,7 @@
 from subsmith.languages.attribution import WordAttribution
 from subsmith.languages.profile import Codes, LanguageProfile, OnscreenOcr, PromptRules
 from subsmith.languages.profiles._defaults import CUE_DEFAULTS, LATIN_CREDIT_WORDS
+from subsmith.languages.script import LATIN
 from subsmith.languages.tags import Tag
 
 TARGET_RULES = """\
@@ -17,6 +18,7 @@ PROFILE = LanguageProfile(
     prompt=PromptRules(target_rules=TARGET_RULES),
     cue=CUE_DEFAULTS,
     codes=Codes(aliases=("eng",), iso_639_2b="eng"),
+    script=LATIN,
     attribution=WordAttribution(words=LATIN_CREDIT_WORDS),
     # A CPU only machine takes the dedicated mobile recogniser; an accelerator takes the
     # multilingual server recogniser, which is the larger ch/en/ja build.

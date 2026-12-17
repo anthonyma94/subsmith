@@ -14,6 +14,7 @@ from subsmith.languages.marker import MarkerSource, MarkerVerdict, resolve_marke
 from subsmith.languages.profile import Codes, LanguageProfile, OnscreenOcr, PromptRules
 from subsmith.languages.profiles import REGISTRY
 from subsmith.languages.profiles._defaults import CUE_DEFAULTS
+from subsmith.languages.script import LATIN
 from subsmith.languages.tags import Tag
 
 
@@ -29,6 +30,7 @@ def make_profile(
         prompt=PromptRules(),
         cue=CUE_DEFAULTS,
         codes=Codes(aliases=aliases),
+        script=LATIN,
         attribution=None,
         onscreen=OnscreenOcr(recognisers=()),
     )
