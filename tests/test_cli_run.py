@@ -18,6 +18,10 @@ interrupted. Every seam is injectable, so no test needs a model, a socket or a m
 from __future__ import annotations
 
 import json
+import os
+import signal
+import threading
+import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -25,6 +29,7 @@ from typing import Any
 import pytest
 
 import subsmith.cli.run
+import subsmith.pipeline.run
 from subsmith.cli import main
 from subsmith.cli.run import build_onscreen, load_job
 from subsmith.languages import LanguageProfile, load_pair
@@ -34,10 +39,12 @@ from subsmith.languages.profiles._defaults import CUE_DEFAULTS
 from subsmith.languages.tags import Tag
 from subsmith.models import ModelFiles, ModelInstall, ModelSpec
 from subsmith.onscreen import OnscreenStage
+from subsmith.paths import JobLock
 from subsmith.pipeline.glossary import NominatedTerm
-from subsmith.pipeline.ingest import probe_media
+from subsmith.pipeline.ingest import CommandResult, probe_media
+from subsmith.pipeline.protocols import ProgressCallback
 from subsmith.pipeline.translate import ProviderRefusal
-from subsmith.pipeline.types import PASS_ONE, PASS_TWO, EngineName, JobConfig
+from subsmith.pipeline.types import PASS_ONE, PASS_TWO, EngineName, JobConfig, Segment
 from subsmith.watch.skip import decide
 from tests.fakes import FakeMediaRunner, FakeNominator, FakeTranscriber, FakeTranslator
 from tests.onscreen.fakes import FakeEngine, FakeFrameSource, fragment
@@ -443,6 +450,68 @@ def test_each_target_gets_its_own_working_directory_in_one_job(
         assert (job_dir / tag / "cues.json").is_file(), tag
 
 
+# --- CLI12.4: `--json` streams one JSON object per line on stdout -----------------------
+
+
+def test_json_streams_one_json_object_per_line_on_stdout_and_human_text_on_stderr(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+
+    code, out, err = run_cli(home, [str(video), "--source", "ko", "--json"], capsys, onscreen=None)
+
+    assert code == 0, err
+    lines = out.splitlines()
+    assert lines
+    events = [json.loads(line) for line in lines]
+    assert all(isinstance(event, dict) for event in events)
+    assert [event for event in events if event["event"] == "stage"] == [
+        {"event": "stage", "stage": stage, "status": "ok"}
+        for stage in (
+            "probe",
+            "extract",
+            "transcribe",
+            "glossary",
+            "translate",
+            "fit",
+            "write",
+        )
+    ]
+    assert [event["path"] for event in events if event["event"] == "wrote"] == [
+        str(video.parent / "input.en.srt"),
+        str(video.parent / "input.en.ass"),
+    ]
+    assert sum(1 for event in events if event["event"] == "wrote") == 2
+    # The human rendering still exists, on stderr only.
+    assert "probe: ok" in err
+    assert f"wrote {video.parent / 'input.en.srt'}" in err
+    assert "probe: ok" not in out
+
+
+def test_json_keeps_the_model_install_lines_off_stdout(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = write_home(tmp_path, engine="local")
+    video = write_video(tmp_path)
+    install = model_install(tmp_path)
+    monkeypatch.setattr(subsmith.cli.run, "resolve_for_pair", lambda pair, **kw: install)
+    monkeypatch.setattr(
+        subsmith.cli.run.OnnxOcrEngine,
+        "for_language",
+        staticmethod(lambda *args, **kwargs: FakeEngine()),
+    )
+    monkeypatch.setattr(subsmith.cli.run, "FfmpegFrameSource", lambda path: FakeFrameSource())
+
+    code, out, err = run_cli(home, [str(video), "--source", "ko", "--json"], capsys, onscreen=None)
+
+    assert code == 0, err
+    for line in out.splitlines():
+        assert isinstance(json.loads(line), dict)
+    assert "installed rec.onnx" in err
+    assert "installed rec.onnx" not in out
+
+
 # --- CLI12.5: the exit codes ------------------------------------------------------------
 
 
@@ -639,6 +708,44 @@ def test_several_videos_run_with_a_job_directory_each(
     assert len(job_dirs) == 2
 
 
+def test_a_second_run_on_the_same_job_directory_skips_completed_stages(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    chosen = tmp_path / "out"
+
+    first_code, first_out, first_err = run_cli(
+        home,
+        [str(video), "--source", "ko", "--job-dir", str(chosen)],
+        capsys,
+        onscreen=None,
+    )
+    transcriber = FakeTranscriber()
+    second_code, second_out, second_err = run_cli(
+        home,
+        [str(video), "--source", "ko", "--job-dir", str(chosen), "--overwrite"],
+        capsys,
+        transcriber=transcriber,
+        onscreen=None,
+    )
+
+    assert first_code == 0, first_err
+    assert stages_of(first_out) == [
+        "probe",
+        "extract",
+        "transcribe",
+        "glossary",
+        "translate",
+        "fit",
+        "write",
+    ]
+    assert second_code == 0, second_err
+    assert stages_of(second_out) == ["write"]
+    assert transcriber.calls == []
+    assert (video.parent / "input.en.srt").is_file()
+
+
 def test_exit_four_when_the_provider_refuses_a_request(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -670,6 +777,532 @@ def test_exit_130_when_the_run_is_interrupted(
     assert code == 130
     assert "interrupted" in err
     assert "Traceback" not in err
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal delivery")
+def test_a_sigint_during_ffmpeg_ingest_exits_130_not_a_pipeline_failure(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class InterruptingMedia(FakeMediaRunner):
+        def run(self, argv: Sequence[str]) -> Any:
+            if argv[0] == "ffmpeg":
+                os.kill(os.getpid(), signal.SIGINT)
+                return CommandResult(255, "", "")
+            return super().run(argv)
+
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+
+    code, _, err = run_cli(
+        home,
+        [str(video), "--source", "ko"],
+        capsys,
+        runner=InterruptingMedia(),
+        onscreen=None,
+    )
+
+    assert code == 130
+    assert "interrupted" in err
+    assert "ffmpeg could not extract" not in err
+    assert "Traceback" not in err
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal delivery")
+def test_a_sigint_during_ffprobe_ingest_exits_130_not_a_pipeline_failure(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class InterruptingMedia(FakeMediaRunner):
+        def run(self, argv: Sequence[str]) -> Any:
+            if argv[0] == "ffprobe":
+                os.kill(os.getpid(), signal.SIGINT)
+                return CommandResult(1, "", "probe stopped by signal")
+            return super().run(argv)
+
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+
+    code, _, err = run_cli(
+        home,
+        [str(video), "--source", "ko"],
+        capsys,
+        runner=InterruptingMedia(),
+        onscreen=None,
+    )
+
+    assert code == 130
+    assert "interrupted" in err
+    assert "ffprobe could not read" not in err
+    assert "Traceback" not in err
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal delivery")
+def test_a_provider_refusal_after_a_pending_sigint_still_exits_130(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class RefusingAfterInterrupt(FakeTranslator):
+        def translate(self, request: Any) -> Any:
+            os.kill(os.getpid(), signal.SIGINT)
+            raise ProviderRefusal("content_policy_violation", call="translate")
+
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+
+    code, _, err = run_cli(
+        home,
+        [str(video), "--source", "ko"],
+        capsys,
+        translator_for=lambda target: RefusingAfterInterrupt(),
+        onscreen=None,
+    )
+
+    assert code == 130
+    assert "interrupted" in err
+    assert "content_policy_violation" not in err
+    assert "Traceback" not in err
+
+
+def test_the_interrupt_guard_module_keeps_python_314_annotations() -> None:
+    from subsmith.cli.interrupts import InterruptGuard
+
+    assert InterruptGuard.__enter__.__annotations__["return"] is InterruptGuard
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal delivery")
+def test_one_sigint_finishes_the_stage_and_exits_130_with_a_resumable_job_directory(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class Interrupting(FakeTranscriber):
+        def transcribe(
+            self,
+            audio_path: Path,
+            *,
+            language: str,
+            hotwords: Sequence[str] = (),
+            pass_index: int = PASS_ONE,
+            on_progress: ProgressCallback | None = None,
+        ) -> list[Segment]:
+            if pass_index == PASS_ONE:
+                os.kill(os.getpid(), signal.SIGINT)
+            return super().transcribe(
+                audio_path,
+                language=language,
+                hotwords=hotwords,
+                pass_index=pass_index,
+                on_progress=on_progress,
+            )
+
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    chosen = tmp_path / "out"
+    transcriber = Interrupting()
+
+    code, _, err = run_cli(
+        home,
+        [str(video), "--source", "ko", "--job-dir", str(chosen)],
+        capsys,
+        transcriber=transcriber,
+    )
+
+    assert code == 130
+    assert "interrupted" in err
+    assert "Traceback" not in err
+    # The stage that was running finished and reported its artifacts; the next never began.
+    assert (chosen / "job.json").is_file()
+    assert (chosen / "probe.json").is_file()
+    assert (chosen / "audio.wav").is_file()
+    assert not (chosen / "segments.json").exists()
+    assert [call.pass_index for call in transcriber.calls] == [PASS_ONE]
+    assert not list(chosen.glob("*.part"))
+    assert not list(chosen.glob("*.tmp"))
+    assert not (tmp_path / "input.en.srt").exists()
+    # Resumable: the lock was released, and another run on the same directory completes.
+    second_code, _, second_err = run_cli(
+        home,
+        [str(video), "--source", "ko", "--job-dir", str(chosen)],
+        capsys,
+        transcriber=FakeTranscriber(),
+    )
+    assert second_code == 0, second_err
+    assert (tmp_path / "input.en.srt").is_file()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal delivery")
+def test_a_sigint_during_the_glossary_pass_keeps_segments_json_and_exits_130(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class InterruptingPassTwo(FakeTranscriber):
+        def transcribe(
+            self,
+            audio_path: Path,
+            *,
+            language: str,
+            hotwords: Sequence[str] = (),
+            pass_index: int = PASS_ONE,
+            on_progress: ProgressCallback | None = None,
+        ) -> list[Segment]:
+            if pass_index == PASS_TWO:
+                os.kill(os.getpid(), signal.SIGINT)
+            return super().transcribe(
+                audio_path,
+                language=language,
+                hotwords=hotwords,
+                pass_index=pass_index,
+                on_progress=on_progress,
+            )
+
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    chosen = tmp_path / "out"
+    transcriber = InterruptingPassTwo()
+
+    code, _, err = run_cli(
+        home,
+        [str(video), "--source", "ko", "--job-dir", str(chosen)],
+        capsys,
+        transcriber=transcriber,
+    )
+
+    assert code == 130
+    assert "interrupted" in err
+    assert "Traceback" not in err
+    assert [call.pass_index for call in transcriber.calls] == [PASS_ONE, PASS_TWO]
+    assert (chosen / "glossary.tsv").is_file()
+    # Both passes finished and merged, so the recognition artifact is kept for resume.
+    assert (chosen / "segments.json").is_file()
+    second_transcriber = FakeTranscriber()
+    second_code, _, second_err = run_cli(
+        home,
+        [str(video), "--source", "ko", "--job-dir", str(chosen)],
+        capsys,
+        transcriber=second_transcriber,
+    )
+    assert second_code == 0, second_err
+    assert second_transcriber.calls == []
+    assert (video.parent / "input.en.srt").is_file()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal delivery")
+def test_a_sigint_during_ffmpeg_ingest_reports_probe_and_extract_before_exiting_130(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class InterruptingMedia(FakeMediaRunner):
+        def run(self, argv: Sequence[str]) -> Any:
+            if argv[0] == "ffmpeg":
+                os.kill(os.getpid(), signal.SIGINT)
+            return super().run(argv)
+
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    chosen = tmp_path / "out"
+
+    code, out, err = run_cli(
+        home,
+        [str(video), "--source", "ko", "--json", "--job-dir", str(chosen)],
+        capsys,
+        runner=InterruptingMedia(),
+    )
+
+    assert code == 130
+    assert "interrupted" in err
+    assert "Traceback" not in err
+    events = [json.loads(line) for line in out.splitlines()]
+    assert events == [
+        {"event": "stage", "stage": "probe", "status": "ok"},
+        {"event": "stage", "stage": "extract", "status": "ok"},
+    ]
+    assert (chosen / "probe.json").is_file()
+    assert (chosen / "audio.wav").is_file()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal delivery")
+def test_a_sigint_during_fit_keeps_the_cues_artifact_and_exits_130(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_fit = subsmith.pipeline.run.fit_cues
+
+    def interrupt_after_fitting(*args: Any, **kwargs: Any) -> Any:
+        fitted = real_fit(*args, **kwargs)
+        os.kill(os.getpid(), signal.SIGINT)
+        return fitted
+
+    monkeypatch.setattr("subsmith.pipeline.run.fit_cues", interrupt_after_fitting)
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    chosen = tmp_path / "out"
+
+    code, out, err = run_cli(
+        home,
+        [str(video), "--source", "ko", "--job-dir", str(chosen)],
+        capsys,
+    )
+
+    assert code == 130
+    assert "interrupted" in err
+    assert "Traceback" not in err
+    assert "fit: ok" in out
+    assert (chosen / "cues.json").is_file()
+    assert not (video.parent / "input.en.srt").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal delivery")
+def test_a_second_sigint_exits_without_waiting_for_the_stage(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    entered = threading.Event()
+    finished = threading.Event()
+
+    class Blocking(FakeTranscriber):
+        def transcribe(
+            self,
+            audio_path: Path,
+            *,
+            language: str,
+            hotwords: Sequence[str] = (),
+            pass_index: int = PASS_ONE,
+            on_progress: ProgressCallback | None = None,
+        ) -> list[Segment]:
+            entered.set()
+            finished.wait(timeout=10)
+            finished.set()
+            return super().transcribe(
+                audio_path,
+                language=language,
+                hotwords=hotwords,
+                pass_index=pass_index,
+                on_progress=on_progress,
+            )
+
+    def interrupt_twice() -> None:
+        entered.wait(timeout=5)
+        os.kill(os.getpid(), signal.SIGINT)
+        time.sleep(0.1)
+        os.kill(os.getpid(), signal.SIGINT)
+
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    sender = threading.Thread(target=interrupt_twice)
+    sender.start()
+    try:
+        started = time.monotonic()
+        code, _, err = run_cli(home, [str(video), "--source", "ko"], capsys, transcriber=Blocking())
+        elapsed = time.monotonic() - started
+    finally:
+        sender.join()
+
+    assert code == 130
+    assert "interrupted" in err
+    assert "Traceback" not in err
+    assert not finished.is_set()
+    assert elapsed < 5
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal delivery")
+def test_a_sigint_during_the_qa_report_exits_130_with_the_deliverables_written(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_measure = subsmith.pipeline.run.measure_qa
+
+    def interrupt_after_measuring(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        report = real_measure(*args, **kwargs)
+        os.kill(os.getpid(), signal.SIGINT)
+        return report
+
+    monkeypatch.setattr("subsmith.pipeline.run.measure_qa", interrupt_after_measuring)
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+
+    code, out, err = run_cli(home, [str(video), "--source", "ko"], capsys, onscreen=None)
+
+    assert code == 130
+    assert "interrupted" in err
+    assert "Traceback" not in err
+    assert "write: ok" in out
+    assert (video.parent / "input.en.srt").is_file()
+    assert (video.parent / "input.en.ass").is_file()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal delivery")
+def test_a_sigint_during_one_target_stops_before_the_next_target_translates(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_measure = subsmith.pipeline.run.measure_qa
+
+    def interrupt_after_measuring(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        report = real_measure(*args, **kwargs)
+        os.kill(os.getpid(), signal.SIGINT)
+        return report
+
+    monkeypatch.setattr("subsmith.pipeline.run.measure_qa", interrupt_after_measuring)
+    built: dict[str, FakeTranslator] = {}
+
+    def translator_for(target: LanguageProfile) -> FakeTranslator:
+        translator = FakeTranslator()
+        built[str(target.tag)] = translator
+        return translator
+
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+
+    code, _, err = run_cli(
+        home,
+        [str(video), "--source", "ko", "--target", "en", "--target", "de"],
+        capsys,
+        registry=three_languages(),
+        translator_for=translator_for,
+        onscreen=None,
+    )
+
+    assert code == 130
+    assert "interrupted" in err
+    assert "en" in built and built["en"].requests
+    assert "de" not in built
+    assert not (video.parent / "input.de.srt").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal delivery")
+def test_a_sigint_during_write_keeps_qa_and_emits_wrote_events(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_write = subsmith.pipeline.run.write_srt
+    writes = {"count": 0}
+
+    def interrupt_after_writing(*args: Any, **kwargs: Any) -> Path:
+        path = real_write(*args, **kwargs)
+        writes["count"] += 1
+        if writes["count"] == 1:
+            os.kill(os.getpid(), signal.SIGINT)
+        return path
+
+    monkeypatch.setattr("subsmith.pipeline.run.write_srt", interrupt_after_writing)
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    chosen = tmp_path / "out"
+
+    code, out, err = run_cli(
+        home,
+        [str(video), "--source", "ko", "--json", "--job-dir", str(chosen)],
+        capsys,
+        onscreen=None,
+    )
+
+    assert code == 130
+    assert "interrupted" in err
+    assert "Traceback" not in err
+    events = [json.loads(line) for line in out.splitlines()]
+    wrote = [event["path"] for event in events if event["event"] == "wrote"]
+    assert wrote == [
+        str(video.parent / "input.en.srt"),
+        str(video.parent / "input.en.ass"),
+    ]
+    assert (chosen / "qa.json").is_file()
+    assert (video.parent / "input.en.srt").is_file()
+    assert (video.parent / "input.en.ass").is_file()
+    second_code, second_out, second_err = run_cli(
+        home,
+        [str(video), "--source", "ko", "--job-dir", str(chosen), "--overwrite"],
+        capsys,
+        onscreen=None,
+    )
+    assert second_code == 0, second_err
+    assert stages_of(second_out) == ["write"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal delivery")
+def test_a_sigint_before_the_next_target_emits_the_finished_targets_wrote_events(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_measure = subsmith.pipeline.run.measure_qa
+    measured = {"count": 0}
+
+    def interrupt_after_first_target(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        report = real_measure(*args, **kwargs)
+        measured["count"] += 1
+        if measured["count"] == 1:
+            os.kill(os.getpid(), signal.SIGINT)
+        return report
+
+    monkeypatch.setattr("subsmith.pipeline.run.measure_qa", interrupt_after_first_target)
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    chosen = tmp_path / "out"
+
+    code, out, err = run_cli(
+        home,
+        [
+            str(video),
+            "--source",
+            "ko",
+            "--target",
+            "en",
+            "--target",
+            "de",
+            "--json",
+            "--job-dir",
+            str(chosen),
+        ],
+        capsys,
+        registry=three_languages(),
+        onscreen=None,
+    )
+
+    assert code == 130
+    assert "interrupted" in err
+    assert "Traceback" not in err
+    events = [json.loads(line) for line in out.splitlines()]
+    wrote = [event["path"] for event in events if event["event"] == "wrote"]
+    assert wrote == [
+        str(video.parent / "input.en.srt"),
+        str(video.parent / "input.en.ass"),
+    ]
+    assert [event["stage"] for event in events if event["event"] == "stage"].count("write") == 1
+    assert (video.parent / "input.en.srt").is_file()
+    assert not (video.parent / "input.de.srt").exists()
+
+
+# --- CLI12.16: a held job directory is refused with exit 2 ------------------------------
+
+
+def test_a_second_run_on_a_held_job_directory_exits_two_naming_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    chosen = tmp_path / "job"
+    chosen.mkdir()
+    first_artifacts = {
+        "job.json": '{"source_lang": "ko"}',
+        "segments.json": '{"segments": []}',
+    }
+    for name, text in first_artifacts.items():
+        (chosen / name).write_text(text, encoding="utf-8")
+    held = JobLock(chosen)
+    held.acquire()
+    try:
+        code, _, err = run_cli(
+            home, [str(video), "--source", "ko", "--job-dir", str(chosen)], capsys
+        )
+        names = sorted(path.name for path in chosen.iterdir())
+    finally:
+        held.release()
+
+    assert code == 2
+    assert str(chosen) in err
+    assert "another run holds" in err
+    assert "Traceback" not in err
+    assert names == [".lock", "job.json", "segments.json"]
+    for name, text in first_artifacts.items():
+        assert (chosen / name).read_text(encoding="utf-8") == text
+    assert not (tmp_path / "input.en.srt").exists()
 
 
 # --- The wiring the command itself performs --------------------------------------------
