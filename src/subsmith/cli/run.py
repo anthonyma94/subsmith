@@ -111,7 +111,7 @@ def load_job(path: Path) -> JobConfig:
     """
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError as error:
+    except (OSError, UnicodeDecodeError) as error:
         raise ConfigurationError(f"cannot read the job description {path}: {error}") from error
     try:
         payload = json.loads(text)
@@ -596,7 +596,12 @@ def _run(
         interrupts.check()
         if check.matches and not options.regenerate:
             if not options.json and _is_terminal():
-                if not _ask_generate(job.input_path, check.matches):
+                generate = _ask_generate(job.input_path, check.matches)
+                # The prompt waits on a terminal, so a SIGINT there only sets the guard
+                # flag; check it before acting on the answer, or a declined prompt would
+                # print the skip line and exit 0, and an accepted one would start the job.
+                interrupts.check()
+                if not generate:
                     events.skip(job.input_path, check.matches, hint=False)
                     continue
             else:

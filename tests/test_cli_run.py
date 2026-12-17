@@ -648,6 +648,22 @@ def test_exit_two_when_the_job_file_is_not_json(
     assert "job.json" in err
 
 
+def test_exit_two_when_the_job_file_is_not_utf8(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    path = tmp_path / "job.json"
+    path.write_bytes("{not json}".encode("utf-16"))
+
+    code, out, err = run_cli(home, ["--job", str(path)], capsys)
+
+    assert code == 2
+    assert "job.json" in err
+    assert "cannot read the job description" in err
+    assert "Traceback" not in err
+    assert out == ""
+
+
 def test_exit_two_when_a_job_file_target_has_no_shipped_profile(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1551,6 +1567,62 @@ def test_a_terminal_run_answering_yes_generates_despite_the_embedded_track(
     assert (tmp_path / "input.en.srt").is_file()
     assert "probe: ok" in out
     assert not any(line.startswith("skip ") for line in out.splitlines())
+
+
+def interrupt_at_prompt(monkeypatch: pytest.MonkeyPatch, answer: str) -> list[str]:
+    """Run as if on a terminal where SIGINT arrives while the prompt waits for `answer`."""
+    prompts: list[str] = []
+
+    def reply(prompt: str = "") -> str:
+        prompts.append(prompt)
+        os.kill(os.getpid(), signal.SIGINT)
+        return answer
+
+    monkeypatch.setattr(subsmith.cli.run, "_is_terminal", lambda: True)
+    monkeypatch.setattr("builtins.input", reply)
+    return prompts
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal delivery")
+def test_a_sigint_while_declining_the_generate_prompt_exits_130(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    prompts = interrupt_at_prompt(monkeypatch, "n")
+    runner = EmbeddedTrackRunner()
+
+    code, out, err = run_cli(home, [str(video), "--source", "ko"], capsys, runner=runner)
+
+    assert code == 130
+    assert "subsmith-cli: interrupted" in err
+    assert "Traceback" not in err
+    assert out == ""
+    assert prompts and "embedded stream 2" in prompts[0]
+    assert [call[0] for call in runner.calls] == ["ffprobe"]
+    assert not (tmp_path / "jobs").exists()
+    assert not (tmp_path / "input.en.srt").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal delivery")
+def test_a_sigint_while_accepting_the_generate_prompt_exits_130(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    prompts = interrupt_at_prompt(monkeypatch, "y")
+    runner = EmbeddedTrackRunner()
+
+    code, out, err = run_cli(home, [str(video), "--source", "ko"], capsys, runner=runner)
+
+    assert code == 130
+    assert "subsmith-cli: interrupted" in err
+    assert "Traceback" not in err
+    assert out == ""
+    assert prompts and "embedded stream 2" in prompts[0]
+    assert [call[0] for call in runner.calls] == ["ffprobe"]
+    assert not (tmp_path / "jobs").exists()
+    assert not (tmp_path / "input.en.srt").exists()
 
 
 def test_json_run_streams_stage_and_wrote_events_on_stdout_with_human_lines_on_stderr(
