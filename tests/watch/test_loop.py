@@ -187,6 +187,28 @@ class RepeatingObserver:
         self.closed = True
 
 
+class RewritingObserver(FakeObserver):
+    """Delivers one event after rewriting a file to a new length with its mtime kept."""
+
+    def __init__(self, clock: FakeClock, path: Path, content: bytes) -> None:
+        super().__init__(clock, [FileEvent(path, "modified")])
+        self._path = path
+        self._content = content
+        self._rewritten = False
+
+    def poll(self, timeout_s: float) -> list[FileEvent]:
+        events = super().poll(timeout_s)
+        if events and not self._rewritten:
+            self._rewritten = True
+            before = self._path.stat()
+            write_video(self._path, self._content)
+            os.utime(self._path, ns=(before.st_atime_ns, before.st_mtime_ns))
+            after = self._path.stat()
+            assert after.st_size != before.st_size
+            assert after.st_mtime_ns == before.st_mtime_ns
+        return events
+
+
 class TickObserver:
     """An event source that advances the shared clock one second per poll."""
 
@@ -475,8 +497,14 @@ def test_a_file_is_queued_only_after_the_settle_window_and_an_unchanged_stat(
     loop.note_event(video, 105.5)
     assert loop.collect_ready(110.4) == []
 
-    # A size change inside the window restarts it as well, so a growing file is never opened.
+    # A size-only change inside the window restarts it as well, so a growing file is
+    # never opened even when its mtime is left untouched.
+    before = video.stat()
     write_video(video, b"one two")
+    os.utime(video, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = video.stat()
+    assert after.st_size != before.st_size
+    assert after.st_mtime_ns == before.st_mtime_ns
     assert loop.collect_ready(120.0) == []
     assert loop.collect_ready(124.9) == []
 
@@ -503,6 +531,33 @@ def test_an_mtime_only_change_inside_the_settle_window_restarts_it(tmp_path: Pat
 
     ready = loop.collect_ready(110.0)
     assert [entry.path for entry in ready] == [video]
+
+
+def test_a_size_only_change_between_reconciles_restarts_the_settle_window(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "tv"
+    root.mkdir()
+    video = write_video(root / "show.mkv", b"part")
+    paths, settings = write_home(tmp_path, include=root, settle_s=5)
+    launcher = RecordingLauncher([0])
+    loop = build_loop(paths, settings, root, launcher=launcher)
+
+    assert run_loop(loop, iterations=1) == 0
+
+    before = video.stat()
+    write_video(video, b"part and more")
+    os.utime(video, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = video.stat()
+    assert after.st_size != before.st_size
+    assert after.st_mtime_ns == before.st_mtime_ns
+
+    loop.reconcile(2.0)
+    assert loop.collect_ready(6.9) == []
+
+    ready = loop.collect_ready(7.0)
+    assert [entry.path for entry in ready] == [video]
+    assert launcher.argvs == []
 
 
 def test_a_file_still_growing_is_never_opened(tmp_path: Path) -> None:
@@ -633,8 +688,13 @@ def test_a_permanent_failure_is_not_retried_until_the_file_changes(tmp_path: Pat
     run_loop(second, iterations=6)
     assert len(launcher.argvs) == 1
 
-    # A size change re-opens it.
+    # A size-only change re-opens it.
+    before = video.stat()
     write_video(video, b"bad but longer")
+    os.utime(video, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = video.stat()
+    assert after.st_size != before.st_size
+    assert after.st_mtime_ns == before.st_mtime_ns
     third = build_loop(paths, settings, root, launcher=launcher)
     run_loop(third, iterations=6)
     assert len(launcher.argvs) == 2
@@ -712,7 +772,7 @@ def test_an_event_for_an_unchanged_failed_file_does_not_reopen_it(tmp_path: Path
     root = tmp_path / "tv"
     root.mkdir()
     video = write_video(root / "show.mkv", b"bad")
-    paths, settings = write_home(tmp_path, include=root, events="auto", interval=1, settle_s=0)
+    paths, settings = write_home(tmp_path, include=root, events="auto", interval=60, settle_s=0)
     launcher = RecordingLauncher([1, 1, 1, 1])
     clock = FakeClock()
     observer = RepeatingObserver(clock, [FileEvent(video, "opened")])
@@ -725,7 +785,7 @@ def test_an_event_for_an_unchanged_failed_file_does_not_reopen_it(tmp_path: Path
         clock=clock,
     )
 
-    code = run_loop(loop, iterations=12)
+    code = run_loop(loop, iterations=2)
 
     assert code == 0
     assert len(launcher.argvs) == 1
@@ -733,18 +793,18 @@ def test_an_event_for_an_unchanged_failed_file_does_not_reopen_it(tmp_path: Path
     assert record.verdict == "failed"
     assert record.attempts == 1
 
-    # A changed file still reopens through the same event path.
-    write_video(video, b"bad but longer")
-    second_observer = RepeatingObserver(clock, [FileEvent(video, "modified")])
+    # A size-only change still reopens through the same event path, even before the next
+    # reconcile has looked at the file.
+    rewriting = RewritingObserver(clock, video, b"bad and longer")
     second = build_loop(
         paths,
         settings,
         root,
         launcher=launcher,
-        observer_factory=lambda roots: second_observer,
+        observer_factory=lambda roots: rewriting,
         clock=clock,
     )
-    code = run_loop(second, iterations=12)
+    code = run_loop(second, iterations=2)
     assert code == 0
     assert len(launcher.argvs) == 2
 
@@ -893,15 +953,26 @@ def test_recovering_a_started_record_at_the_attempt_limit_emits_a_failed_line(
 # --- three consecutive failures of the same class stop the loop with exit 4 -------------
 
 
+@pytest.mark.parametrize(
+    ("failure_class", "exit_code", "max_attempts"),
+    [
+        pytest.param("permanent", 1, 10, id="permanent"),
+        pytest.param("transient", 70, 1, id="transient"),
+    ],
+)
 def test_three_consecutive_failures_of_the_same_class_stop_the_loop_with_exit_four(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    failure_class: str,
+    exit_code: int,
+    max_attempts: int,
 ) -> None:
     root = tmp_path / "tv"
     root.mkdir()
     for index, name in enumerate(["a.mkv", "b.mkv", "c.mkv"], start=1):
         write_video(root / name, b"data", mtime_ns=index * 1_000_000_000)
-    paths, settings = write_home(tmp_path, include=root, max_attempts=10)
-    launcher = RecordingLauncher([1, 1, 1, 1])
+    paths, settings = write_home(tmp_path, include=root, max_attempts=max_attempts)
+    launcher = RecordingLauncher([exit_code] * 4)
     loop = build_loop(paths, settings, root, launcher=launcher)
 
     code = run_loop(loop, iterations=12)
@@ -909,12 +980,12 @@ def test_three_consecutive_failures_of_the_same_class_stop_the_loop_with_exit_fo
     captured = capsys.readouterr()
     assert code == 4
     assert len(launcher.argvs) == 3
-    assert "permanent" in captured.err
-    assert "three consecutive" in captured.err
+    assert f"three consecutive {failure_class} failures" in captured.err
     # The failure that stopped the loop is recorded, not left in flight.
     records = state_for(paths, root.resolve()).files
-    assert all(record.verdict == "failed" for record in records.values())
     assert len(records) == 3
+    assert all(record.verdict == "failed" for record in records.values())
+    assert all(record.attempts == 1 for record in records.values())
 
 
 def test_a_different_failure_class_resets_the_consecutive_count(
