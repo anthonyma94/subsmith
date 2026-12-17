@@ -252,8 +252,9 @@ class WatchLock:
                 os.lseek(handle, 0, os.SEEK_SET)
                 msvcrt.locking(handle, msvcrt.LK_NBLCK, 1)
             else:
-                import fcntl
+                import fcntl as fcntl_module
 
+                fcntl: Any = fcntl_module
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as error:
             os.close(handle)
@@ -275,8 +276,9 @@ class WatchLock:
                 os.lseek(handle, 0, os.SEEK_SET)
                 msvcrt.locking(handle, msvcrt.LK_UNLCK, 1)
             else:
-                import fcntl
+                import fcntl as fcntl_module
 
+                fcntl: Any = fcntl_module
                 fcntl.flock(handle, fcntl.LOCK_UN)
         finally:
             os.close(handle)

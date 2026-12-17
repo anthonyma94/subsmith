@@ -437,7 +437,7 @@ def test_a_file_reference_is_read_with_one_trailing_newline_removed(
         "[translate]\n"
         'base_url = "https://gateway.test/v1"\n'
         'model = "m"\n'
-        f'api_key = "{{file:{secret}}}"\n',
+        f'api_key = "{{file:{secret.as_posix()}}}"\n',
     )
     code, out, err = run_cli(["--home", str(home), "settings", "show", "--reveal"], capsys)
     assert code == 0, err
@@ -462,11 +462,11 @@ def test_an_unreadable_or_empty_file_reference_names_the_path(
         "[translate]\n"
         'base_url = "https://gateway.test/v1"\n'
         'model = "m"\n'
-        f'api_key = "{{file:{secret}}}"\n',
+        f'api_key = "{{file:{secret.as_posix()}}}"\n',
     )
     code, _, err = run_cli(["--home", str(home), "settings", "check"], capsys)
     assert code == 2
-    assert str(secret) in err
+    assert secret.as_posix() in err
     assert "translate.api_key" in err
     assert ":4:" in err
 

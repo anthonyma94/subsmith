@@ -49,7 +49,7 @@ location = "same_dir"
 target_languages = ["en"]
 
 [paths]
-job_root = "{job_root}"
+job_root = {job_root}
 
 [onscreen]
 engine = "off"
@@ -61,7 +61,7 @@ reconcile_interval_s = {interval}
 
 def write_home(tmp_path: Path, *, interval: int = 900) -> Path:
     home = tmp_path / "home"
-    text = SETTINGS.format(job_root=tmp_path / "jobs", interval=interval)
+    text = SETTINGS.format(job_root=json.dumps(str(tmp_path / "jobs")), interval=interval)
     path = home / "config" / "settings.toml"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")

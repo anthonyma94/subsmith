@@ -214,12 +214,14 @@ class SubprocessChild:
         if self._windows:
             self._stop_windows(graceful=False)
         else:
-            self._signal_group(signal.SIGKILL)
+            kill_signal: int = getattr(signal, "SIGKILL", int(signal.SIGTERM))
+            self._signal_group(kill_signal)
 
     def _signal_group(self, signum: int) -> None:
         pid = int(self._process.pid)
+        os_module: Any = os
         try:
-            os.killpg(os.getpgid(pid), signum)
+            os_module.killpg(os_module.getpgid(pid), signum)
         except ProcessLookupError, PermissionError:
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 self._process.send_signal(signum)

@@ -54,7 +54,7 @@ location = "same_dir"
 target_languages = ["en"]
 
 [paths]
-job_root = "{job_root}"
+job_root = {job_root}
 
 [onscreen]
 engine = "off"
@@ -84,7 +84,7 @@ def write_home(
     home = tmp_path / "home"
     include_text = json.dumps(str(include)) if include is not None else ""
     text = SETTINGS.format(
-        job_root=tmp_path / "jobs",
+        job_root=json.dumps(str(tmp_path / "jobs")),
         include=include_text,
         events=events,
         interval=interval,

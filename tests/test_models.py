@@ -10,6 +10,7 @@ Nothing here touches the network: a download is a `file://` URL or an injected o
 """
 
 import hashlib
+import os
 import subprocess
 from collections.abc import Sequence
 from http.client import IncompleteRead
@@ -371,10 +372,15 @@ def test_a_language_with_no_recognisers_is_refused_by_name() -> None:
 def test_the_default_directory_is_the_app_data_models_directory(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    if os.name == "nt":
+        monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+        expected = tmp_path / "local" / "subsmith" / "models"
+    else:
+        monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+        expected = tmp_path / "xdg" / "subsmith" / "models"
 
     assert ocr_files(("korean_mobile",)).directory == app_paths().models
-    assert app_paths().models == tmp_path / "xdg" / "subsmith" / "models"
+    assert app_paths().models == expected
 
 
 def test_prefer_server_reads_what_the_runtime_lists() -> None:

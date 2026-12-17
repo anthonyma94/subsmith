@@ -59,23 +59,36 @@ def lock_for(
 
 
 def fetch_environment(tmp_path: Path) -> dict[str, str]:
+    python_dir = str(Path(sys.executable).parent)
+    path = os.environ.get("PATH", "/usr/bin:/bin")
     return {
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "PATH": f"{python_dir}{os.pathsep}{path}",
         "HOME": str(tmp_path / "home"),
         "XDG_DATA_HOME": str(tmp_path / "xdg"),
         "LOCALAPPDATA": str(tmp_path / "localappdata"),
         "APPDATA": str(tmp_path / "appdata"),
         "PYTHONPATH": str(REPO / "src"),
-        "PYTHON": sys.executable,
+        "PYTHONIOENCODING": "utf-8",
+        "PYTHON": "python" if os.name == "nt" else sys.executable,
     }
 
 
+def bash_executable() -> str:
+    if os.name == "nt":
+        candidate = Path(os.environ.get("PROGRAMFILES", "C:/Program Files")) / "Git/bin/bash.exe"
+        if candidate.is_file():
+            return str(candidate)
+    return "bash"
+
+
 def run_install(tmp_path: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
-    command = ["bash", str(FETCH_SCRIPT), *arguments]
+    command = [bash_executable(), FETCH_SCRIPT.as_posix(), *arguments]
     return subprocess.run(
         command,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         env=fetch_environment(tmp_path),
         timeout=180,
     )
@@ -103,6 +116,8 @@ def test_the_fetch_script_prints_the_same_default_directory_as_python(tmp_path: 
         [sys.executable, "-m", "subsmith.models_cli", "dir"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         env=fetch_environment(tmp_path),
         timeout=180,
     )

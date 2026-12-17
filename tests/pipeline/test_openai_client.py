@@ -314,7 +314,7 @@ def test_the_first_request_carries_the_translate_table_resolved_from_a_reference
         else:
             source = tmp_path / name
             source.write_text(f"{value}\n", encoding="utf-8")
-            lines.append(f'{name} = "{{file:{source}}}"')
+            lines.append(f'{name} = "{{file:{source.as_posix()}}}"')
     lines.append("timeout_s = 30")
     settings_file = tmp_path / "settings.toml"
     settings_file.write_text("[translate]\n" + "\n".join(lines) + "\n", encoding="utf-8")

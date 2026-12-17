@@ -70,7 +70,7 @@ location = "same_dir"
 target_languages = ["en"]
 
 [paths]
-job_root = "{job_root}"
+job_root = {job_root}
 
 [onscreen]
 engine = "off"
@@ -89,7 +89,7 @@ def write_home(
     """A `--home` layout with a complete settings file, and the job root inside the tree."""
     home = tmp_path / "home"
     root = tmp_path / "jobs" if job_root is None else job_root
-    text = SETTINGS.format(job_root=root)
+    text = SETTINGS.format(job_root=json.dumps(str(root)))
     if format is None:
         text = text.replace('format = "both"\n', "")
     elif format != "both":
