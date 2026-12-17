@@ -101,4 +101,4 @@ jobs:
         shell: bash
         run: |
           if [ -x .venv/bin/python ]; then python=./.venv/bin/python; else python=./.venv/Scripts/python.exe; fi
-          "$python" -m pytest -o addopts="-q" tests/test_packaging.py::test_desktop_archive_runs_the_extracted_binary_with_no_python_installed
+          "$python" -m pytest -p no:pytestqt -o addopts="-q" tests/test_packaging.py::test_desktop_archive_runs_the_extracted_binary_with_no_python_installed

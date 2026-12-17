@@ -325,6 +325,7 @@ def test_ci_builds_and_smokes_the_desktop_archive_on_both_platforms() -> None:
     assert "ubuntu-latest" in job
     assert "windows-latest" in job
     assert "pyinstaller" in job.lower()
+    assert "-p no:pytestqt" in job
     assert "test_desktop_archive_runs_the_extracted_binary_with_no_python_installed" in job
     assert (ROOT / "packaging" / "archive_smoke.py").is_file()
 
