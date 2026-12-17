@@ -792,3 +792,42 @@ def test_a_setting_keyed_by_a_source_target_pair_is_refused(
     assert code == 2
     assert "'ko-en'" in err, err
     assert "source-target pair" in err, err
+
+
+# --- the output table: the format default and the vendor warning -----------------------
+
+
+def test_the_output_format_defaults_to_both_when_no_value_is_set(tmp_path: Path) -> None:
+    path = write_settings(tmp_path / "home", BASE)
+
+    assert load_settings(path).output.format == "both"
+
+
+@pytest.mark.parametrize(
+    ("name", "location", "warnings"),
+    [
+        ("jellyfin", "subs_folder", 1),
+        ("jellyfin", "same_dir", 0),
+        ("iso", "subs_folder", 0),
+    ],
+)
+def test_settings_check_warns_once_for_jellyfin_in_a_subs_folder_and_exits_zero(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+    location: str,
+    warnings: int,
+) -> None:
+    home = tmp_path / "home"
+    write_settings(home, BASE + f'\n[output]\nname = "{name}"\nlocation = "{location}"\n')
+
+    code, out, err = run_cli(["--home", str(home), "settings", "check"], capsys)
+
+    assert code == 0, err
+    assert out.strip() == f"{home / 'config' / 'settings.toml'}: ok"
+    warning_lines = [line for line in err.splitlines() if "warning" in line]
+    assert len(warning_lines) == warnings
+    if warnings:
+        assert "Jellyfin" in warning_lines[0]
+        assert "Subs" in warning_lines[0]
+        assert "written as asked" in warning_lines[0]

@@ -46,6 +46,15 @@ MAX_DIALOGUE_LINES = 2
 MAX_GRAPHICS_LINES = 2
 MAX_BLOCK_LINES = 3
 
+# ASS timestamps carry centiseconds, so both halves of a deliverable pair round cue edges
+# to this grid; an SRT and an ASS written from one cue list then name the same millisecond.
+SHARED_TIME_STEP_MS = 10
+
+
+def shared_time_ms(ms: int) -> int:
+    """Round a millisecond time onto the 10 ms grid both subtitle writers carry."""
+    return (ms + SHARED_TIME_STEP_MS // 2) // SHARED_TIME_STEP_MS * SHARED_TIME_STEP_MS
+
 
 class FieldError(ValueError):
     """A value failed an invariant. The message names the field that was wrong."""

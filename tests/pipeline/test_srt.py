@@ -116,6 +116,18 @@ def test_display_offset_shifts_the_written_copy_only() -> None:
     assert "00:00:01,500 --> 00:00:02,500" in text
 
 
+def test_cue_edges_round_to_the_shared_centisecond_grid() -> None:
+    # The ASS format carries centiseconds, so the SRT rounds to the same 10 ms grid
+    # and the two files name the same millisecond for every event.
+    text = render_srt([cue(1, 1_124, 2_646, "rounded")])
+    assert "00:00:01,120 --> 00:00:02,650" in text
+
+
+def test_a_cue_shorter_than_the_shared_precision_is_refused() -> None:
+    with pytest.raises(SrtError, match="10 ms"):
+        render_srt([cue(1, 1_001, 1_004, "tiny")])
+
+
 def test_offset_that_would_put_a_cue_before_zero_is_refused() -> None:
     with pytest.raises(SrtError):
         render_srt([cue(1, 200, 1_000, "too early")], offset_ms=-500)

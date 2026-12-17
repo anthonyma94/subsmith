@@ -30,7 +30,8 @@ Where: `src/subsmith/paths.py` (`AppPaths`, `app_paths`)
 A subtitle file format written by `src/subsmith/pipeline/ass.py`, one event per cue, with
 graphics lines first and dialogue lines after them. A cue that is all graphics uses the
 `ScreenText` style; a mixed cue uses `Dialogue` and wraps only its graphics lines in an
-inline override. Times are `H:MM:SS.cc` in centiseconds with unbounded hours, writes are
+inline override. Times are `H:MM:SS.cc` in centiseconds with unbounded hours; milliseconds
+round half up onto the grid and a cue too short to survive it is refused. Writes are
 atomic, and an existing file is kept unless the caller asks for the overwrite.
 
 Where: `src/subsmith/pipeline/ass.py`
@@ -408,8 +409,9 @@ srt or ass), `location` selects beside the video or the Subs folder inside its d
 `target_languages` names the targets a run with no `--target` uses, and `name` selects the
 filename shape: `plex` and `jellyfin` write the two-letter code, `iso` the three-letter ISO
 639-2/B code, and `plain` the whole BCP 47 tag. The name and location settings are
-independent, and a hyphenated `plain` tag is a filename suffix a player that selects by the
-two- or three-letter code will not recognise.
+independent: `jellyfin` with `subs_folder` is written as asked, and settings check warns
+once that Jellyfin reads subtitles from the video's folder only. A hyphenated `plain` tag is
+a filename suffix a player that selects by the two- or three-letter code will not recognise.
 
 Where: `src/subsmith/settings.py` (`OutputSettings`), `src/subsmith/pipeline/naming.py`,
 `src/subsmith/cli/run.py` (`_deliverables`)
@@ -598,9 +600,11 @@ Where: `src/subsmith/pipeline/output.py`
 
 settings.toml, the one validated file read once into a `Settings` object, and the settings
 init, check and show verbs. `init` writes a commented default without replacing an existing
-file, `check` validates and names the offending key and line, `show` prints the resolved
-values with secrets masked until `--reveal`. Table and key names are read case-sensitively,
-and a file that spells a table or key twice in two cases is refused naming both lines.
+file, `check` validates, names the offending key and line and prints one warning for an
+accepted combination a vendor does not read, such as Jellyfin naming with a Subs folder,
+while exiting 0, and `show` prints the resolved values with secrets masked until `--reveal`.
+Table and key names are read case-sensitively, and a file that spells a table or key twice
+in two cases is refused naming both lines.
 
 Where: `src/subsmith/settings.py`, `src/subsmith/cli/settings.py`
 
@@ -635,7 +639,9 @@ Where: `src/subsmith/watch/skip.py` (`decide`, `Decision`),
 
 The file a person actually keeps: sequential numbering from one, times in `HH:MM:SS,mmm`
 with unbounded hours, one blank line between blocks and a trailing newline. Writing is
-atomic, so a crash leaves either the old file or the new one and never half of each. The
+atomic, so a crash leaves either the old file or the new one and never half of each. Cue
+edges round to the 10 ms grid the ASS format carries, so the two files of a pair name the
+same millisecond for every event, and a cue too short to survive the grid is refused. The
 container offset is applied to the written copy only, and the cues in memory are never
 mutated.
 

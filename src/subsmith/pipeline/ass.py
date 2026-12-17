@@ -6,7 +6,9 @@ cue. A cue that is all graphics uses the `ScreenText` style. A cue that mixes th
 two uses `Dialogue` and wraps only its graphics lines in an inline override, because ASS
 styles apply to an event and the distinction here is per line.
 
-Times are `H:MM:SS.cc`, centiseconds, hours unbounded. Writes are atomic and an existing
+Times are `H:MM:SS.cc`, centiseconds, hours unbounded; milliseconds round half up to the
+nearest centisecond, and the SRT writer rounds its cue edges onto the same 10 ms grid so
+the two files name the same millisecond for every event. Writes are atomic and an existing
 file is kept unless the caller asks for the overwrite, matching the SRT writer.
 """
 
@@ -17,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from subsmith.pipeline.atomic import write_text_atomic
-from subsmith.pipeline.types import Cue, FieldError
+from subsmith.pipeline.types import SHARED_TIME_STEP_MS, Cue, FieldError, shared_time_ms
 
 
 class AssError(ValueError):
@@ -139,13 +141,14 @@ EVENT_FIELDS = (
 
 
 def format_ass_time(ms: int) -> str:
-    """`H:MM:SS.cc`; centiseconds truncate, hours are unbounded."""
+    """`H:MM:SS.cc`; milliseconds round half up to centiseconds, hours are unbounded."""
     if isinstance(ms, bool) or not isinstance(ms, int) or ms < 0:
         raise AssError(f"a timestamp is a non-negative int of milliseconds, got {ms!r}")
-    hours, remainder = divmod(ms, 3_600_000)
-    minutes, remainder = divmod(remainder, 60_000)
-    seconds, millis = divmod(remainder, 1_000)
-    return f"{hours}:{minutes:02d}:{seconds:02d}.{millis // 10:02d}"
+    total_centiseconds = (ms + 5) // 10
+    hours, remainder = divmod(total_centiseconds, 360_000)
+    minutes, remainder = divmod(remainder, 6_000)
+    seconds, centiseconds = divmod(remainder, 100)
+    return f"{hours}:{minutes:02d}:{seconds:02d}.{centiseconds:02d}"
 
 
 def _by_name(styles: Sequence[AssStyle]) -> tuple[AssStyle, AssStyle]:
@@ -188,21 +191,35 @@ def render_ass(
 ) -> str:
     """The whole script as text, with every cue shifted by the display offset."""
     dialogue, screen = _by_name(styles)
-    shifted = tuple(cue.shift(offset_ms) for cue in cues)
-    previous: Cue | None = None
-    for cue in shifted:
+    try:
+        shifted = tuple(cue.shift(offset_ms) for cue in cues)
+    except FieldError as error:
+        raise AssError(
+            f"display offset {offset_ms} ms would write a cue before zero: {error}"
+        ) from error
+    written = tuple(
+        (cue, shared_time_ms(cue.start_ms), shared_time_ms(cue.end_ms)) for cue in shifted
+    )
+    previous: tuple[Cue, int, int] | None = None
+    for cue, start, end in written:
+        if end <= start:
+            raise AssError(
+                f"cue {cue.id} spans {cue.duration_ms} ms, shorter than the"
+                f" {SHARED_TIME_STEP_MS} ms grid the SRT and ASS writers share"
+            )
         if previous is not None:
-            if cue.start_ms < previous.start_ms:
+            previous_cue, previous_start, previous_end = previous
+            if start < previous_start:
                 raise AssError(
-                    f"cue {cue.id} starts at {cue.start_ms} ms, before cue"
-                    f" {previous.id} at {previous.start_ms} ms; sort the cues before writing"
+                    f"cue {cue.id} starts at {start} ms, before cue"
+                    f" {previous_cue.id} at {previous_start} ms; sort the cues before writing"
                 )
-            if cue.start_ms < previous.end_ms:
+            if start < previous_end:
                 raise AssError(
-                    f"cue {cue.id} starts at {cue.start_ms} ms, inside cue"
-                    f" {previous.id} which ends at {previous.end_ms} ms"
+                    f"cue {cue.id} starts at {start} ms, inside cue"
+                    f" {previous_cue.id} which ends at {previous_end} ms"
                 )
-        previous = cue
+        previous = (cue, start, end)
     head = [
         "[Script Info]",
         "ScriptType: v4.00+",
@@ -219,16 +236,13 @@ def render_ass(
         "Format: " + ", ".join(EVENT_FIELDS),
     ]
     events: list[str] = []
-    for cue in shifted:
+    for cue, start, end in written:
         style_name, text = _event_text(cue, dialogue, screen)
         events.append(
-            f"Dialogue: 0,{format_ass_time(cue.start_ms)},{format_ass_time(cue.end_ms)},"
+            f"Dialogue: 0,{format_ass_time(start)},{format_ass_time(end)},"
             f"{style_name},,0,0,0,,{text}"
         )
-    try:
-        return "\n".join([*head, *events]) + "\n"
-    except FieldError as error:  # pragma: no cover - shift already validates
-        raise AssError(str(error)) from error
+    return "\n".join([*head, *events]) + "\n"
 
 
 def write_ass(

@@ -3,7 +3,8 @@
 Numbering is sequential from one, times are `HH:MM:SS,mmm` with unbounded hours, blocks
 are separated by one blank line, and the file ends with a newline. Writing is atomic: the
 new bytes go to a temporary file in the same directory and are renamed into place, so a
-crash leaves either the old file or the new one, never half of each.
+crash leaves either the old file or the new one, never half of each. Cue edges round onto
+the 10 ms grid the ASS writer carries, so the two deliverables agree on every event time.
 
 An existing file is never replaced unless the caller says so; with the flag, the old file
 is preserved as `.bak` first. The display offset is applied to the written copy
@@ -16,7 +17,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from subsmith.pipeline.atomic import write_text_atomic
-from subsmith.pipeline.types import Cue, FieldError
+from subsmith.pipeline.types import SHARED_TIME_STEP_MS, Cue, FieldError, shared_time_ms
 
 
 class SrtError(ValueError):
@@ -41,13 +42,14 @@ def format_timestamp(ms: int) -> str:
     return f"{hours:02d}:{minutes:02d}:{seconds:02d},{millis:03d}"
 
 
-def _shifted(cues: Sequence[Cue], offset_ms: int) -> tuple[Cue, ...]:
+def _shifted(cues: Sequence[Cue], offset_ms: int) -> tuple[tuple[Cue, int, int], ...]:
     try:
-        return tuple(cue.shift(offset_ms) for cue in cues)
+        shifted = tuple(cue.shift(offset_ms) for cue in cues)
     except FieldError as error:
         raise SrtError(
             f"display offset {offset_ms} ms would write a cue before zero: {error}"
         ) from error
+    return tuple((cue, shared_time_ms(cue.start_ms), shared_time_ms(cue.end_ms)) for cue in shifted)
 
 
 def render_srt(cues: Sequence[Cue], *, offset_ms: int = 0) -> str:
@@ -55,28 +57,34 @@ def render_srt(cues: Sequence[Cue], *, offset_ms: int = 0) -> str:
 
     Overlapping or out-of-order cues are refused here rather than written: the written
     times have to increase with no overlap, and this is the last boundary that can enforce
-    it without silently reordering a user's subtitles.
+    it without silently reordering a user's subtitles. Every edge is rounded onto the
+    10 ms grid the ASS writer carries, so the two files agree on every event time; a cue
+    too short to survive the grid is refused instead of written as a zero-length event.
     """
-    shifted = _shifted(tuple(cues), offset_ms)
-    previous: Cue | None = None
-    for cue in shifted:
+    written = _shifted(tuple(cues), offset_ms)
+    previous: tuple[Cue, int, int] | None = None
+    for cue, start, end in written:
+        if end <= start:
+            raise SrtError(
+                f"cue {cue.id} spans {cue.duration_ms} ms, shorter than the"
+                f" {SHARED_TIME_STEP_MS} ms grid the SRT and ASS writers share"
+            )
         if previous is not None:
-            if cue.start_ms < previous.start_ms:
+            previous_cue, previous_start, previous_end = previous
+            if start < previous_start:
                 raise SrtError(
-                    f"cue {cue.id} starts at {cue.start_ms} ms, before cue"
-                    f" {previous.id} at {previous.start_ms} ms; sort the cues before writing"
+                    f"cue {cue.id} starts at {start} ms, before cue"
+                    f" {previous_cue.id} at {previous_start} ms; sort the cues before writing"
                 )
-            if cue.start_ms < previous.end_ms:
+            if start < previous_end:
                 raise SrtError(
-                    f"cue {cue.id} starts at {cue.start_ms} ms, inside cue"
-                    f" {previous.id} which ends at {previous.end_ms} ms"
+                    f"cue {cue.id} starts at {start} ms, inside cue"
+                    f" {previous_cue.id} which ends at {previous_end} ms"
                 )
-        previous = cue
+        previous = (cue, start, end)
     blocks = [
-        f"{index}\n"
-        f"{format_timestamp(cue.start_ms)} --> {format_timestamp(cue.end_ms)}\n"
-        f"{cue.text}\n"
-        for index, cue in enumerate(shifted, start=1)
+        f"{index}\n{format_timestamp(start)} --> {format_timestamp(end)}\n{cue.text}\n"
+        for index, (cue, start, end) in enumerate(written, start=1)
     ]
     return "\n".join(blocks)
 
