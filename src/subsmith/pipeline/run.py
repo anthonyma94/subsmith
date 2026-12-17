@@ -437,8 +437,16 @@ def _tail(
 ) -> RunResult:
     """Translate, fit and write one target, into its own working directory."""
     report = _reporter(on_stage)
-    work_dir.mkdir(parents=True, exist_ok=True)
-    deliverables.directory.mkdir(parents=True, exist_ok=True)
+    try:
+        work_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        raise RunError(f"cannot create working directory {work_dir}: {error}") from error
+    try:
+        deliverables.directory.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        raise RunError(
+            f"cannot create deliverable directory {deliverables.directory}: {error}"
+        ) from error
 
     translation: TranslationResult
     reuse = head.resumed
@@ -504,20 +512,23 @@ def _tail(
     written: dict[str, Path] = {}
     for name in deliverables.formats:
         destination = deliverables.directory / f"{stem}.{name}"
-        if name == "srt":
-            written["srt"] = write_srt(
-                fitted.cues,
-                destination,
-                offset_ms=head.probe.start_offset_ms,
-                overwrite=job.overwrite,
-            )
-        else:
-            written["ass"] = write_ass(
-                fitted.cues,
-                destination,
-                offset_ms=head.probe.start_offset_ms,
-                overwrite=job.overwrite,
-            )
+        try:
+            if name == "srt":
+                written["srt"] = write_srt(
+                    fitted.cues,
+                    destination,
+                    offset_ms=head.probe.start_offset_ms,
+                    overwrite=job.overwrite,
+                )
+            else:
+                written["ass"] = write_ass(
+                    fitted.cues,
+                    destination,
+                    offset_ms=head.probe.start_offset_ms,
+                    overwrite=job.overwrite,
+                )
+        except OSError as error:
+            raise RunError(f"cannot write deliverable {destination}: {error}") from error
 
     qa: dict[str, Any] = measure_qa(
         fitted.cues,

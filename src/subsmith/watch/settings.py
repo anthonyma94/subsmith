@@ -78,8 +78,8 @@ def main(
 ) -> int:
     """Resolve one watch run; exit 2 names whichever setting or pattern is unusable.
 
-    The loop attaches through ``loop`` (the watch-loop card); without it this is the
-    configuration stage alone, with no verb in the command line pointing here yet.
+    The CLI verb attaches the loop through ``loop``; without it this is the configuration
+    stage alone, which the watch-settings tests drive.
     """
     arguments = list(sys.argv[1:] if argv is None else argv)
     try:

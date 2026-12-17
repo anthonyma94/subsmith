@@ -106,6 +106,7 @@ location = "same_dir"
 target_languages = ["en"]
 
 [watch]
+source_lang = "ko"
 include = []
 exclude = ["**/.*", "**/*.sample*", "**/Subs/**"]
 events = "auto"
@@ -254,6 +255,7 @@ class BurnedInSettings(_Strict):
 
 
 class WatchSettings(_Strict):
+    source_lang: ShippedTag = Field(default=Tag("ko"))
     include: list[str] = Field(default_factory=list)
     exclude: list[str] = Field(default_factory=lambda: list(DEFAULT_EXCLUDES))
     events: Literal["auto", "scan"] = "auto"

@@ -12,25 +12,127 @@ import json
 import os
 import re
 import runpy
+import signal
+import subprocess
+import sys
+import time
 import tomllib
 from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+import subsmith.cli.run
 from subsmith import __version__
 from subsmith.cli import main
+from subsmith.onscreen import OnscreenStage
+from subsmith.pipeline import atomic as atomic_module
+from subsmith.pipeline import transcribe as transcribe_module
+from subsmith.pipeline.types import EngineName
+from tests.fakes import FakeMediaRunner, FakeNominator, FakeTranscriber, FakeTranslator
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCKERFILES = ("Dockerfile.cpu", "Dockerfile.cuda")
+
+SETTINGS = """\
+[translate]
+base_url = "https://example.test/v1"
+model = "test-model"
+api_key = "sk-test"
+
+[transcribe]
+model = "tiny"
+device = "auto"
+
+[output]
+format = "srt"
+name = "plex"
+location = "same_dir"
+target_languages = ["en"]
+
+[paths]
+job_root = "{job_root}"
+
+[onscreen]
+engine = "off"
+
+[watch]
+source_lang = "ko"
+include = [{include}]
+events = "{events}"
+settle_s = 0
+reconcile_interval_s = {interval}
+"""
 
 
 def invoke(arguments: Sequence[str], capsys: pytest.CaptureFixture[str]) -> tuple[int, str, str]:
     code = main(list(arguments))
     captured = capsys.readouterr()
     return code, captured.out, captured.err
+
+
+def write_home(
+    tmp_path: Path,
+    *,
+    include: Path | None = None,
+    events: str = "scan",
+    interval: int = 900,
+) -> Path:
+    home = tmp_path / "home"
+    include_text = json.dumps(str(include)) if include is not None else ""
+    text = SETTINGS.format(
+        job_root=tmp_path / "jobs",
+        include=include_text,
+        events=events,
+        interval=interval,
+    )
+    path = home / "config" / "settings.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return home
+
+
+def write_video(directory: Path, name: str = "input.mkv") -> Path:
+    path = directory / name
+    path.write_bytes(b"not really media")
+    return path
+
+
+def run_cli(
+    home: Path,
+    arguments: Sequence[str],
+    capsys: pytest.CaptureFixture[str],
+    **kwargs: Any,
+) -> tuple[int, str, str]:
+    kwargs.setdefault("runner", FakeMediaRunner())
+    kwargs.setdefault("translator_for", lambda target: FakeTranslator())
+    kwargs.setdefault("nominator", FakeNominator())
+    kwargs.setdefault("onscreen", OnscreenStage(engine=EngineName.OFF))
+    code = main(["--home", str(home), *arguments], **kwargs)
+    captured = capsys.readouterr()
+    return code, captured.out, captured.err
+
+
+def watch_environment() -> dict[str, str]:
+    environment = dict(os.environ)
+    source = str(ROOT / "src")
+    existing = environment.get("PYTHONPATH")
+    environment["PYTHONPATH"] = f"{source}{os.pathsep}{existing}" if existing else source
+    environment["PYTHONDONTWRITEBYTECODE"] = "1"
+    return environment
+
+
+def workflow_job(text: str, name: str) -> str:
+    match = re.search(
+        rf"^  {re.escape(name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+        text,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    assert match is not None, f"no workflow job named {name}"
+    return match.group(0)
 
 
 def run_spec(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
@@ -519,13 +621,19 @@ def test_each_image_default_command_is_a_verb_the_cli_implements(
     text = (ROOT / dockerfile).read_text(encoding="utf-8")
     entry = entrypoint(text)
     command = default_command(text)
+    assert command == ["watch"]
 
     home = tmp_path / dockerfile.replace(".", "-")
+    media = tmp_path / f"{home.name}-media"
+    media.mkdir()
     prefix = [str(home) if item == "/app" else item for item in entry[1:]]
-    code, out, err = invoke([*prefix, *command], capsys)
+    init_code, _, init_err = invoke([*prefix, "settings", "init"], capsys)
+    assert init_code == 0, init_err
+    code, out, err = invoke([*prefix, *command, "--once", str(media)], capsys)
 
     assert code == 0, err
     assert out.strip()
+    assert err == ""
 
 
 def test_ci_builds_both_images_and_runs_the_image_smoke_script() -> None:
@@ -723,3 +831,284 @@ def test_main_returns_1_when_the_bundled_binary_is_missing(
     lines = err.strip().splitlines()
     assert len(lines) == 1
     assert lines[0].startswith("packaging.build: ")
+
+
+# --- release CI, both runners, entrypoint, healthcheck and read-only media ---------------
+
+
+def test_ci_builds_both_archives_from_a_tag_and_attaches_them_to_the_release() -> None:
+    check_workflow = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
+    assert "\n  workflow_call:\n" in check_workflow
+
+    assert (ROOT / ".github" / "workflows" / "release.yml").is_file()
+    workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+
+    assert "\n  push:\n    tags:" in workflow
+    assert '"v*"' in workflow or "'v*'" in workflow
+    assert "uses: ./.github/workflows/check.yml" in workflow
+    assert "packaging/build.py" in workflow
+    assert "ubuntu-latest" in workflow
+    assert "windows-latest" in workflow
+    assert "gh release create" in workflow
+    assert "subsmith-windows-x64.zip" in workflow
+    assert "subsmith-linux-x64.tar.gz" in workflow
+    assert "contents: write" in workflow
+    assert "secrets." not in workflow
+    assert "environment:" not in workflow
+
+
+def test_ci_runs_make_check_on_both_runners_and_gates_the_build_jobs() -> None:
+    workflow = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
+
+    check = workflow_job(workflow, "check")
+    assert "os: [ubuntu-latest, windows-latest]" in check
+    assert "runs-on: ${{ matrix.os }}" in check
+    assert "make check" in check
+    assert "shell: bash" in check
+
+    assert "needs: check" in workflow_job(workflow, "images")
+    assert "needs: check" in workflow_job(workflow, "desktop-archive")
+
+
+def _stub_whisper_model() -> Any:
+    class GreenModel:
+        def transcribe(self, audio: str, **options: Any) -> tuple[Any, Any]:
+            raw = SimpleNamespace(
+                start=0.0,
+                end=1.0,
+                text=" hello",
+                words=[SimpleNamespace(word=" hello", start=0.0, end=1.0)],
+            )
+            return iter([raw]), SimpleNamespace(duration=1.0, language="en")
+
+    return GreenModel()
+
+
+def test_a_machine_without_cuda_runtime_warns_once_runs_on_cpu_and_records_it_in_qa(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    real = subsmith.cli.run.FasterWhisperTranscriber
+
+    def build(model: str, *, device: str = "auto") -> Any:
+        return real(
+            model,
+            device=device,
+            model_factory=lambda *args, **kwargs: _stub_whisper_model(),
+        )
+
+    monkeypatch.setattr(subsmith.cli.run, "FasterWhisperTranscriber", build)
+    monkeypatch.setattr(transcribe_module, "cuda_device_count", lambda: 0)
+    video = write_video(tmp_path)
+    home = write_home(tmp_path)
+
+    code, _out, err = run_cli(home, ["run", str(video), "--source", "ko"], capsys)
+
+    assert code == 0, err
+    assert err.strip() == "subsmith-cli: warning: no usable CUDA runtime; transcribing on the CPU"
+    assert err.count("no usable CUDA runtime") == 1
+    reports = sorted((tmp_path / "jobs").rglob("qa.json"))
+    assert len(reports) == 1
+    qa = json.loads(reports[0].read_text(encoding="utf-8"))
+    assert qa["device"] == "cpu"
+
+
+def test_the_container_entrypoint_is_the_watch_loop_which_exits_zero_on_sigterm_when_idle(
+    tmp_path: Path,
+) -> None:
+    if os.name == "nt":
+        pytest.skip("POSIX signal delivery")
+
+    for dockerfile in DOCKERFILES:
+        text = (ROOT / dockerfile).read_text(encoding="utf-8")
+        assert entrypoint(text) == ["subsmith-cli", "--home", "/app"]
+        assert default_command(text) == ["watch"]
+
+    media = tmp_path / "media"
+    media.mkdir()
+    home = write_home(tmp_path, include=media, events="auto")
+    process = subprocess.Popen(
+        [sys.executable, "-m", "subsmith.cli", "--home", str(home), "watch"],
+        env=watch_environment(),
+        cwd=tmp_path,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        state_dir = home / "state" / "watch"
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            if state_dir.is_dir() and list(state_dir.glob("*.json")):
+                break
+            if process.poll() is not None:
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail("watch did not reconcile before the deadline")
+        if process.poll() is not None:
+            out, err = process.communicate(timeout=2)
+            pytest.fail(f"watch exited before SIGTERM with {process.returncode}: {err}")
+
+        sent = time.monotonic()
+        process.send_signal(signal.SIGTERM)
+        try:
+            code = process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+            pytest.fail("watch did not exit within two seconds of SIGTERM")
+        elapsed = time.monotonic() - sent
+        out, err = process.communicate(timeout=2)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+
+    assert code == 0, err
+    assert elapsed < 2.0
+    assert out.splitlines()[0].startswith("start ")
+    assert list(media.iterdir()) == []
+
+
+def test_the_container_healthcheck_is_status_which_is_zero_fresh_and_one_with_the_age_when_stale(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    commands: list[list[str]] = []
+    for dockerfile in DOCKERFILES:
+        text = (ROOT / dockerfile).read_text(encoding="utf-8")
+        match = re.search(r"^HEALTHCHECK .* CMD (\[.*\])$", text, flags=re.MULTILINE)
+        assert match is not None, f"{dockerfile} declares no exec-form HEALTHCHECK"
+        parsed: Any = json.loads(match.group(1))
+        assert isinstance(parsed, list)
+        commands.append([str(item) for item in parsed])
+    assert commands == [["subsmith-cli", "--home", "/app", "status"]] * len(DOCKERFILES)
+
+    home = write_home(tmp_path)
+    state_dir = home / "state" / "watch"
+    state_dir.mkdir(parents=True)
+    state_file = state_dir / "root.json"
+
+    def write_state(last: datetime) -> None:
+        state_file.write_text(
+            json.dumps(
+                {
+                    "root": str(tmp_path / "media"),
+                    "last_reconcile": last.isoformat(),
+                    "files": {},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    arguments = [str(home) if item == "/app" else item for item in commands[0][1:]]
+
+    write_state(datetime.now(UTC))
+    fresh = main(arguments)
+    captured = capsys.readouterr()
+    assert fresh == 0, captured.err
+
+    write_state(datetime.now(UTC) - timedelta(seconds=1801))
+    stale = main(arguments)
+    captured = capsys.readouterr()
+    assert stale == 1
+    assert re.search(r"stale \(age \d+s exceeds 1800s\)", captured.out)
+    assert re.search(r"last reconcile \d+s ago", captured.err)
+
+
+def test_same_dir_output_lands_beside_the_video_and_read_only_media_fails_with_one_message(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    media = tmp_path / "media"
+    media.mkdir()
+    video = write_video(media)
+
+    code, _, err = run_cli(
+        home,
+        ["run", str(video), "--source", "ko"],
+        capsys,
+        transcriber=FakeTranscriber(),
+    )
+
+    assert code == 0, err
+    deliverable = media / "input.en.srt"
+    assert deliverable.is_file()
+    assert not (media / "Subs").exists()
+
+    locked = tmp_path / "locked-media"
+    locked.mkdir()
+    locked_video = write_video(locked, "locked.mkv")
+    real_mkstemp = atomic_module.tempfile.mkstemp
+
+    def deny_read_only(*args: Any, **kwargs: Any) -> Any:
+        directory = Path(kwargs.get("dir", "."))
+        if directory.resolve() == locked.resolve():
+            raise PermissionError(13, "Read-only file system", str(locked))
+        return real_mkstemp(*args, **kwargs)
+
+    if os.name == "nt":
+        monkeypatch.setattr(atomic_module.tempfile, "mkstemp", deny_read_only)
+    else:
+        locked.chmod(0o555)
+    try:
+        code, _, err = run_cli(
+            home,
+            ["run", str(locked_video), "--source", "ko"],
+            capsys,
+            transcriber=FakeTranscriber(),
+        )
+    finally:
+        if os.name != "nt":
+            locked.chmod(0o755)
+
+    assert code == 1
+    lines = [line for line in err.splitlines() if line.strip()]
+    assert len(lines) == 1
+    assert str(locked / "locked.en.srt") in err
+    assert "Traceback" not in err
+    assert not (locked / "locked.en.srt").exists()
+
+
+def test_the_image_code_is_not_writable_and_only_home_and_media_are_written(
+    tmp_path: Path,
+) -> None:
+    for dockerfile in DOCKERFILES:
+        text = (ROOT / dockerfile).read_text(encoding="utf-8")
+        final = stage_lines(text, "final")
+        assert "RUN chmod -R a-w /opt/app" in final
+        marker = final.index("RUN chmod -R a-w /opt/app")
+        assert "/opt/app" not in "\n".join(final[marker + 1 :])
+        assert "WORKDIR /app" in final
+        assert 'VOLUME ["/app"]' in final
+
+    media = tmp_path / "media"
+    media.mkdir()
+    home = write_home(tmp_path, include=media)
+    working = tmp_path / "read-only-cwd"
+    working.mkdir()
+    outside_home = tmp_path / "outside-home"
+    environment = watch_environment()
+    environment["HOME"] = str(outside_home)
+    if os.name != "nt":
+        working.chmod(0o555)
+    completed = subprocess.run(
+        [sys.executable, "-m", "subsmith.cli", "--home", str(home), "watch", "--once"],
+        env=environment,
+        cwd=working,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    try:
+        assert completed.returncode == 0, completed.stderr
+        assert completed.stdout.splitlines()[0].startswith("start ")
+        written = {path.relative_to(home).parts[0] for path in home.rglob("*") if path.is_file()}
+        assert "state" in written
+        assert written <= {"config", "data", "state"}
+        assert list(media.iterdir()) == []
+        assert list(working.iterdir()) == []
+        assert not outside_home.exists()
+    finally:
+        if os.name != "nt":
+            working.chmod(0o755)

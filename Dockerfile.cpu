@@ -28,5 +28,5 @@ WORKDIR /app
 RUN chmod -R a-w /opt/app
 VOLUME ["/app"]
 ENTRYPOINT ["subsmith-cli", "--home", "/app"]
-# The watch loop is not available yet; the default command must be a verb this CLI runs.
-CMD ["languages"]
+CMD ["watch"]
+HEALTHCHECK --interval=60s --timeout=10s CMD ["subsmith-cli", "--home", "/app", "status"]

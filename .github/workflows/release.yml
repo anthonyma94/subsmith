@@ -1,0 +1,87 @@
+name: release
+
+# A tag builds both desktop archives and attaches them to a GitHub release. The same
+# check workflow that gates pull requests runs first, on both runners, so a tag cannot
+# publish an archive whose make check did not pass.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  ci:
+    uses: ./.github/workflows/check.yml
+
+  archives:
+    needs: ci
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: build the decode-only ffmpeg on Linux
+        if: runner.os == 'Linux'
+        run: |
+          curl -fsSL https://ffmpeg.org/releases/ffmpeg-8.0.1.tar.xz -o ffmpeg.tar.xz
+          tar -xf ffmpeg.tar.xz
+          bash packaging/ffmpeg.sh ffmpeg-8.0.1 "$PWD/packaging/ffmpeg"
+
+      - uses: msys2/setup-msys2@v2
+        if: runner.os == 'Windows'
+        with:
+          msystem: MINGW64
+          update: true
+          install: make tar xz curl mingw-w64-x86_64-gcc
+
+      - name: build the decode-only ffmpeg on Windows
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          curl -fsSL https://ffmpeg.org/releases/ffmpeg-8.0.1.tar.xz -o ffmpeg.tar.xz
+          tar -xf ffmpeg.tar.xz
+          bash packaging/ffmpeg.sh ffmpeg-8.0.1 "$PWD/packaging/ffmpeg"
+
+      - name: install the project and PyInstaller
+        shell: bash
+        run: |
+          uv venv --python 3.14
+          VIRTUAL_ENV=.venv uv pip install -e '.[dev]' pyinstaller
+
+      - name: build the tagged archive
+        shell: bash
+        run: |
+          if [ -x .venv/bin/python ]; then python=.venv/bin/python; else python=.venv/Scripts/python.exe; fi
+          "$python" packaging/build.py --dist dist
+
+      - name: upload the archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: archive-${{ matrix.os }}
+          path: |
+            dist/subsmith-windows-x64.zip
+            dist/subsmith-linux-x64.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: archives
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+      - name: attach both archives to the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            release/subsmith-windows-x64.zip release/subsmith-linux-x64.tar.gz \
+            --title "$GITHUB_REF_NAME" --generate-notes

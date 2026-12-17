@@ -95,6 +95,9 @@ FORMAT_FILES: dict[str, tuple[str, ...]] = {
     "ass": ("ass",),
 }
 
+# One notice when the default device falls back because no CUDA runtime is usable.
+CPU_FALLBACK_WARNING = "subsmith-cli: warning: no usable CUDA runtime; transcribing on the CPU"
+
 TranslatorFactory = Callable[[LanguageProfile], Translator]
 
 
@@ -439,6 +442,8 @@ def _execute(
     else:
         configure_model_cache(paths)
         engine = FasterWhisperTranscriber(job.model, device=job.device)
+        if job.device == "auto" and engine.device == "cpu":
+            print(CPU_FALLBACK_WARNING, file=sys.stderr)
     if translator_for is None:
         client = chat_client_from_settings(settings.translate)
         translator_for = _translator_factory(client, source)

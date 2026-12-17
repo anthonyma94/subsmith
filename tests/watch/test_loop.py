@@ -1188,6 +1188,7 @@ class SignalLauncher:
         return self.child
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal delivery")
 def test_sigterm_stops_the_loop_kills_the_child_and_leaves_the_job_resumable(
     tmp_path: Path,
 ) -> None:
@@ -1596,6 +1597,7 @@ def test_an_event_during_retry_backoff_does_not_queue_a_second_job(tmp_path: Pat
 # --- idle SIGTERM in auto mode is observed inside the observer wait ----------------------
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal delivery")
 def test_sigterm_while_idle_in_auto_mode_stops_promptly(tmp_path: Path) -> None:
     root = tmp_path / "tv"
     root.mkdir()

@@ -1,7 +1,8 @@
 """The `subsmith-cli` entry point: two global flags, then one verb.
 
-`run` turns a video or a job description into deliverables, `settings` writes, validates and
-prints the settings file, and `models` installs the weights a run needs. `languages` lists
+`run` turns a video or a job description into deliverables, `watch` keeps a directory
+tree subtitled in the background, `settings` writes, validates and prints the settings
+file, and `models` installs the weights a run needs. `languages` lists
 the source-target pairs this build can run, `probe` reads a video's streams and skip verdict
 without a job, `inspect` reports a job directory's artifacts and QA fields, and `status`
 answers whether the watch loop is fresh. `--home <dir>` moves config, data and state under
@@ -130,8 +131,18 @@ def main(
             onscreen=onscreen,
             registry=registry,
         )
+    if verb == ["watch"]:
+        from subsmith.cli.watch import main as watch_main
+
+        return watch_main(
+            arguments[1:],
+            paths=layout,
+            environ=environ,
+            registry=registry,
+        )
     print(
-        "subsmith-cli: name a verb: run, settings, models, languages, probe, inspect or status",
+        "subsmith-cli: name a verb: run, watch, settings, models, languages, probe, inspect"
+        " or status",
         file=sys.stderr,
     )
     return 2

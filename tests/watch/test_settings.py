@@ -30,12 +30,14 @@ def test_a_command_line_path_is_appended_to_include_and_not_written_to_the_file(
     tmp_path: Path,
 ) -> None:
     home = tmp_path / "home"
-    path = write_settings(home, '[watch]\ninclude = ["/media/tv"]\n')
+    include = tmp_path / "tv"
+    command_line = tmp_path / "movies"
+    path = write_settings(home, f"[watch]\ninclude = [{json.dumps(str(include))}]\n")
     original = path.read_text(encoding="utf-8")
-    run = load_run(["/media/movies"], paths=app_paths(home=home))
-    assert run.include == ("/media/tv", "/media/movies")
+    run = load_run([str(command_line)], paths=app_paths(home=home))
+    assert run.include == (str(include), str(command_line))
     assert path.read_text(encoding="utf-8") == original
-    assert load_settings(path).watch.include == ["/media/tv"]
+    assert load_settings(path).watch.include == [str(include)]
 
 
 def test_no_pattern_and_no_argument_exits_two_naming_watch_include(
@@ -81,7 +83,8 @@ def test_an_unusable_exclude_exits_two_naming_watch_exclude(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     home = tmp_path / "home"
-    write_settings(home, '[watch]\ninclude = ["/media/tv"]\nexclude = [""]\n')
+    include = tmp_path / "tv"
+    write_settings(home, f'[watch]\ninclude = [{json.dumps(str(include))}]\nexclude = [""]\n')
     code = main([], paths=app_paths(home=home))
     captured = capsys.readouterr()
     assert code == 2
@@ -93,8 +96,9 @@ def test_a_configured_include_resolves_and_exits_zero(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     home = tmp_path / "home"
-    write_settings(home, '[watch]\ninclude = ["/media/tv"]\n')
-    assert main(["/media/movies"], paths=app_paths(home=home)) == 0
+    include = tmp_path / "tv"
+    write_settings(home, f"[watch]\ninclude = [{json.dumps(str(include))}]\n")
+    assert main([str(tmp_path / "movies")], paths=app_paths(home=home)) == 0
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == ""
