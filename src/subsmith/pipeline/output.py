@@ -14,6 +14,7 @@ cue is the number worth looking at.
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 import json
 import math
@@ -26,7 +27,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from subsmith.pipeline.types import Adjustment, Cue, Segment
+from subsmith.pipeline.cues import CuePolicy, FitResult
+from subsmith.pipeline.types import Adjustment, Cue, FieldError, Segment
 
 QA_FILENAME = "qa.json"
 CUES_FILENAME = "cues.json"
@@ -77,7 +79,12 @@ def first_speech_onset_ms(
                 )
             rate = stream.getframerate()
             samples = array("h")
-            samples.frombytes(stream.readframes(stream.getnframes()))
+            try:
+                samples.frombytes(stream.readframes(stream.getnframes()))
+            except ValueError as error:
+                raise OutputError(
+                    f"cannot measure speech onset in {audio_path}: {error}"
+                ) from error
     except (wave.Error, OSError) as error:
         raise OutputError(f"cannot measure speech onset in {audio_path}: {error}") from error
     if sys.byteorder == "big":  # pragma: no cover - the pipeline writes little-endian
@@ -185,6 +192,117 @@ def measure_qa(
     }
 
 
+def load_segments(
+    job_dir: str | Path,
+) -> tuple[tuple[Segment, ...], tuple[int, ...], str] | None:
+    """Read back `segments.json`, or None when it is missing, corrupt or the wrong shape.
+
+    The third value is the glossary stage's warning, persisted so a resumed run keeps it.
+    """
+    path = Path(job_dir) / SEGMENTS_FILENAME
+    try:
+        payload: Any = json.loads(path.read_text(encoding="utf-8"))
+    except OSError, json.JSONDecodeError:
+        return None
+    if not isinstance(payload, Mapping) or set(payload) - {
+        "segments",
+        "disagreements",
+        "glossary_warning",
+    }:
+        return None
+    raw_segments = payload.get("segments")
+    if not isinstance(raw_segments, list) or not raw_segments:
+        return None
+    raw_disagreements = payload.get("disagreements", [])
+    if not isinstance(raw_disagreements, list) or any(
+        isinstance(value, bool) or not isinstance(value, int) for value in raw_disagreements
+    ):
+        return None
+    warning = payload.get("glossary_warning", "")
+    if not isinstance(warning, str):
+        return None
+    try:
+        segments = tuple(
+            Segment.from_dict(item, f"segments.json[{index}]")
+            for index, item in enumerate(raw_segments)
+            if isinstance(item, Mapping)
+        )
+    except FieldError:
+        return None
+    if len(segments) != len(raw_segments):
+        return None
+    return segments, tuple(raw_disagreements), warning
+
+
+def cue_fingerprint(
+    segments: Sequence[Segment],
+    translations: Mapping[int, str],
+    policy: CuePolicy,
+    glossary: Sequence[str] = (),
+) -> str:
+    """The identity of everything the fit stage reads, so resume can tell if it applies."""
+    payload = {
+        "segments": [segment.to_dict() for segment in segments],
+        "translations": [[key, translations[key]] for key in sorted(translations)],
+        "policy": {
+            "max_chars_per_line": policy.max_chars_per_line,
+            "max_cps": float(policy.max_cps),
+            "min_duration_ms": policy.min_duration_ms,
+            "max_duration_ms": policy.max_duration_ms,
+            "split_gap_ms": policy.split_gap_ms,
+            "extend_gap_ms": policy.extend_gap_ms,
+        },
+        "glossary": list(glossary),
+    }
+    body = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def load_cues(work_dir: str | Path, *, fingerprint: str) -> FitResult | None:
+    """Read back `cues.json`, or None when it is missing, corrupt or the wrong shape.
+
+    The top-level adjustment log has to repeat what each cue carries, because QA counts
+    the trims and condenses from the cue table; a file where the two disagree is treated
+    as incomplete and the fit stage runs again. The fingerprint must match the inputs the
+    caller is about to fit from, so a changed glossary, translation or cue policy refits.
+    """
+    path = Path(work_dir) / CUES_FILENAME
+    try:
+        payload: Any = json.loads(path.read_text(encoding="utf-8"))
+    except OSError, json.JSONDecodeError:
+        return None
+    if not isinstance(payload, Mapping) or set(payload) != {
+        "cues",
+        "adjustments",
+        "fingerprint",
+    }:
+        return None
+    if payload.get("fingerprint") != fingerprint:
+        return None
+    raw_cues = payload.get("cues")
+    raw_adjustments = payload.get("adjustments")
+    if not isinstance(raw_cues, list) or not raw_cues or not isinstance(raw_adjustments, list):
+        return None
+    try:
+        cues = tuple(
+            Cue.from_dict(item, f"cues.json[{index}]")
+            for index, item in enumerate(raw_cues)
+            if isinstance(item, Mapping)
+        )
+        adjustments = tuple(
+            Adjustment.from_dict(item, f"adjustments[{index}]")
+            for index, item in enumerate(raw_adjustments)
+            if isinstance(item, Mapping)
+        )
+    except FieldError:
+        return None
+    if len(cues) != len(raw_cues) or len(adjustments) != len(raw_adjustments):
+        return None
+    if tuple(adjustment for cue in cues for adjustment in cue.adjustments) != adjustments:
+        return None
+    return FitResult(cues=cues, adjustments=adjustments)
+
+
 def write_artifacts(
     job_dir: Path,
     *,
@@ -214,8 +332,11 @@ __all__ = [
     "QA_FILENAME",
     "SEGMENTS_FILENAME",
     "OutputError",
+    "cue_fingerprint",
     "first_speech_onset_ms",
     "glossary_audit",
+    "load_cues",
+    "load_segments",
     "measure_qa",
     "write_artifacts",
     "write_json",

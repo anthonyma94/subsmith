@@ -13,9 +13,11 @@ the container offset recorded here is what later stages apply to every cue.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
+import wave
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
@@ -76,10 +78,21 @@ class Runner(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class SubprocessRunner:
-    """The real runner: the only code in this module that starts a process."""
+    """The real runner: the only code in this module that starts a process.
+
+    On POSIX the child gets its own session, so a terminal Ctrl-C reaches this process
+    and not ffmpeg or ffprobe: the stage can finish, report its artifacts, and the run
+    then stops at the next boundary with exit 130 instead of reporting a tool failure.
+    """
 
     def run(self, argv: Sequence[str]) -> CommandResult:
-        completed = subprocess.run(list(argv), capture_output=True, text=True, check=False)
+        completed = subprocess.run(
+            list(argv),
+            capture_output=True,
+            text=True,
+            check=False,
+            start_new_session=os.name == "posix",
+        )
         return CommandResult(completed.returncode, completed.stdout or "", completed.stderr or "")
 
 
@@ -190,6 +203,33 @@ def _seconds_to_ms(value: object, field: str, source: Path) -> int | None:
         raise ProbeError(
             f"ffprobe reported {field} as {value!r}, which is not a number, in {source}"
         ) from exc
+
+
+def _timestamp_to_ms(value: str, field: str, source: Path) -> int:
+    """Convert ffprobe's `HH:MM:SS.nnnnnnnnn` tag timestamp to whole milliseconds.
+
+    A Matroska DURATION tag is written as an end timestamp rather than seconds, and the
+    muxer writes nine fractional digits.
+    """
+    parts = value.strip().split(":")
+    if len(parts) != 3:
+        raise ProbeError(
+            f"ffprobe reported {field} as {value!r}, which is not a timestamp, in {source}"
+        )
+    try:
+        hours = int(parts[0])
+        minutes = int(parts[1])
+        seconds = Decimal(parts[2])
+    except (InvalidOperation, ValueError) as exc:
+        raise ProbeError(
+            f"ffprobe reported {field} as {value!r}, which is not a timestamp, in {source}"
+        ) from exc
+    if hours < 0 or not 0 <= minutes < 60 or not Decimal(0) <= seconds < Decimal(60):
+        raise ProbeError(
+            f"ffprobe reported {field} as {value!r}, which is not a timestamp, in {source}"
+        )
+    total = Decimal(hours * 3600 + minutes * 60) + seconds
+    return int((total * _MILLI).quantize(_ONE, rounding=ROUND_HALF_UP))
 
 
 def _token(value: object, fallback: str) -> str:
@@ -359,6 +399,15 @@ def _parse_probe(
     audio_start_ms = next(
         (stream.start_time_ms for stream in streams if stream.codec_type == "audio"), 0
     )
+    audio_stream = next((stream for stream in streams if stream.codec_type == "audio"), None)
+    audio_duration_ms: int | None = None
+    if audio_stream is not None:
+        raw_audio = next(
+            raw
+            for raw in raw_streams
+            if isinstance(raw, Mapping) and raw.get("index") == audio_stream.index
+        )
+        audio_duration_ms = _audio_duration_ms(raw_audio, audio_stream.start_time_ms, source)
     try:
         return Probe(
             container=format_name.strip(),
@@ -369,6 +418,7 @@ def _parse_probe(
             streams=tuple(streams),
             device=device,
             model=model,
+            audio_duration_ms=audio_duration_ms,
         )
     except FieldError as exc:
         raise ProbeError(f"ffprobe described {source} in a shape ingest cannot use: {exc}") from exc
@@ -398,16 +448,13 @@ def read_media(
 
     A caller that needs the probe before a job directory exists (the CLI's existing-target
     gate) hands this reading to ingest, so the input is probed once per run instead of once
-    per consumer. `duration_ms` is ffprobe's own `format.duration`, unadjusted: on a
-    Matroska file with a 400 ms offset it reads 2400 ms for 2 s of audio, because Matroska
-    stores the end time.
+    per consumer. `audio_duration_ms` is the audio stream's own length, the same field
+    `probe.json` records, not the file's `format.duration`.
     """
     path = Path(source)
     payload = _probe_payload(path, runner or SubprocessRunner())
     probe = _parse_probe(payload, path, device=device, model=model)
-    audio = probe.audio_stream
-    duration = None if audio is None else _stream_duration_ms(payload, audio.index, path)
-    return MediaReading(probe=probe, audio_duration_ms=duration)
+    return MediaReading(probe=probe, audio_duration_ms=probe.audio_duration_ms)
 
 
 def probe_media(
@@ -426,11 +473,29 @@ def probe_media(
     return read_media(source, runner, device=device, model=model).probe
 
 
-def _stream_duration_ms(payload: Mapping[str, Any], index: int, source: Path) -> int | None:
-    for raw in _streams_of(payload, source):
-        if isinstance(raw, Mapping) and raw.get("index") == index:
-            return _seconds_to_ms(raw.get("duration"), f"stream {index} duration", source)
-    return None
+def _audio_duration_ms(raw_audio: Mapping[str, Any], start_ms: int, source: Path) -> int | None:
+    """The length of one audio stream, from whichever field its container reports.
+
+    MP4, MOV and WAV carry a stream `duration` that is already a length. Matroska has no
+    stream duration field: ffprobe reports the track's end timestamp as a `DURATION` tag,
+    so the length is that end minus the stream's own start time. A container that reports
+    neither leaves the length unknown rather than guessing from the whole-file duration,
+    which a longer video stream would inflate.
+    """
+    index = raw_audio.get("index")
+    duration_ms = _seconds_to_ms(raw_audio.get("duration"), f"stream {index} duration", source)
+    if duration_ms is not None:
+        return duration_ms
+    tag = _tag_text(raw_audio, "DURATION")
+    if tag is None:
+        return None
+    end_ms = _timestamp_to_ms(tag, f"stream {index} DURATION tag", source)
+    if end_ms < start_ms:
+        raise ProbeError(
+            f"ffprobe reported stream {index} DURATION tag {tag!r} ends before its start"
+            f" time {start_ms} ms in {source}"
+        )
+    return end_ms - start_ms
 
 
 def _verify_audio(
@@ -583,28 +648,129 @@ def ingest(
     if reading is None:
         payload = _probe_payload(input_path, tool)
         probe = _parse_probe(payload, input_path, device=device, model=model)
-        audio_stream = probe.audio_stream
-        expected_duration_ms = (
-            None
-            if audio_stream is None
-            else _stream_duration_ms(payload, audio_stream.index, input_path)
-        )
     else:
         probe = replace(reading.probe, device=device, model=model)
-        expected_duration_ms = reading.audio_duration_ms
-    if not probe.has_audio or probe.audio_stream is None:
+    audio_stream = probe.audio_stream
+    if not probe.has_audio or audio_stream is None:
         raise NoAudioStreamError(
             f"{input_path} has no audio stream; there is nothing to transcribe"
         )
+    try:
+        stat = input_path.stat()
+        digest = _sha256_file(input_path)
+    except OSError as error:
+        raise IngestError(f"cannot read input file {input_path}: {error}") from error
+    probe = replace(
+        probe,
+        source_size_bytes=stat.st_size,
+        source_mtime_ns=stat.st_mtime_ns,
+        source_sha256=digest,
+    )
 
     output_dir.mkdir(parents=True, exist_ok=True)
     audio = extract_audio(
         input_path,
         probe,
         output_dir / AUDIO_FILENAME,
-        expected_duration_ms=expected_duration_ms,
+        expected_duration_ms=probe.audio_duration_ms,
         runner=tool,
     )
     probe_path = output_dir / PROBE_FILENAME
     _write_json_atomic(probe_path, probe.to_dict())
     return IngestResult(probe=probe, audio=audio, probe_path=probe_path)
+
+
+def _sha256_file(path: Path) -> str:
+    """The content digest of one file, read in bounded blocks."""
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def load_ingested(job_dir: str | Path, *, source: str | Path | None = None) -> IngestResult | None:
+    """The committed `probe.json` + `audio.wav` pair, or None when it cannot be trusted.
+
+    `probe.json` commits the pair in ingest, so resume reads it back only after checking
+    the WAV beside it is still the 16 kHz mono s16le file ingest verified: its data holds
+    every frame the header declares and its duration matches the probed audio stream. It
+    also checks the source file against the same identity (size, modification time and
+    SHA-256) the probe record carries. A missing, truncated, re-encoded or replaced input
+    answers None and the stage runs again.
+    """
+    directory = Path(job_dir)
+    probe_path = directory / PROBE_FILENAME
+    audio_path = directory / AUDIO_FILENAME
+    if not probe_path.is_file() or not audio_path.is_file():
+        return None
+    try:
+        payload: Any = json.loads(probe_path.read_text(encoding="utf-8"))
+    except OSError, json.JSONDecodeError:
+        return None
+    if not isinstance(payload, Mapping):
+        return None
+    try:
+        probe = Probe.from_dict(payload)
+    except FieldError:
+        return None
+    if not probe.has_audio:
+        return None
+    if (
+        probe.source_size_bytes is None
+        or probe.source_mtime_ns is None
+        or probe.source_sha256 is None
+    ):
+        return None
+    if source is not None:
+        input_path = Path(source)
+        try:
+            stat = input_path.stat()
+            digest = _sha256_file(input_path)
+        except OSError:
+            return None
+        if (
+            stat.st_size != probe.source_size_bytes
+            or stat.st_mtime_ns != probe.source_mtime_ns
+            or digest != probe.source_sha256
+        ):
+            return None
+    try:
+        with wave.open(str(audio_path), "rb") as stream:
+            if (
+                stream.getcomptype() != "NONE"
+                or stream.getnchannels() != CHANNELS
+                or stream.getsampwidth() != 2
+                or stream.getframerate() != SAMPLE_RATE_HZ
+            ):
+                return None
+            frames = stream.getnframes()
+            rate = stream.getframerate()
+            if frames <= 0:
+                return None
+            frame_size = stream.getsampwidth() * stream.getnchannels()
+            # Reading the last declared frame is the cheapest proof the data chunk holds
+            # every byte the header promises; a truncated file comes back short here.
+            stream.setpos(frames - 1)
+            if len(stream.readframes(1)) != frame_size:
+                return None
+    except OSError, EOFError, wave.Error, ValueError:
+        return None
+    duration_ms = round(frames * 1000 / rate)
+    if probe.audio_duration_ms is None:
+        # A record that names no audio length cannot bound the WAV beside it, so the
+        # pair is not trusted on resume and ingest runs again instead.
+        return None
+    if abs(duration_ms - probe.audio_duration_ms) > DURATION_TOLERANCE_MS:
+        return None
+    return IngestResult(
+        probe=probe,
+        audio=AudioFile(
+            path=audio_path,
+            codec_name=SAMPLE_CODEC,
+            sample_rate_hz=rate,
+            channels=CHANNELS,
+            duration_ms=duration_ms,
+        ),
+        probe_path=probe_path,
+    )

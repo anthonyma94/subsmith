@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal
 
@@ -297,7 +298,9 @@ class FakeMediaRunner:
                 "codec_type": "audio",
                 "codec_name": "aac",
                 "start_time": self.audio_start,
-                "duration": "10.000000",
+                # ffprobe reports no stream `duration` for Matroska; the muxer writes the
+                # track's end timestamp as a DURATION tag instead.
+                "tags": {"DURATION": _matroska_duration_tag(self.audio_start)},
             }
         )
         return {
@@ -308,6 +311,15 @@ class FakeMediaRunner:
                 "duration": self.duration,
             },
         }
+
+
+def _matroska_duration_tag(audio_start: str) -> str:
+    """The Matroska DURATION tag for the fake's 10 s audio track, an end timestamp."""
+    millis = int((Decimal(audio_start) + Decimal("10")) * 1000)
+    hours, remainder = divmod(millis, 3_600_000)
+    minutes, remainder = divmod(remainder, 60_000)
+    seconds, ms = divmod(remainder, 1000)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}.{ms:03d}000000"
 
 
 def _wav_payload() -> dict[str, Any]:
@@ -336,4 +348,4 @@ def _write_silent_wav(path: Path) -> None:
         stream.setnchannels(1)
         stream.setsampwidth(2)
         stream.setframerate(16_000)
-        stream.writeframes(bytes(2 * 16_000))
+        stream.writeframes(bytes(2 * 16_000 * 10))

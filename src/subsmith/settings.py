@@ -112,6 +112,7 @@ events = "auto"
 reconcile_interval_s = 900
 settle_s = 60
 max_attempts = 3
+job_timeout_s = 0
 
 [watch.burned_in]
 detect = true
@@ -259,6 +260,7 @@ class WatchSettings(_Strict):
     reconcile_interval_s: int = Field(default=900, gt=0)
     settle_s: int = Field(default=60, ge=0)
     max_attempts: int = Field(default=3, ge=1)
+    job_timeout_s: int = Field(default=0, ge=0)
     burned_in: BurnedInSettings = Field(default_factory=BurnedInSettings)
 
 
@@ -326,6 +328,18 @@ class Settings(BaseSettings):
     ) -> tuple[PydanticBaseSettingsSource, ...]:
         """Read the TOML file and nothing else: no environment, dotenv or secrets source."""
         return (TomlConfigSettingsSource(settings_cls),)
+
+
+def settings_warnings(settings: Settings) -> tuple[str, ...]:
+    """Accepted combinations worth one warning; the settings are still written as asked."""
+    warnings: list[str] = []
+    if settings.output.name == "jellyfin" and settings.output.location == "subs_folder":
+        warnings.append(
+            'output.name = "jellyfin" with output.location = "subs_folder": Jellyfin\'s'
+            " documentation reads subtitles from the video's folder, not a Subs folder;"
+            " the files are written as asked"
+        )
+    return tuple(warnings)
 
 
 def load_settings(
@@ -739,5 +753,6 @@ __all__ = [
     "SettingsError",
     "load_settings",
     "resolve_references",
+    "settings_warnings",
     "write_default",
 ]

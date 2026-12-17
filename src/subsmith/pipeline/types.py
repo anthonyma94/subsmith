@@ -46,6 +46,15 @@ MAX_DIALOGUE_LINES = 2
 MAX_GRAPHICS_LINES = 2
 MAX_BLOCK_LINES = 3
 
+# ASS timestamps carry centiseconds, so both halves of a deliverable pair round cue edges
+# to this grid; an SRT and an ASS written from one cue list then name the same millisecond.
+SHARED_TIME_STEP_MS = 10
+
+
+def shared_time_ms(ms: int) -> int:
+    """Round a millisecond time onto the 10 ms grid both subtitle writers carry."""
+    return (ms + SHARED_TIME_STEP_MS // 2) // SHARED_TIME_STEP_MS * SHARED_TIME_STEP_MS
+
 
 class FieldError(ValueError):
     """A value failed an invariant. The message names the field that was wrong."""
@@ -499,6 +508,10 @@ class Probe:
     streams: tuple[Stream, ...] = ()
     device: str = "unknown"
     model: str = ""
+    audio_duration_ms: int | None = None
+    source_size_bytes: int | None = None
+    source_mtime_ns: int | None = None
+    source_sha256: str | None = None
 
     def __post_init__(self) -> None:
         _code(self.container, "probe.container")
@@ -517,6 +530,26 @@ class Probe:
         _code(self.device, "probe.device")
         if not isinstance(self.model, str):
             raise FieldError(f"probe.model must be a str, got {type(self.model).__name__}")
+        if self.audio_duration_ms is not None:
+            _ms(self.audio_duration_ms, "probe.audio_duration_ms")
+        if self.source_size_bytes is not None:
+            _int(self.source_size_bytes, "probe.source_size_bytes")
+            if self.source_size_bytes < 0:
+                raise FieldError(
+                    f"probe.source_size_bytes must not be negative, got {self.source_size_bytes}"
+                )
+        if self.source_mtime_ns is not None:
+            _int(self.source_mtime_ns, "probe.source_mtime_ns")
+        if self.source_sha256 is not None:
+            digest = self.source_sha256
+            if (
+                not isinstance(digest, str)
+                or len(digest) != 64
+                or any(character not in "0123456789abcdef" for character in digest)
+            ):
+                raise FieldError(
+                    f"probe.source_sha256 must be 64 lowercase hex characters, got {digest!r}"
+                )
 
     @property
     def start_offset_ms(self) -> int:
@@ -567,6 +600,10 @@ class Probe:
             "streams": [stream.to_dict() for stream in self.streams],
             "device": self.device,
             "model": self.model,
+            "audio_duration_ms": self.audio_duration_ms,
+            "source_size_bytes": self.source_size_bytes,
+            "source_mtime_ns": self.source_mtime_ns,
+            "source_sha256": self.source_sha256,
         }
 
     @classmethod
@@ -581,6 +618,10 @@ class Probe:
                 "streams",
                 "device",
                 "model",
+                "audio_duration_ms",
+                "source_size_bytes",
+                "source_mtime_ns",
+                "source_sha256",
             ),
             where,
         )
@@ -598,6 +639,10 @@ class Probe:
             ),
             device=data.get("device", "unknown"),
             model=data.get("model", ""),
+            audio_duration_ms=data.get("audio_duration_ms"),
+            source_size_bytes=data.get("source_size_bytes"),
+            source_mtime_ns=data.get("source_mtime_ns"),
+            source_sha256=data.get("source_sha256"),
         )
 
 
