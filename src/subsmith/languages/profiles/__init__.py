@@ -93,7 +93,7 @@ REGISTRY = LanguageRegistry.load()
 
 
 def load_pair(source_tag: str, target_tag: str) -> LanguagePair:
-    """Resolve both profiles of a pair, refusing one that lacks its role's fragment."""
+    """Resolve both profiles of a pair and check the roles a prompt needs."""
     pair = LanguagePair(source=REGISTRY.profile(source_tag), target=REGISTRY.profile(target_tag))
     require_role_fragments(pair)
     return pair

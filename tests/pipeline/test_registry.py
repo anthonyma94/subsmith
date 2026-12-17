@@ -142,6 +142,14 @@ def test_load_pair_resolves_both_sides() -> None:
     assert isinstance(pair.source.attribution, WordAttribution)
 
 
-def test_load_pair_refuses_a_language_that_cannot_take_its_role() -> None:
-    with pytest.raises(ProfileError, match="source"):
-        load_pair("en", "en")
+@pytest.mark.parametrize("tag", SHIPPED)
+def test_load_pair_resolves_a_same_language_pair(tag: str) -> None:
+    pair = load_pair(tag, tag)
+
+    assert pair.source.tag == tag
+    assert pair.target.tag == tag
+
+
+def test_load_pair_still_refuses_a_cross_language_pair_missing_a_role_fragment() -> None:
+    with pytest.raises(ProfileError, match="source_rules"):
+        load_pair("en", "ko")

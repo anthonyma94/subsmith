@@ -241,8 +241,11 @@ Where: `src/subsmith/onscreen/sampling.py` (`FrameSource`),
 
 The working file `glossary.tsv` in the job directory: rows of source term, target rendering
 and a free note. It is generated after the first recognition pass, used as hotwords for the
-second, injected into every translation prompt and audited against the finished cues; it is
-loaded and extended rather than replaced, so a re-run inherits the rows already in the file.
+second, injected into the translation prompts and audited against the finished cues of a
+target whose tag differs from the source's; a target whose tag equals the source's skips
+nomination, glossary fit and audit, while rows already in the file still run as pass-two
+hotwords. It is loaded and extended rather than replaced, so a re-run inherits the rows
+already in the file.
 A file that cannot be read, including one saved in a legacy encoding, or a row that cannot
 be parsed does not abort the job after recognition: the stage rebuilds the file from the
 nominated terms and records the read or parse error in the glossary warning in `qa.json`.
@@ -256,8 +259,9 @@ Where: `src/subsmith/pipeline/glossary.py`
 ## glossary audit
 
 The check that a term the glossary fixed a rendering for still appears that way in the
-finished cues. Its warnings land in `qa.json`, so a drifted name is a reported number and
-not a silent change.
+finished cues of a target whose tag differs from the source's; a target whose tag equals the
+source's is not audited, because no translation prompt carried the rendering. Its warnings
+land in `qa.json`, so a drifted name is a reported number and not a silent change.
 
 Where: `src/subsmith/pipeline/output.py` (`glossary_audit`),
 `src/subsmith/pipeline/glossary.py`
@@ -304,8 +308,10 @@ Where: `src/subsmith/pipeline/run.py`, `src/subsmith/pipeline/types.py` (`JobCon
 The directory one job writes into: `job.json`, `probe.json`, `audio.wav`, `segments.json`
 and `glossary.tsv`, plus `onscreen.json` when the job ran the on-screen stage and one
 working subdirectory per target (`<job_dir>/<tag>/`) holding `translated.json`, `cues.json`
-and `qa.json` when the job has several targets; a single-target job writes those three in
-the job directory itself. Its name is a generated 32 character hex id, never a user string,
+and `qa.json` when the job has several targets; a single-target job writes those files in
+the job directory itself. A target whose tag equals the source's writes no `translated.json`,
+because no translation stage runs for it. Its name is a generated 32 character hex id, never
+a user string,
 so no user text can collide with another job or hit a reserved name, and `--job-dir` names
 it for one video instead of generating one. It carries a `.lock` file held for the run, so
 a second run on the same directory refuses instead of interleaving writes: it exits 2 with
@@ -328,8 +334,11 @@ Where: `src/subsmith/pipeline/types.py` (`JobConfig`), `src/subsmith/cli/run.py`
 
 ## language pair
 
-The source profile and the target profile one job runs between. The registry loads the pair
-by tag and refuses a tag with no shipped profile.
+The source profile and the target profile one job runs between, loaded by tag with a tag
+that has no shipped profile refused. A target whose tag equals the source's is a legal pair
+that composes no prompt: neither role needs a fragment and the run writes the recognised
+text without translating or nominating glossary terms. A cross-language pair still needs
+the source's source fragment and the target's target fragment.
 
 Where: `src/subsmith/languages/profile.py` (`LanguagePair`),
 `src/subsmith/languages/profiles/__init__.py`
@@ -348,11 +357,11 @@ Where: `src/subsmith/languages/profile.py`, `src/subsmith/languages/profiles/`
 
 ## languages
 
-The CLI verb that lists the source-target pairs the shipped profiles can run: a profile can
-be a source when it carries `prompt.source_rules` and a target when it carries
-`prompt.target_rules`, which is the pair check a run performs before it starts. Naming a
-target filters the list to that target; an unknown tag, or a profile that cannot be a
-target, exits 2 with the tag in the message.
+The CLI verb that lists the source-target pairs the shipped profiles can run. A
+cross-language pair needs the source's `prompt.source_rules` and the target's
+`prompt.target_rules`, while a same-language pair needs neither, which is the pair check a
+run performs before it starts. Naming a target filters the list to that target, and an
+unknown tag exits 2 with the tag in the message.
 
 Where: `src/subsmith/cli/languages.py` (`runnable_pairs`, `main`)
 
@@ -388,8 +397,10 @@ Where: `models.toml`, `src/subsmith/model_lock.py`
 
 The endpoint call after the first recognition pass that names the terms whose rendering has
 to stay consistent: names, places, works, dishes and recurring words. The caller keeps only
-terms that occur literally in the first pass's text, so a model cannot invent a term. A
-nomination that fails leaves a warning in `qa.json` and the job continues without new terms.
+terms that occur literally in the first pass's text, so a model cannot invent a term. A job
+whose targets all equal the source makes no nomination call, and rows already in
+`glossary.tsv` still run as pass-two hotwords. A nomination that fails leaves a warning in
+`qa.json` and the job continues without new terms.
 
 Where: `src/subsmith/pipeline/glossary.py`
 
@@ -434,11 +445,12 @@ Where: `src/subsmith/settings.py` (`OutputSettings`), `src/subsmith/pipeline/nam
 ## pass one and pass two
 
 Two recognition passes over the same audio. Pass one is raw recognition and produces the
-text the glossary is nominated from; pass two runs with the glossary as hotwords. Where the
-passes agree the text is kept, and where they disagree pass two's spelling wins with the
-segment id recorded in `pass_disagreements`. A difference in segment count leaves no honest
-pairing, so pass one is kept whole and nothing is recorded for the mismatch:
-`pass_disagreements` stays empty.
+text the glossary is nominated from; a job with no target that differs from the source makes
+no nomination, so only rows already in `glossary.tsv` bias pass two. Pass two runs with the
+glossary as hotwords. Where the passes agree the text is kept, and where they disagree pass
+two's spelling wins with the segment id recorded in `pass_disagreements`. A difference in
+segment count leaves no honest pairing, so pass one is kept whole and nothing is recorded
+for the mismatch: `pass_disagreements` stays empty.
 
 Where: `src/subsmith/pipeline/run.py` (`merge_passes`), `src/subsmith/pipeline/types.py`
 
@@ -701,17 +713,21 @@ Where: `src/subsmith/languages/tags.py` (`Tag`)
 
 One glossary row: a source language term, an optional rendering and an optional note. A term
 whose rendering has to stay consistent is injected into every translation prompt and audited
-against the finished cues; a term with no rendering is context only.
+against the finished cues of a target whose tag differs from the source's; a same-language
+target gets neither, while the row still supplies a hotword. A term with no rendering is
+context only.
 
 Where: `src/subsmith/pipeline/glossary.py`
 
 ## translate
 
-The stage that turns segments into translated text without ever trusting a whole answer.
-Answers are keyed by segment id and nothing in the request or the answer carries a time, and
-a partly believable payload is rejected wholesale. `translated.json` is rewritten atomically
-after every chunk, and a kill leaves a partial file that `load_translated` rejects: the next
-run translates again from the first chunk, while earlier stages resume from their artifacts.
+The stage that turns segments into translated text without ever trusting a whole answer; a
+target whose tag equals the source's skips it, because the recognised text is already in
+the language being written. Answers are keyed by segment id and nothing in the request or
+the answer carries a time, and a partly believable payload is rejected wholesale.
+`translated.json` is rewritten atomically after every chunk, and a kill leaves a partial
+file that `load_translated` rejects: the next run translates again from the first chunk,
+while earlier stages resume from their artifacts.
 
 Where: `src/subsmith/pipeline/translate.py`
 

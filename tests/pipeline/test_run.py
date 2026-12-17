@@ -27,6 +27,7 @@ from subsmith.languages.profile import CueSettings, LanguagePair, LanguageProfil
 from subsmith.languages.tags import Tag
 from subsmith.onscreen import OnscreenError, OnscreenStage, translated_cards
 from subsmith.paths import JobLock
+from subsmith.pipeline.cues import CuePolicy
 from subsmith.pipeline.glossary import (
     GLOSSARY_FILENAME,
     Glossary,
@@ -52,6 +53,7 @@ from subsmith.settings import load_settings
 from tests.fakes import (
     GOLDEN_SEGMENTS,
     GOLDEN_SEGMENTS_PASS_TWO,
+    GOLDEN_TRANSLATIONS,
     FakeMediaRunner,
     FakeNominator,
     FakeTranscriber,
@@ -1255,6 +1257,165 @@ def test_a_job_with_several_targets_transcribes_once_and_writes_a_set_per_target
     assert german_cues
     assert all(2000 <= cue.duration_ms <= 2500 for cue in german_cues)
     assert any(not (2000 <= cue.duration_ms <= 2500) for cue in english_cues)
+
+
+def test_a_same_language_target_writes_the_recognised_text_without_translating_or_nominating(
+    source: Path, tmp_path: Path
+) -> None:
+    shipped = load_pair("ko", "ko")
+    cue = CueSettings(
+        max_chars_per_line=42,
+        max_cps=21.0,
+        min_duration_ms=2000,
+        max_duration_ms=2500,
+    )
+    pair = LanguagePair(
+        source=shipped.source,
+        target=shipped.target.model_copy(update={"cue": cue}),
+    )
+    job = make_job(source, tmp_path, source_lang="ko", target_lang="ko")
+    translator = FakeTranslator()
+    nominator = FakeNominator((NominatedTerm("일찍", "early"),))
+    stages: list[str] = []
+
+    result = run_job(
+        job,
+        transcriber=FakeTranscriber(),
+        translator=translator,
+        nominator=nominator,
+        pair=pair,
+        runner=FakeMediaRunner(),
+        on_stage=lambda stage, status: stages.append(stage),
+    )
+
+    assert translator.requests == []
+    assert nominator.calls == []
+    assert result.translation.calls == 0
+    assert "translate" not in stages
+    assert not (job.job_dir / "translated.json").exists()
+    assert result.srt_path is not None
+    assert result.srt_path == source.parent / "input.ko.srt"
+    assert result.srt_path.is_file()
+    body = result.srt_path.read_text(encoding="utf-8")
+    assert "오늘은 진짜 일찍 왔네요." in body
+    durations = [cue.duration_ms for cue in result.fit.cues]
+    assert durations, "the fixture must produce cues"
+    assert all(2000 <= duration <= 2500 for duration in durations), durations
+
+
+def test_a_same_language_target_through_run_targets_needs_no_translator(
+    source: Path, tmp_path: Path
+) -> None:
+    korean = load_pair("ko", "ko").source
+    job = make_job(source, tmp_path, source_lang="ko", target_lang="ko")
+    nominator = FakeNominator((NominatedTerm("일찍", "early"),))
+
+    def unexpected(target: LanguageProfile) -> FakeTranslator:
+        raise AssertionError("a same-language target must not build a translator")
+
+    result = run_targets(
+        job,
+        source=korean,
+        targets=[korean],
+        transcriber=FakeTranscriber(),
+        translator_for=unexpected,
+        nominator=nominator,
+        runner=FakeMediaRunner(),
+    )
+
+    assert nominator.calls == []
+    assert result.deliverables == (tmp_path / "input.ko.srt", tmp_path / "input.ko.ass")
+
+
+def test_a_mixed_job_translates_only_the_target_that_differs_from_the_source(
+    source: Path, tmp_path: Path
+) -> None:
+    korean = load_pair("ko", "ko").source
+    english = load_pair("ko", "en").target
+    job = make_job(source, tmp_path, source_lang="ko", target_lang="ko")
+    transcriber = FakeTranscriber()
+    nominator = FakeNominator((NominatedTerm("일찍", "early", "term"),))
+    translators: dict[str, FakeTranslator] = {}
+
+    def translator_for(target: LanguageProfile) -> FakeTranslator:
+        tag = str(target.tag)
+        translators[tag] = FakeTranslator(GOLDEN_TRANSLATIONS)
+        return translators[tag]
+
+    stages: list[str] = []
+    result = run_targets(
+        job,
+        source=korean,
+        targets=[korean, english],
+        transcriber=transcriber,
+        translator_for=translator_for,
+        nominator=nominator,
+        runner=FakeMediaRunner(),
+        on_stage=lambda stage, status: stages.append(stage),
+    )
+
+    assert set(translators) == {"en"}
+    assert translators["en"].requests
+    assert all(request.target_lang == "en" for request in translators["en"].requests)
+    assert len(nominator.calls) == 1
+    assert [call.pass_index for call in transcriber.calls] == [PASS_ONE, PASS_TWO]
+    assert stages.count("translate") == 1
+    assert result.targets[0].translation.calls == 0
+    assert result.targets[1].translation.calls > 0
+    assert not (job.job_dir / "ko" / "translated.json").exists()
+    assert (job.job_dir / "en" / "translated.json").is_file()
+    korean_srt = result.targets[0].srt_path
+    english_srt = result.targets[1].srt_path
+    assert korean_srt == source.parent / "input.ko.srt"
+    assert english_srt == source.parent / "input.en.srt"
+    assert korean_srt is not None and korean_srt.is_file()
+    assert english_srt is not None and english_srt.is_file()
+    assert "오늘은 진짜 일찍 왔네요." in korean_srt.read_text(encoding="utf-8")
+    assert "You really came early today." in english_srt.read_text(encoding="utf-8")
+
+
+def test_a_same_language_run_keeps_an_existing_glossary_as_hotwords_only(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path, source_lang="ko", target_lang="ko")
+    job.job_dir.mkdir(parents=True, exist_ok=True)
+    entries = (
+        GlossaryEntry("진짜", "진짜", "kept"),
+        GlossaryEntry("일찍", "early", "kept"),
+    )
+    write_glossary(job.job_dir / GLOSSARY_FILENAME, Glossary(entries=entries))
+    transcriber = FakeTranscriber()
+    nominator = FakeNominator((NominatedTerm("무슨", "what"),))
+    cue = CueSettings(
+        max_chars_per_line=42,
+        max_cps=8.0,
+        min_duration_ms=800,
+        max_duration_ms=1500,
+    )
+
+    def condense_to_shorter(text: str, cue_policy: CuePolicy) -> str | None:
+        return "오늘은 일찍 왔네요." if "진짜" in text else None
+
+    result = run_job(
+        job,
+        transcriber=transcriber,
+        translator=FakeTranslator(),
+        nominator=nominator,
+        pair=load_pair("ko", "ko"),
+        cue=cue,
+        runner=FakeMediaRunner(),
+        condenser=condense_to_shorter,
+    )
+
+    assert nominator.calls == []
+    assert load_glossary(job.job_dir / GLOSSARY_FILENAME).entries == entries
+    assert transcriber.calls[0].hotwords == ()
+    assert transcriber.calls[1].hotwords == ("진짜", "일찍")
+    assert read_json(result.qa_path)["glossary_warnings"] == []
+    condensed = [item for item in result.fit.adjustments if item.kind == "condense"]
+    assert [item.cue_id for item in condensed] == [result.fit.cues[0].id]
+    assert result.fit.cues[0].text == "오늘은 일찍 왔네요."
+    assert result.srt_path is not None and result.srt_path.is_file()
 
 
 # --- no speech is a named failure -----------------------------------------------------
