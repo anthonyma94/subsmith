@@ -531,6 +531,29 @@ sequence that is not the whole value stays literal text.
 
 Where: `src/subsmith/settings.py` (`resolve_references`)
 
+## release
+
+One deliberate act by the maintainer: `scripts/release.py` classifies the Conventional
+Commit subjects since the last v tag, writes the next SemVer into the one `__version__`
+literal in `src/subsmith/__init__.py`, commits `chore(release): <version>`, tags that
+commit and pushes main before the tag, reading both refs back. A range with no bumping
+commit is refused, and `--dry-run` prints the range, classification, version and tag
+without writing.
+
+Where: `scripts/release.py`
+
+## release notes
+
+The markdown `scripts/release.py --notes <tag>` prints for the commits between the previous
+v tag and `<tag>`, or the whole history for the first tag: Breaking changes, Features,
+Fixes, Performance and Other, with a compare link at the end. Internal types and cancelled
+revert pairs are dropped, a non-conventional subject lands under Other, a curated header at
+`.github/release-notes/v<tag>.md` at the tagged commit is printed verbatim above the body,
+and the release workflow writes the output to a file and passes `--notes-file` when it
+creates the GitHub release.
+
+Where: `scripts/release.py`
+
 ## rendering
 
 The target language text a glossary term is fixed to for the whole job. It is injected into
