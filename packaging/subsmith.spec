@@ -8,9 +8,13 @@ every Qt module, because v1 has no window.
 """
 
 import os
+import sys
 from pathlib import Path
 
 ROOT = Path(SPECPATH).resolve().parent
+sys.path.insert(0, str(ROOT / "packaging"))
+from bundle_layout import CONTENTS_DIRECTORY
+
 FFMPEG_DIR = Path(os.environ.get("SUBSMITH_FFMPEG_DIR", str(ROOT / "packaging" / "ffmpeg" / "bin")))
 
 ffmpeg_binaries = [
@@ -36,6 +40,7 @@ exe = EXE(
     [],
     exclude_binaries=True,
     name="subsmith-cli",
+    contents_directory=CONTENTS_DIRECTORY,
     debug=False,
     strip=False,
     upx=False,

@@ -138,6 +138,17 @@ def default_command(text: str) -> list[str]:
     return [str(item) for item in parsed]
 
 
+def bundle_layout(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Load packaging/bundle_layout.py so the spec and builder can be checked against it."""
+    monkeypatch.syspath_prepend(str(ROOT / "packaging"))
+    path = ROOT / "packaging" / "bundle_layout.py"
+    spec = importlib.util.spec_from_file_location("bundle_layout_under_test", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def build_module(monkeypatch: pytest.MonkeyPatch) -> Any:
     """Load packaging/build.py with its sibling verify_ffmpeg import resolvable."""
     monkeypatch.syspath_prepend(str(ROOT / "packaging"))
@@ -167,6 +178,9 @@ def test_desktop_archive_is_onedir_and_bundles_ffmpeg_without_qt(
     exe = call_kwargs(calls, "EXE")
     assert exe["exclude_binaries"] is True
     assert exe["name"] == "subsmith-cli"
+    layout = bundle_layout(monkeypatch)
+    assert layout.CONTENTS_DIRECTORY == "_internal"
+    assert exe["contents_directory"] == layout.CONTENTS_DIRECTORY
 
     collect = call_kwargs(calls, "COLLECT")
     assert collect["name"] == "subsmith-cli"
@@ -403,8 +417,9 @@ def test_build_verifies_the_bundle_and_writes_the_linux_archive(
     def fake_run(command: list[str], **kwargs: Any) -> None:
         assert "--distpath" in command
         bundle = dist / "subsmith-cli"
-        bundle.mkdir(parents=True)
-        (bundle / "ffmpeg").write_bytes(b"ffmpeg")
+        contents = bundle / "_internal"
+        contents.mkdir(parents=True)
+        (contents / "ffmpeg").write_bytes(b"ffmpeg")
         (bundle / "subsmith-cli").write_bytes(b"exe")
 
     def record_verify(bundle: Path, ffmpeg: Path) -> None:
@@ -416,7 +431,7 @@ def test_build_verifies_the_bundle_and_writes_the_linux_archive(
 
     archive = module.build(dist)
 
-    assert verified == [(dist / "subsmith-cli", dist / "subsmith-cli" / "ffmpeg")]
+    assert verified == [(dist / "subsmith-cli", dist / "subsmith-cli" / "_internal" / "ffmpeg")]
     assert archive == dist / "subsmith-linux-x64.tar.gz"
     assert archive.is_file()
 
@@ -430,8 +445,9 @@ def test_build_writes_the_windows_archive_when_running_on_windows(
 
     def fake_run(command: list[str], **kwargs: Any) -> None:
         bundle = dist / "subsmith-cli"
-        bundle.mkdir(parents=True)
-        (bundle / "ffmpeg.exe").write_bytes(b"ffmpeg")
+        contents = bundle / "_internal"
+        contents.mkdir(parents=True)
+        (contents / "ffmpeg.exe").write_bytes(b"ffmpeg")
         (bundle / "subsmith-cli.exe").write_bytes(b"exe")
 
     def record_verify(bundle: Path, ffmpeg: Path) -> None:
@@ -443,7 +459,7 @@ def test_build_writes_the_windows_archive_when_running_on_windows(
 
     archive = module.build(dist)
 
-    assert verified == [(dist / "subsmith-cli", dist / "subsmith-cli" / "ffmpeg.exe")]
+    assert verified == [(dist / "subsmith-cli", dist / "subsmith-cli" / "_internal" / "ffmpeg.exe")]
     assert archive == dist / "subsmith-windows-x64.zip"
     assert archive.is_file()
 
@@ -456,8 +472,9 @@ def test_build_leaves_no_archive_when_the_bundle_verifier_refuses(
 
     def fake_run(command: list[str], **kwargs: Any) -> None:
         bundle = dist / "subsmith-cli"
-        bundle.mkdir(parents=True)
-        (bundle / "ffmpeg").write_bytes(b"ffmpeg")
+        contents = bundle / "_internal"
+        contents.mkdir(parents=True)
+        (contents / "ffmpeg").write_bytes(b"ffmpeg")
 
     def refuse(bundle: Path, ffmpeg: Path) -> None:
         raise module.FfmpegViolation("bundled ffmpeg was built with --enable-gpl")
@@ -470,6 +487,24 @@ def test_build_leaves_no_archive_when_the_bundle_verifier_refuses(
         module.build(dist)
 
     assert list(dist.glob("subsmith-linux-x64.*")) == []
+
+
+def test_build_refuses_an_unsupported_platform_before_running_pyinstaller(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    module = build_module(monkeypatch)
+    dist = tmp_path / "dist"
+
+    def unexpected_run(command: list[str], **kwargs: Any) -> None:
+        raise AssertionError("PyInstaller must not run on an unsupported platform")
+
+    monkeypatch.setattr(module.subprocess, "run", unexpected_run)
+    monkeypatch.setattr(module.sys, "platform", "darwin")
+
+    with pytest.raises(ValueError, match="unsupported platform 'darwin'"):
+        module.build(dist)
+
+    assert list(dist.glob("subsmith-*")) == []
 
 
 def test_main_returns_2_on_bad_usage(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -491,3 +526,38 @@ def test_main_returns_1_when_the_build_is_refused(
     monkeypatch.setattr(module, "build", refuse)
 
     assert module.main(["--dist", str(tmp_path / "dist")]) == 1
+
+
+def test_main_returns_2_on_an_unsupported_platform(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    module = build_module(monkeypatch)
+
+    def refuse_platform(dist: Path) -> Path:
+        raise ValueError("unsupported platform 'darwin'; expected 'windows' or 'linux'")
+
+    monkeypatch.setattr(module, "build", refuse_platform)
+
+    code = module.main(["--dist", str(tmp_path / "dist")])
+    err = capsys.readouterr().err
+    assert code == 2
+    assert "unsupported platform 'darwin'" in err
+    assert "usage: build.py [--dist <dir>]" in err
+
+
+def test_main_returns_1_when_the_bundled_binary_is_missing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    module = build_module(monkeypatch)
+
+    def missing_binary(dist: Path) -> Path:
+        raise FileNotFoundError(2, "No such file or directory", str(tmp_path / "ffmpeg"))
+
+    monkeypatch.setattr(module, "build", missing_binary)
+
+    code = module.main(["--dist", str(tmp_path / "dist")])
+    err = capsys.readouterr().err
+    assert code == 1
+    lines = err.strip().splitlines()
+    assert len(lines) == 1
+    assert lines[0].startswith("packaging.build: ")
