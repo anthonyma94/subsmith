@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 WILDCARD = "*"
@@ -116,6 +116,19 @@ def compile_pattern(pattern: str, *, root: Path | None = None) -> Glob:
     )
 
 
+def compile_exclude(pattern: str, *, root: Path) -> Glob:
+    """Compile an exclude at ``root``, resolving an absolute pattern's static root.
+
+    An absolute exclude written through a symlink points where the link points, as an
+    include root does, so it matches the paths the resolved include walk emits. Relative
+    patterns stay anchored at ``root`` as given.
+    """
+    glob = compile_pattern(pattern, root=root)
+    if Path(pattern).is_absolute():
+        return replace(glob, root=glob.root.resolve())
+    return glob
+
+
 def _compile_segment(part: str) -> _Segment | None:
     if part == GLOBSTAR:
         return None
@@ -162,15 +175,16 @@ def select(
     """Everything the includes select, minus anything an exclude refuses.
 
     Relative exclude patterns are anchored at each include's static root, which is how the
-    shipped defaults (`**/.*`, `**/*.sample*`, `**/Subs/**`) apply to every watched tree. An
-    include root is always tested against the excludes anchored at the root and at every
-    ancestor directory, so a root whose own name an exclude matches is refused, and a
-    directory root is pruned and reported. Each ancestor of a root that is another include's
-    static root or lies below one is tested too, whatever that include's depth bound, so a
-    path named inside an excluded tree the run already watches is refused and the outermost
-    excluded directory is pruned like any other; ancestors outside every other include's tree
-    are not tested. An excluded directory is reported once through ``on_prune`` and its
-    subtree is never read.
+    shipped defaults (`**/.*`, `**/*.sample*`, `**/Subs/**`) apply to every watched tree; an
+    absolute exclude has its static root resolved, so one written through a symlinked include
+    root prunes the resolved subtree. An include root is always tested against the excludes
+    anchored at the root and at every ancestor directory, so a root whose own name an exclude
+    matches is refused, and a directory root is pruned and reported. Each ancestor of a root
+    that is another include's static root or lies below one is tested too, whatever that
+    include's depth bound, so a path named inside an excluded tree the run already watches is
+    refused and the outermost excluded directory is pruned like any other; ancestors outside
+    every other include's tree are not tested. An excluded directory is reported once through
+    ``on_prune`` and its subtree is never read.
     """
     selected: dict[Path, None] = {}
     pruned: dict[Path, None] = {}
@@ -233,7 +247,7 @@ def _anchor_excludes(
             if directory in roots:
                 continue
             roots.add(directory)
-            anchored.extend(compile_pattern(pattern, root=directory) for pattern in excludes)
+            anchored.extend(compile_exclude(pattern, root=directory) for pattern in excludes)
     return tuple(anchored)
 
 

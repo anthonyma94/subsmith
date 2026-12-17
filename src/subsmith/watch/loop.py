@@ -37,7 +37,7 @@ from subsmith.pipeline.ingest import IngestError
 from subsmith.pipeline.output import write_json
 from subsmith.pipeline.types import JobConfig, Probe
 from subsmith.settings import Settings
-from subsmith.watch.glob import Glob, compile_pattern, select
+from subsmith.watch.glob import Glob, compile_exclude, compile_pattern, select
 from subsmith.watch.skip import decide
 from subsmith.watch.state import (
     WATCH_STATE_DIR,
@@ -507,7 +507,7 @@ class WatchLoop:
         self._roots = _watch_roots(self._globs)
         self._state_dir = paths.state / WATCH_STATE_DIR
         self._excludes: dict[Path, tuple[Glob, ...]] = {
-            root: tuple(compile_pattern(pattern, root=root) for pattern in settings.watch.exclude)
+            root: tuple(compile_exclude(pattern, root=root) for pattern in settings.watch.exclude)
             for root in self._roots
         }
         self._states: dict[Path, RootState] = {}

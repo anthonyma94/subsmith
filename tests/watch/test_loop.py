@@ -79,7 +79,7 @@ engine = "off"
 
 [watch]
 include = [{include}]
-exclude = ["**/.*", "**/*.sample*", "**/Subs/**"]
+exclude = {exclude}
 events = "{events}"
 reconcile_interval_s = {interval}
 settle_s = {settle_s}
@@ -108,11 +108,14 @@ def write_home(
     interval: int = 900,
     settle_s: int = 0,
     max_attempts: int = 3,
+    exclude: Sequence[str] | None = None,
 ) -> tuple[AppPaths, Settings]:
     home = tmp_path / "home"
+    excludes = ("**/.*", "**/*.sample*", "**/Subs/**") if exclude is None else tuple(exclude)
     text = SETTINGS.format(
         job_root=tmp_path / "jobs",
         include=json.dumps(str(include)),
+        exclude=json.dumps(list(excludes)),
         events=events,
         interval=interval,
         settle_s=settle_s,
@@ -1085,6 +1088,63 @@ def test_an_observer_event_under_a_symlinked_include_root_queues_the_file(
     assert code == 0
     assert loop.reconcile_count == 1
     assert len(launcher.argvs) == 1
+
+
+def test_an_absolute_exclude_through_a_symlinked_include_root_is_pruned(tmp_path: Path) -> None:
+    real = tmp_path / "mnt" / "tv"
+    write_video(real / "show.mkv")
+    write_video(real / "Subs" / "keep.mkv")
+    link = tmp_path / "media-tv"
+    link.symlink_to(real, target_is_directory=True)
+    paths, settings = write_home(
+        tmp_path,
+        include=link,
+        exclude=("**/.*", "**/*.sample*", f"{link}/Subs/**"),
+    )
+    emits: list[str] = []
+    launcher = RecordingLauncher([0])
+    loop = build_loop(paths, settings, link, launcher=launcher, emits=emits)
+
+    code = run_loop(loop, iterations=6)
+
+    assert code == 0
+    pruned = [line for line in emits if line.startswith("prune ")]
+    assert {Path(line.split(" ", 1)[1]).resolve() for line in pruned} == {(real / "Subs").resolve()}
+    queued = [line for line in emits if line.startswith("queue ")]
+    assert len(queued) == 1
+    assert str(real / "show.mkv") in queued[0]
+    assert len(launcher.argvs) == 1
+
+
+def test_an_observer_event_in_an_absolute_excluded_subtree_is_ignored(tmp_path: Path) -> None:
+    real = tmp_path / "mnt" / "tv"
+    write_video(real / "Subs" / "keep.mkv")
+    link = tmp_path / "media-tv"
+    link.symlink_to(real, target_is_directory=True)
+    paths, settings = write_home(
+        tmp_path,
+        include=link,
+        events="auto",
+        interval=900,
+        settle_s=0,
+        exclude=("**/.*", "**/*.sample*", f"{link}/Subs/**"),
+    )
+    clock = FakeClock()
+    observer = FakeObserver(clock, [FileEvent(real / "Subs" / "keep.mkv", "created")])
+    launcher = RecordingLauncher([0])
+    loop = build_loop(
+        paths,
+        settings,
+        link,
+        launcher=launcher,
+        observer_factory=lambda roots: observer,
+        clock=clock,
+    )
+
+    code = run_loop(loop, iterations=2)
+
+    assert code == 0
+    assert launcher.argvs == []
 
 
 # --- an event during retry backoff does not create a second job --------------------------
