@@ -328,8 +328,11 @@ Where: `src/subsmith/pipeline/types.py` (`JobConfig`), `src/subsmith/cli/run.py`
 
 ## language pair
 
-The source profile and the target profile one job runs between. The registry loads the pair
-by tag and refuses a tag with no shipped profile.
+The source profile and the target profile one job runs between, loaded by tag with a tag
+that has no shipped profile refused. A target whose tag equals the source's is a legal pair
+that composes no prompt: neither role needs a fragment and the run writes the recognised
+text without translating or nominating glossary terms. A cross-language pair still needs
+the source's source fragment and the target's target fragment.
 
 Where: `src/subsmith/languages/profile.py` (`LanguagePair`),
 `src/subsmith/languages/profiles/__init__.py`
@@ -348,11 +351,11 @@ Where: `src/subsmith/languages/profile.py`, `src/subsmith/languages/profiles/`
 
 ## languages
 
-The CLI verb that lists the source-target pairs the shipped profiles can run: a profile can
-be a source when it carries `prompt.source_rules` and a target when it carries
-`prompt.target_rules`, which is the pair check a run performs before it starts. Naming a
-target filters the list to that target; an unknown tag, or a profile that cannot be a
-target, exits 2 with the tag in the message.
+The CLI verb that lists the source-target pairs the shipped profiles can run. A
+cross-language pair needs the source's `prompt.source_rules` and the target's
+`prompt.target_rules`, while a same-language pair needs neither, which is the pair check a
+run performs before it starts. Naming a target filters the list to that target, and an
+unknown tag exits 2 with the tag in the message.
 
 Where: `src/subsmith/cli/languages.py` (`runnable_pairs`, `main`)
 
@@ -707,11 +710,13 @@ Where: `src/subsmith/pipeline/glossary.py`
 
 ## translate
 
-The stage that turns segments into translated text without ever trusting a whole answer.
-Answers are keyed by segment id and nothing in the request or the answer carries a time, and
-a partly believable payload is rejected wholesale. `translated.json` is rewritten atomically
-after every chunk, and a kill leaves a partial file that `load_translated` rejects: the next
-run translates again from the first chunk, while earlier stages resume from their artifacts.
+The stage that turns segments into translated text without ever trusting a whole answer; a
+target whose tag equals the source's skips it, because the recognised text is already in
+the language being written. Answers are keyed by segment id and nothing in the request or
+the answer carries a time, and a partly believable payload is rejected wholesale.
+`translated.json` is rewritten atomically after every chunk, and a kill leaves a partial
+file that `load_translated` rejects: the next run translates again from the first chunk,
+while earlier stages resume from their artifacts.
 
 Where: `src/subsmith/pipeline/translate.py`
 

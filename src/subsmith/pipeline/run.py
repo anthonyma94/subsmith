@@ -17,6 +17,10 @@ Three decisions live here because they span stages:
 
 A fixture with no recognition is refused by name before anything is written: an
 empty SRT is a failure the user cannot see, so it must not be produced.
+
+A target whose tag equals the source's writes the recognised text as that language's
+subtitles: translation and glossary nomination are skipped, because the text is already in
+the language being written.
 """
 
 from __future__ import annotations
@@ -65,6 +69,7 @@ from subsmith.pipeline.qa import write_qa
 from subsmith.pipeline.srt import write_srt
 from subsmith.pipeline.translate import (
     TRANSLATED_FILENAME,
+    TranslationEntry,
     TranslationResult,
     load_translated,
     translate_segments,
@@ -423,12 +428,32 @@ def _head(
     )
 
 
+def _recognised_as_target(
+    segments: Sequence[Segment], *, source_lang: str, target_lang: str
+) -> TranslationResult:
+    """The recognised text already in the target language, with no request or chunk.
+
+    Chunk 0 and attempt 0 mark that no request produced these entries, and a same-language
+    run writes no `translated.json`.
+    """
+    return TranslationResult(
+        source_lang=source_lang,
+        target_lang=target_lang,
+        entries={
+            segment.id: TranslationEntry(text=segment.text, chunk=0, attempt=0)
+            for segment in segments
+        },
+        chunks=(),
+        calls=0,
+    )
+
+
 def _tail(
     head: _Head,
     *,
     job: JobConfig,
     pair: LanguagePair,
-    translator: Translator,
+    translator: Translator | None,
     cue: CueSettings,
     condenser: CondenseHook | None,
     on_stage: StageCallback | None,
@@ -442,39 +467,46 @@ def _tail(
 
     translation: TranslationResult
     reuse = head.resumed
-    loaded_translation = (
-        load_translated(
-            work_dir / TRANSLATED_FILENAME,
-            segments=head.segments,
-            source_lang=job.source_lang,
-            target_lang=job.target_lang,
-            context=job.context,
-            glossary=head.glossary.pairs,
+    if pair.translates:
+        assert translator is not None
+        loaded_translation = (
+            load_translated(
+                work_dir / TRANSLATED_FILENAME,
+                segments=head.segments,
+                source_lang=job.source_lang,
+                target_lang=job.target_lang,
+                context=job.context,
+                glossary=head.glossary.pairs,
+            )
+            if reuse
+            else None
         )
-        if reuse
-        else None
-    )
-    if loaded_translation is None:
-        reuse = False
-        translation = translate_segments(
-            head.segments,
-            translator,
-            source_lang=job.source_lang,
-            target_lang=job.target_lang,
-            output_path=work_dir / TRANSLATED_FILENAME,
-            context=job.context,
-            glossary=head.glossary.pairs,
-        )
-        report("translate")
+        if loaded_translation is None:
+            reuse = False
+            translation = translate_segments(
+                head.segments,
+                translator,
+                source_lang=job.source_lang,
+                target_lang=job.target_lang,
+                output_path=work_dir / TRANSLATED_FILENAME,
+                context=job.context,
+                glossary=head.glossary.pairs,
+            )
+            report("translate")
+        else:
+            translation = loaded_translation
     else:
-        translation = loaded_translation
+        translation = _recognised_as_target(
+            head.segments, source_lang=job.source_lang, target_lang=job.target_lang
+        )
 
     policy = CuePolicy(**cue.model_dump())
+    fit_glossary = head.glossary.targets if pair.translates else ()
     fingerprint = cue_fingerprint(
         head.segments,
         translation.translations,
         policy,
-        head.glossary.targets,
+        fit_glossary,
     )
     fitted: FitResult | None = load_cues(work_dir, fingerprint=fingerprint) if reuse else None
     ran_fit = fitted is None
@@ -484,7 +516,7 @@ def _tail(
             translation.translations,
             policy,
             condenser=condenser,
-            glossary=head.glossary.targets,
+            glossary=fit_glossary,
         )
     # The fit artifact is committed before its completion event: a caller's stage
     # callback may stop the run on a pending interrupt, and the finished cues must
@@ -526,7 +558,7 @@ def _tail(
         target_tag=str(pair.target.tag),
         device=head.device,
         model=head.model,
-        glossary=head.glossary.pairs,
+        glossary=head.glossary.pairs if pair.translates else (),
         untranslated=translation.failed_ids,
         disagreements=head.disagreements,
         onset_ms=first_speech_onset_ms(head.audio.path),
@@ -610,6 +642,7 @@ def run_targets(
         raise RunError("a job needs at least one target language")
     for pair in pairs:
         require_role_fragments(pair)
+    translates = any(pair.translates for pair in pairs)
     if job.source_lang != str(source.tag):
         raise RunError(
             f"the job asks for source {job.source_lang}, but this run carries {source.tag}"
@@ -625,7 +658,7 @@ def run_targets(
             head = _head(
                 job,
                 transcriber=transcriber,
-                nominator=nominator,
+                nominator=nominator if translates else None,
                 source=source,
                 runner=runner,
                 on_stage=on_stage,
@@ -643,7 +676,7 @@ def run_targets(
                     head,
                     job=replace(job, target_lang=tag),
                     pair=pair,
-                    translator=translator_for(pair.target),
+                    translator=translator_for(pair.target) if pair.translates else None,
                     cue=(cue_for or _target_cue)(pair.target),
                     condenser=condenser,
                     on_stage=on_stage,
@@ -705,7 +738,7 @@ def run_job(
             head = _head(
                 job,
                 transcriber=transcriber,
-                nominator=nominator,
+                nominator=nominator if pair.translates else None,
                 source=pair.source,
                 runner=runner,
                 on_stage=on_stage,

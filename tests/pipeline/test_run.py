@@ -1257,6 +1257,74 @@ def test_a_job_with_several_targets_transcribes_once_and_writes_a_set_per_target
     assert any(not (2000 <= cue.duration_ms <= 2500) for cue in english_cues)
 
 
+def test_a_same_language_target_writes_the_recognised_text_without_translating_or_nominating(
+    source: Path, tmp_path: Path
+) -> None:
+    shipped = load_pair("ko", "ko")
+    cue = CueSettings(
+        max_chars_per_line=42,
+        max_cps=21.0,
+        min_duration_ms=2000,
+        max_duration_ms=2500,
+    )
+    pair = LanguagePair(
+        source=shipped.source,
+        target=shipped.target.model_copy(update={"cue": cue}),
+    )
+    job = make_job(source, tmp_path, source_lang="ko", target_lang="ko")
+    translator = FakeTranslator()
+    nominator = FakeNominator((NominatedTerm("일찍", "early"),))
+    stages: list[str] = []
+
+    result = run_job(
+        job,
+        transcriber=FakeTranscriber(),
+        translator=translator,
+        nominator=nominator,
+        pair=pair,
+        runner=FakeMediaRunner(),
+        on_stage=lambda stage, status: stages.append(stage),
+    )
+
+    assert translator.requests == []
+    assert nominator.calls == []
+    assert result.translation.calls == 0
+    assert "translate" not in stages
+    assert not (job.job_dir / "translated.json").exists()
+    assert result.srt_path is not None
+    assert result.srt_path == source.parent / "input.ko.srt"
+    assert result.srt_path.is_file()
+    body = result.srt_path.read_text(encoding="utf-8")
+    assert "오늘은 진짜 일찍 왔네요." in body
+    durations = [cue.duration_ms for cue in result.fit.cues]
+    assert durations, "the fixture must produce cues"
+    assert all(2000 <= duration <= 2500 for duration in durations), durations
+
+
+def test_a_same_language_target_through_run_targets_needs_no_translator(
+    source: Path, tmp_path: Path
+) -> None:
+    korean = load_pair("ko", "ko").source
+    job = make_job(source, tmp_path, source_lang="ko", target_lang="ko")
+    nominator = FakeNominator((NominatedTerm("일찍", "early"),))
+
+    def unexpected(target: LanguageProfile) -> FakeTranslator:
+        raise AssertionError("a same-language target must not build a translator")
+
+    result = run_targets(
+        job,
+        source=korean,
+        targets=[korean],
+        transcriber=FakeTranscriber(),
+        translator_for=unexpected,
+        nominator=nominator,
+        runner=FakeMediaRunner(),
+    )
+
+    assert nominator.calls == []
+    assert result.deliverables == (tmp_path / "input.ko.srt", tmp_path / "input.ko.ass")
+
+
 # --- no speech is a named failure -----------------------------------------------------
 
 
