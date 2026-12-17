@@ -976,6 +976,34 @@ def test_ci_builds_both_archives_from_a_tag_and_attaches_them_to_the_release() -
     ), "the publish job needs a checkout or GH_REPO so gh can find the repository"
 
 
+def test_release_archive_jobs_install_nasm_unless_x86asm_is_disabled() -> None:
+    """FFmpeg configure dies without an assembler, so both archive jobs must install one."""
+    script = (ROOT / "packaging" / "ffmpeg.sh").read_text(encoding="utf-8")
+    if "--disable-x86asm" in script:
+        return
+    workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    steps = re.split(r"(?m)^      - ", workflow_job(workflow, "archives"))[1:]
+    linux_build = next(
+        index
+        for index, step in enumerate(steps)
+        if "packaging/ffmpeg.sh" in step and "runner.os == 'Linux'" in step
+    )
+    assert any(
+        "runner.os == 'Linux'" in step and re.search(r"apt-get install\b.*\bnasm\b", step)
+        for step in steps[:linux_build]
+    ), "the Linux archive job must install nasm before building ffmpeg"
+    windows_build = next(
+        index
+        for index, step in enumerate(steps)
+        if "packaging/ffmpeg.sh" in step and "runner.os == 'Windows'" in step
+    )
+    msys = next(index for index, step in enumerate(steps) if "msys2/setup-msys2" in step)
+    assert msys < windows_build
+    assert re.search(r"^\s+install:.*\bmingw-w64-x86_64-nasm\b", steps[msys], flags=re.MULTILINE), (
+        "the Windows archive job's MSYS2 packages must include nasm"
+    )
+
+
 def test_ci_runs_make_check_on_both_runners_and_gates_the_build_jobs() -> None:
     workflow = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
 
@@ -1029,6 +1057,36 @@ def test_a_machine_without_cuda_runtime_warns_once_runs_on_cpu_and_records_it_in
     assert len(reports) == 1
     qa = json.loads(reports[0].read_text(encoding="utf-8"))
     assert qa["device"] == "cpu"
+
+
+def test_a_multi_video_run_on_cpu_fallback_warns_once_and_records_cpu_for_each(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    real = subsmith.cli.run.FasterWhisperTranscriber
+
+    def build(model: str, *, device: str = "auto") -> Any:
+        return real(
+            model,
+            device=device,
+            model_factory=lambda *args, **kwargs: _stub_whisper_model(),
+        )
+
+    monkeypatch.setattr(subsmith.cli.run, "FasterWhisperTranscriber", build)
+    monkeypatch.setattr(transcribe_module, "cuda_device_count", lambda: 0)
+    first = write_video(tmp_path, "first.mkv")
+    second = write_video(tmp_path, "second.mkv")
+    home = write_home(tmp_path)
+
+    code, _out, err = run_cli(home, ["run", str(first), str(second), "--source", "ko"], capsys)
+
+    assert code == 0, err
+    assert err.splitlines() == [
+        "subsmith-cli: warning: no usable CUDA runtime; transcribing on the CPU"
+    ]
+    reports = sorted((tmp_path / "jobs").rglob("qa.json"))
+    assert len(reports) == 2
+    devices = [json.loads(path.read_text(encoding="utf-8"))["device"] for path in reports]
+    assert devices == ["cpu", "cpu"]
 
 
 def test_the_container_entrypoint_is_the_watch_loop_which_exits_zero_on_sigterm_when_idle(

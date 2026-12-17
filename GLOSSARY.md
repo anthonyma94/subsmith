@@ -183,7 +183,8 @@ has a CUDA device CTranslate2 can see, otherwise to `cpu`; an explicit device is
 asked, and a driver fault counts as zero devices. A run whose `auto` resolves to `cpu`
 prints one warning naming the CPU fallback.
 
-Where: `src/subsmith/pipeline/transcribe.py` (`resolve_device`)
+Where: `src/subsmith/pipeline/transcribe.py` (`resolve_device`),
+`src/subsmith/cli/run.py` (`_execute`)
 
 ## dialogue caption
 
@@ -816,7 +817,8 @@ region a target requires logs as `near-miss <path> <tag>: <evidence>`, and
 toward the three consecutive same-class failures that stop the loop.
 
 Where: `src/subsmith/watch/glob.py`, `src/subsmith/watch/settings.py`,
-`src/subsmith/watch/loop.py`, `src/subsmith/watch/state.py`
+`src/subsmith/watch/loop.py`, `src/subsmith/watch/state.py`,
+`src/subsmith/cli/watch.py`
 
 ## word
 

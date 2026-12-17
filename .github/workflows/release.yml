@@ -27,6 +27,12 @@ jobs:
         with:
           enable-cache: true
 
+      - name: install nasm for the ffmpeg build on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nasm
+
       - name: build the decode-only ffmpeg on Linux
         if: runner.os == 'Linux'
         run: |
@@ -39,7 +45,7 @@ jobs:
         with:
           msystem: MINGW64
           update: true
-          install: make tar xz curl mingw-w64-x86_64-gcc
+          install: make tar xz curl mingw-w64-x86_64-gcc mingw-w64-x86_64-nasm
 
       - name: build the decode-only ffmpeg on Windows
         if: runner.os == 'Windows'

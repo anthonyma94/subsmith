@@ -430,21 +430,28 @@ def _execute(
     runner: Runner | None,
     onscreen: OnscreenStage | None,
     reading: MediaReading | None,
-) -> None:
-    """Resolve the languages, wire the stages and run one job into its deliverables."""
+    warn_cpu_fallback: bool = True,
+) -> bool:
+    """Resolve the languages, wire the stages and run one job into its deliverables.
+
+    Returns whether this call printed the CPU fallback warning, so a multi-video invocation
+    can print the same one line once instead of once per video.
+    """
     source = registry.profile(source_tag)
     targets = [registry.profile(tag) for tag in target_tags]
     pairs = [LanguagePair(source=source, target=target) for target in targets]
     for pair in pairs:
         require_role_fragments(pair)
 
+    warned = False
     if transcriber is not None:
         engine = transcriber
     else:
         configure_model_cache(paths)
         engine = FasterWhisperTranscriber(job.model, device=job.device)
-        if job.device == "auto" and engine.device == "cpu":
+        if warn_cpu_fallback and job.device == "auto" and engine.device == "cpu":
             print(CPU_FALLBACK_WARNING, file=sys.stderr)
+            warned = True
     if translator_for is None and any(pair.translates for pair in pairs):
         client = chat_client_from_settings(settings.translate)
         translator_for = _translator_factory(client, source)
@@ -484,6 +491,7 @@ def _execute(
             f" {job.input_path}: {refusal}",
             call=refusal.call,
         ) from refusal
+    return warned
 
 
 def _interrupted() -> int:
@@ -590,6 +598,7 @@ def _run(
             job = _job_from_settings(options, settings, video)
             targets = list(options.target) or [str(tag) for tag in settings.output.target_languages]
             jobs.append((job, job.source_lang, targets))
+    warned_cpu_fallback = False
     for job, source, targets in jobs:
         target_profiles = [registry.profile(tag) for tag in targets]
         source_profile = registry.profile(source)
@@ -613,7 +622,7 @@ def _run(
             else:
                 events.skip(job.input_path, check.matches, hint=True)
                 continue
-        _execute(
+        printed_warning = _execute(
             job,
             source_tag=source,
             target_tags=targets,
@@ -629,7 +638,9 @@ def _run(
             runner=runner,
             onscreen=onscreen,
             reading=check.reading,
+            warn_cpu_fallback=not warned_cpu_fallback,
         )
+        warned_cpu_fallback = warned_cpu_fallback or printed_warning
         # The last target checkpoint ran inside the pipeline, after that target's wrote
         # events; a SIGINT that arrived after it is still pending, and the job boundary is
         # where it ends the run instead of being reported as a success.
