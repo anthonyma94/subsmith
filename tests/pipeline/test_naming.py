@@ -6,6 +6,7 @@ whole BCP 47 tag as written, hyphens included. Every naming function takes a val
 `Tag`, because a bare string has never been checked to be well formed.
 """
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -162,6 +163,31 @@ def test_same_dir_writes_beside_the_video_without_creating_a_subs_folder(
     assert result.deliverables == (tmp_path / "video.en.srt",)
     assert (tmp_path / "video.en.srt").is_file()
     assert not (tmp_path / "Subs").exists()
+
+
+def test_the_default_deliverables_are_the_stem_tag_srt_and_ass_with_the_tag_lowercased(
+    tmp_path: Path,
+) -> None:
+    """No Deliverables argument: both formats, named from the whole lowercased tag."""
+    video = tmp_path / "input.mkv"
+    video.write_bytes(b"not really media")
+    job = replace(make_job(video, tmp_path), target_lang="pt-br")
+    pair = load_pair("ko", "en")
+    regional = pair.target.model_copy(update={"tag": Tag("PT-BR"), "name": "Brazilian Portuguese"})
+
+    result = run_targets(
+        job,
+        source=pair.source,
+        targets=[regional],
+        transcriber=FakeTranscriber(),
+        translator_for=lambda target: FakeTranslator(),
+        runner=FakeMediaRunner(),
+    )
+
+    expected = (tmp_path / "input.pt-br.srt", tmp_path / "input.pt-br.ass")
+    assert result.deliverables == expected
+    for path in expected:
+        assert path.is_file(), path
 
 
 def test_a_run_writes_the_iso_code_when_the_naming_setting_asks_for_it(tmp_path: Path) -> None:
