@@ -133,10 +133,22 @@ def test_whisper_defaults_to_the_language_subtag(
     assert profile.whisper == expected
 
 
-def test_a_profile_cannot_store_an_iso_code() -> None:
-    """The ISO code is the tag's language subtag, derived, never a stored field."""
-    with pytest.raises(ValidationError, match="iso"):
-        Codes(iso="kor")  # type: ignore[call-arg]  # the refusal is the point
+def test_a_profile_stores_its_iso_639_2b_code() -> None:
+    """The bibliographic code cannot be derived from the subtag, so the profile stores it."""
+    profile = make_profile("aa", codes=Codes(iso_639_2b="kor"))
+
+    assert profile.codes.iso_639_2b == "kor"
+    assert make_profile().codes.iso_639_2b is None
+
+
+@pytest.mark.parametrize("code", ["ko", "korean", "k0r", "kor-"])
+def test_an_iso_639_2b_code_must_be_three_letters(code: str) -> None:
+    with pytest.raises(ValidationError, match="ISO 639-2/B"):
+        Codes(iso_639_2b=code)
+
+
+def test_an_iso_639_2b_code_is_lowercased() -> None:
+    assert Codes(iso_639_2b="KOR").iso_639_2b == "kor"
 
 
 @pytest.mark.parametrize(

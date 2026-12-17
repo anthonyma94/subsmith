@@ -87,12 +87,14 @@ Where: `src/subsmith/onscreen/classify.py`
 ## codes
 
 The language spellings a profile stores because they differ from its tag: `whisper` is the
-recogniser's token, two or three lowercase letters, and `aliases` are the strings containers
-write. A profile stores no ISO code, because the primary subtag of the tag is what
-containers and ISO use. The alias map is built from the profiles' claims, and two profiles
-that resolve to one language are refused.
+recogniser's token, two or three lowercase letters; `aliases` are the strings containers
+write; and `iso_639_2b` is the three-letter ISO 639-2/B code `iso` naming writes. The
+two-letter ISO code is the tag's primary subtag, so no profile stores it. The alias map and
+the ISO 639-2/B map are both generated from the profiles' claims, so a tag with no declared
+code is refused by name, and two profiles that resolve to one language are refused.
 
-Where: `src/subsmith/languages/profile.py`, `src/subsmith/languages/profiles/__init__.py`
+Where: `src/subsmith/languages/profile.py`, `src/subsmith/languages/profiles/__init__.py`,
+`src/subsmith/languages/iso639.py`
 
 ## condense
 
@@ -141,14 +143,15 @@ Where: `src/subsmith/pipeline/output.py`
 
 ## deliverable
 
-The file a person keeps: `<input stem>.<target language tag>.srt` and, when output.format
-asks for it, the `.ass` beside it. It is written beside the video, or into a Subs folder
-inside the video's directory when output.location is subs_folder, and never into the job
-directory. Job state files are never deliverables. An existing deliverable is kept unless
-the caller passes `overwrite`, and with it the old file is preserved as `.bak` first.
+The file a person keeps: `<input stem>.<code>.<ext>`, where `output.name` selects the code
+(the BCP 47 tag, its two-letter subtag, or the three-letter ISO 639-2/B code) and
+`output.format` selects `.srt`, `.ass` or both. It is written beside the video, or into a
+Subs folder inside the video's directory when output.location is subs_folder, and never into
+the job directory. Job state files are never deliverables. An existing deliverable is kept
+unless the caller passes `overwrite`, and with it the old file is preserved as `.bak` first.
 
-Where: `src/subsmith/pipeline/run.py`, `src/subsmith/pipeline/srt.py`,
-`src/subsmith/pipeline/ass.py`
+Where: `src/subsmith/pipeline/naming.py`, `src/subsmith/pipeline/run.py`,
+`src/subsmith/pipeline/srt.py`, `src/subsmith/pipeline/ass.py`
 
 ## detector
 
@@ -402,12 +405,14 @@ Where: `src/subsmith/pipeline/output.py`
 
 The `output` table of settings.toml: `format` selects which deliverables are written (both,
 srt or ass), `location` selects beside the video or the Subs folder inside its directory,
-`target_languages` names the targets a run with no `--target` uses, and `name` picks a
-container naming scheme that is accepted and validated but not applied yet, because every
-deliverable is named `<stem>.<tag>.<ext>` for now.
+`target_languages` names the targets a run with no `--target` uses, and `name` selects the
+filename shape: `plex` and `jellyfin` write the two-letter code, `iso` the three-letter ISO
+639-2/B code, and `plain` the whole BCP 47 tag. The name and location settings are
+independent, and a hyphenated `plain` tag is a filename suffix a player that selects by the
+two- or three-letter code will not recognise.
 
-Where: `src/subsmith/settings.py` (`OutputSettings`), `src/subsmith/cli/run.py`
-(`_deliverables`)
+Where: `src/subsmith/settings.py` (`OutputSettings`), `src/subsmith/pipeline/naming.py`,
+`src/subsmith/cli/run.py` (`_deliverables`)
 
 ## pass one and pass two
 

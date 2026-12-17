@@ -24,7 +24,7 @@ PROFILE = LanguageProfile(
     name="Korean",
     prompt=PromptRules(source_rules=SOURCE_RULES),
     cue=CUE_DEFAULTS,
-    codes=Codes(aliases=("kor",)),
+    codes=Codes(aliases=("kor",), iso_639_2b="kor"),
     attribution=WordAttribution(
         words=LATIN_CREDIT_WORDS + KOREAN_CREDIT_WORDS,
         space_separated=KOREAN_SPACE_SEPARATED,

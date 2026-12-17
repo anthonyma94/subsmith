@@ -50,6 +50,7 @@ from subsmith.pipeline.ingest import (
     Runner,
     read_media,
 )
+from subsmith.pipeline.naming import Location, NameStyle, deliverable_directory
 from subsmith.pipeline.openai_client import (
     OpenAIChatClient,
     OpenAITermNominator,
@@ -357,9 +358,12 @@ def _cue_for(settings: Settings, target: LanguageProfile) -> CueSettings:
 
 
 def _deliverables(settings: Settings, video: Path) -> Deliverables:
-    """The directory and the files `[output]` selects for one video."""
-    directory = video.parent / "Subs" if settings.output.location == "subs_folder" else video.parent
-    return Deliverables(directory=directory, formats=FORMAT_FILES[settings.output.format])
+    """The directory, files and naming the `[output]` table selects for one video."""
+    return Deliverables(
+        directory=deliverable_directory(video, Location(settings.output.location)),
+        formats=FORMAT_FILES[settings.output.format],
+        naming=NameStyle(settings.output.name),
+    )
 
 
 def _job_from_settings(options: argparse.Namespace, settings: Settings, video: Path) -> JobConfig:

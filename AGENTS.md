@@ -87,9 +87,11 @@ It is the only place a term is defined.
 - Never commit a model file, an audio file, or a generated SRT.
 - A language profile is a Python module under `src/subsmith/languages/profiles/`, named by
   its canonical lowercase BCP 47 tag with `-` written as `_` (`zh_hant.py`). The module
-  declares its tag and the registry refuses one that disagrees with the name. The only
-  codes a profile stores are the ones that differ from the tag: `whisper` for the model's
-  token and `aliases` for the spellings containers write. No ISO code is stored.
+  declares its tag and the registry refuses one that disagrees with the name. The codes a
+  profile stores are the ones that differ from the tag: `whisper` for the model's token,
+  `aliases` for the spellings containers write, and `iso_639_2b` for the three-letter
+  bibliographic code `iso` naming writes. The two-letter ISO code is the tag's language
+  subtag and is not stored.
 - Core stages are language-agnostic: no per-language vocabulary, script literal or language
   name in `src/subsmith/pipeline/` or `src/subsmith/onscreen/`. A stage whose rules differ
   per language reads them from the source or target profile, and a rule that needs code
