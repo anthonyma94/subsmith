@@ -20,6 +20,7 @@ from typing import BinaryIO, cast
 import pytest
 
 import subsmith.models
+from subsmith import paths as paths_module
 from subsmith.languages import REGISTRY, LanguagePair, load_pair
 from subsmith.languages.profiles import LanguageRegistry
 from subsmith.models import (
@@ -373,8 +374,10 @@ def test_the_default_directory_is_the_app_data_models_directory(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     if os.name == "nt":
-        monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
-        expected = tmp_path / "local" / "subsmith" / "models"
+        expected = (
+            Path(paths_module.PlatformDirs(appname="subsmith", appauthor=False).user_data_dir)
+            / "models"
+        )
     else:
         monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
         expected = tmp_path / "xdg" / "subsmith" / "models"

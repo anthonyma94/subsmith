@@ -240,7 +240,12 @@ class WatchLock:
         return lock_path(self._state_dir, self._root)
 
     def acquire(self) -> None:
-        self._state_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            self._state_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            raise OSError(
+                f"cannot create watch state directory {self._state_dir}: {error}"
+            ) from error
         handle = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
         try:
             if os.name == "nt":
