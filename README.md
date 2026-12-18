@@ -9,8 +9,9 @@ run on your machine; translation goes to an OpenAI-compatible endpoint you confi
 ### Features
 
 - **Every operation has a verb.** `run`, `watch`, `settings`, `models`, `languages`,
-  `probe`, `inspect` and `status` are the whole surface, and each one has a
-  machine-readable mode with named exit codes.
+  `probe`, `inspect` and `status` are the whole surface, and every verb exits with named
+  exit codes. `run`, `languages`, `probe`, `inspect` and `status` accept `--json` for
+  machine-readable output.
 - **One source language, a list of targets per job.** Probing and speech recognition run
   once per video; translation, fitting and writing run once per missing target language.
 - **Output naming and placement you choose.** `output.name` selects `plex`, `jellyfin`,
@@ -78,9 +79,10 @@ docker run --rm -v /srv/subsmith:/app subsmith:cpu settings init
 docker run --rm -v /srv/subsmith:/app -v /srv/media:/media subsmith:cpu watch
 ```
 
-The CUDA image takes the same arguments as `subsmith:cuda` with `--gpus all`; it carries
-the cuBLAS and cuDNN wheels that the NVIDIA container runtime does not inject. On a
-machine without a usable CUDA runtime, recognition runs on the CPU with one warning.
+The CUDA image takes the same arguments as `subsmith:cpu` above, with the tag replaced
+by `subsmith:cuda` and `--gpus all` added; it carries the cuBLAS and cuDNN wheels that
+the NVIDIA container runtime does not inject. On a machine without a usable CUDA runtime,
+recognition runs on the CPU with one warning.
 
 ### Nix flake
 

@@ -11,6 +11,7 @@ import pytest
 
 from subsmith import __version__
 from subsmith.cli import main as cli_main
+from subsmith.languages import REGISTRY
 
 ROOT = Path(__file__).resolve().parents[1]
 README = ROOT / "README.md"
@@ -43,6 +44,80 @@ DOCUMENTED_COMMANDS = (
     (("status",), ("--json",)),
 )
 WORKING_RECORD_WORDS = ("lane", "spec", "card", "board", "assertion")
+OUT_OF_SCOPE_PHRASES = (
+    "macos",
+    "diarization",
+    "speaker label",
+    "url input",
+    "streaming input",
+    "downloader",
+    "waveform",
+    "keyframe",
+    "object detection",
+    "scene description",
+    "playback",
+    "subtitle editing",
+    "timeline",
+    "llm ocr",
+    "glossary edit",
+    "graphical window",
+    "settings screen",
+    "cue table",
+    "language identification",
+    "interpretation handling",
+    "daemon api",
+    "database",
+    "webhook",
+)
+NON_SHIPPED_LANGUAGE_NAMES = (
+    "japanese",
+    "chinese",
+    "mandarin",
+    "cantonese",
+    "spanish",
+    "french",
+    "german",
+    "portuguese",
+    "italian",
+    "russian",
+    "arabic",
+    "hindi",
+    "thai",
+    "vietnamese",
+    "turkish",
+    "polish",
+    "dutch",
+    "swedish",
+    "indonesian",
+    "malay",
+    "tamil",
+    "tagalog",
+)
+NON_SHIPPED_LANGUAGE_CODES = (
+    "ja",
+    "zh",
+    "jpn",
+    "zho",
+    "spa",
+    "fra",
+    "deu",
+    "por",
+    "ita",
+    "rus",
+    "ara",
+    "hin",
+    "tha",
+    "vie",
+)
+STALE_README_PATTERNS = (
+    r"\bdesktop\s+app(?:lication)?\b",
+    r"\bgui\b",
+    r"pyside6",
+    r"\bqt\b",
+    r"\bpre-alpha\b",
+    r"status:",
+    r"outside\s+this\s+repository",
+)
 
 
 def _readme() -> str:
@@ -58,6 +133,21 @@ def _level_two_sections(text: str) -> dict[str, str]:
 def _no_working_record_words(text: str) -> list[str]:
     lowered = text.lower()
     return [word for word in WORKING_RECORD_WORDS if re.search(rf"\b{word}\b", lowered)]
+
+
+def _machine_readable_verbs() -> tuple[str, ...]:
+    """Shipped verbs named in README features sentences that advertise machine-readable output."""
+    body = _level_two_sections(_readme())["What it is"]
+    features = body.split("### Features", 1)[1]
+    verbs: list[str] = []
+    for sentence in re.split(r"(?<=[.!?])\s+", features):
+        lowered = sentence.lower()
+        if "machine-readable" not in lowered and "--json" not in lowered:
+            continue
+        for verb in re.findall(r"`([a-z-]+)`", sentence):
+            if verb in SHIPPED_VERBS and verb not in verbs:
+                verbs.append(verb)
+    return tuple(verbs)
 
 
 def _help_text(*arguments: str) -> tuple[str, int]:
@@ -175,19 +265,38 @@ def test_readme_features_list_the_shipped_capabilities() -> None:
         "nix flake",
     ):
         assert capability in features, f"features list is missing {capability!r}"
+
+
+@pytest.mark.parametrize("phrase", OUT_OF_SCOPE_PHRASES)
+def test_readme_does_not_present_out_of_scope_capability(phrase: str) -> None:
     lowered = _readme().lower()
-    for forbidden in (
-        "macos",
-        "diarization",
-        "speaker label",
-        "url input",
-        "waveform",
-        "keyframe",
-        "object detection",
-        "llm ocr",
-        "glossary edit",
-    ):
-        assert forbidden not in lowered, f"out-of-scope item appears in README: {forbidden!r}"
+    assert phrase not in lowered, f"out-of-scope item appears in README: {phrase!r}"
+
+
+def test_readme_names_no_language_beyond_the_shipped_profiles() -> None:
+    shipped = {
+        token.lower()
+        for profile in REGISTRY.profiles.values()
+        for token in (str(profile.tag), profile.name, *profile.codes.aliases)
+    }
+    text = _readme().lower()
+    for language in (*NON_SHIPPED_LANGUAGE_NAMES, *NON_SHIPPED_LANGUAGE_CODES):
+        if language in shipped:
+            continue
+        assert re.search(rf"\b{language}\b", text) is None, (
+            f"README names language {language!r} beyond the shipped profiles"
+        )
+
+
+def test_machine_readable_claims_name_only_verbs_that_document_json() -> None:
+    advertised = _machine_readable_verbs()
+    assert advertised, "README advertises no machine-readable mode"
+    for verb in advertised:
+        help_text, code = _help_text(verb)
+        assert code == 0, f"subsmith-cli {verb} --help exited {code}"
+        assert "--json" in help_text, (
+            f"README advertises {verb!r} as machine-readable but --help does not document --json"
+        )
 
 
 def test_readme_installation_matches_the_shipped_packaging() -> None:
@@ -253,19 +362,14 @@ def test_every_usage_command_and_flag_exists(
         assert flag in help_text, f"{' '.join(command)} does not document {flag}"
 
 
-def test_readme_drops_desktop_app_and_pre_alpha_wording() -> None:
+@pytest.mark.parametrize("stale", STALE_README_PATTERNS)
+def test_readme_drops_desktop_app_and_pre_alpha_wording(stale: str) -> None:
     text = _readme().lower()
-    for stale in (
-        r"\bdesktop app\b",
-        r"\bgui\b",
-        r"pyside6",
-        r"\bqt\b",
-        r"\bpre-alpha\b",
-        r"status:",
-        r"outside\s+this\s+repository",
-    ):
-        assert re.search(stale, text) is None, f"README still carries stale wording: {stale}"
-    assert _no_working_record_words(text) == []
+    assert re.search(stale, text) is None, f"README still carries stale wording: {stale}"
+
+
+def test_readme_has_no_working_record_vocabulary() -> None:
+    assert _no_working_record_words(_readme().lower()) == []
 
 
 def test_v010_release_header_exists_and_reads_in_the_readme_voice() -> None:
