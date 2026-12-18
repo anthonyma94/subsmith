@@ -394,8 +394,8 @@ def _commands_in(text: str) -> list[tuple[str, ...]]:
 def _documented_usage(text: str) -> tuple[dict[tuple[str, ...], frozenset[str]], frozenset[str]]:
     """Commands and flags the README Usage section shows, and the global flags before the verb.
 
-    The Usage preamble is derived alongside its subsections, so a command shown before the
-    first subsection reaches the same help-text guard as one shown inside a subsection.
+    Every Usage subsection contributes its heading alongside its body, so a command or flag
+    shown in a heading reaches the same help-text guard as one shown in the text below it.
     """
     sections = _usage_subsections(_level_two_sections(text)["Usage"])
     global_flags: set[str] = set()
@@ -404,8 +404,8 @@ def _documented_usage(text: str) -> tuple[dict[tuple[str, ...], frozenset[str]],
             for unit in _usage_units(body):
                 global_flags.update(CLI_FLAG.findall(unit))
     commands: dict[tuple[str, ...], set[str]] = {}
-    for _title, body in sections:
-        units = _usage_units(body)
+    for title, body in sections:
+        units = [*(_usage_units(title) if title is not None else ()), *_usage_units(body)]
         context: list[tuple[str, ...]] = []
         for unit in units:
             for command in _commands_in(unit):
@@ -716,6 +716,46 @@ def test_usage_guard_reads_commands_shown_in_the_usage_preamble(
     )
     commands, _ = _documented_usage(sample)
     assert expected in commands
+
+
+@pytest.mark.parametrize(
+    ("heading", "body", "command", "flags"),
+    (
+        (
+            "Watch a directory with `subsmith-cli transcribe`",
+            "`subsmith-cli watch` reconciles once.",
+            ("transcribe",),
+            frozenset(),
+        ),
+        (
+            "Watch a directory",
+            "`subsmith-cli watch` reconciles once.",
+            ("watch",),
+            frozenset(),
+        ),
+        (
+            "Watch a directory with `--frobnicate`",
+            "`subsmith-cli watch` reconciles once.",
+            ("watch",),
+            frozenset({"--frobnicate"}),
+        ),
+        (
+            "Watch a directory with `subsmith-cli status --frobnicate`",
+            "`subsmith-cli watch` reconciles once.",
+            ("status",),
+            frozenset({"--frobnicate"}),
+        ),
+    ),
+)
+def test_usage_guard_reads_commands_and_flags_shown_in_a_subsection_heading(
+    heading: str, body: str, command: tuple[str, ...], flags: frozenset[str]
+) -> None:
+    sample = (
+        f"## Usage\n\nEvery command is a verb after `subsmith-cli`.\n\n### {heading}\n\n{body}\n"
+    )
+    commands, _ = _documented_usage(sample)
+    assert command in commands
+    assert commands[command] == flags
 
 
 @pytest.mark.parametrize(
