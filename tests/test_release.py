@@ -816,3 +816,200 @@ def test_the_publish_job_checks_out_history_and_tags_and_uses_notes_file() -> No
         < publish.index("scripts/release.py")
         < publish.index("gh release create")
     )
+
+
+# --- a partial push leaves no half-finished release behind -------------------------------
+
+
+def test_a_failed_main_push_rolls_back_and_a_rerun_releases_the_same_version(
+    tmp_path: Path,
+) -> None:
+    repo = init_repo(tmp_path, "0.0.0")
+    assert repo.remote is not None
+    commit(repo, "feat(cli): add a status verb")
+    push_main(repo)
+    old_head = rev(repo, "HEAD")
+    old_version = (repo.path / VERSION_FILE).read_text(encoding="utf-8")
+    git(repo.remote, "config", "receive.hideRefs", "refs/heads", env=repo.env)
+
+    result = run_release(repo)
+
+    assert result.returncode != 0
+    assert "refs/heads/main" in result.stderr
+    assert rev(repo, "HEAD") == old_head
+    assert (repo.path / VERSION_FILE).read_text(encoding="utf-8") == old_version
+    assert git(repo.path, "status", "--porcelain", env=repo.env).stdout == ""
+    assert git(repo.path, "tag", "--list", env=repo.env).stdout.split() == []
+
+    git(repo.remote, "config", "--unset", "receive.hideRefs", env=repo.env)
+    rerun = run_release(repo)
+
+    assert rerun.returncode == 0, rerun.stderr
+    assert rev(repo, "v0.1.0") == rev(repo, "HEAD")
+    assert remote_ref(repo, "refs/tags/v0.1.0") == rev(repo, "HEAD")
+
+
+def test_a_rerun_after_a_failed_tag_push_names_the_local_tag_never_pushed(
+    tmp_path: Path,
+) -> None:
+    repo = init_repo(tmp_path, "0.0.0")
+    assert repo.remote is not None
+    commit(repo, "feat(cli): add a status verb")
+    push_main(repo)
+    git(repo.remote, "config", "receive.hideRefs", "refs/tags", env=repo.env)
+
+    first = run_release(repo)
+
+    assert first.returncode != 0
+    assert remote_ref(repo, "refs/heads/main") == rev(repo, "HEAD")
+    assert remote_ref(repo, "refs/tags/v0.1.0") is None
+    assert "v0.1.0" in git(repo.path, "tag", "--list", env=repo.env).stdout.split()
+
+    git(repo.remote, "config", "--unset", "receive.hideRefs", env=repo.env)
+    rerun = run_release(repo)
+
+    assert rerun.returncode != 0
+    assert "v0.1.0" in rerun.stderr
+    assert "origin" in rerun.stderr
+    assert "never pushed" in rerun.stderr
+    assert "no commit" not in rerun.stderr
+
+    git(repo.path, "push", "-q", "origin", "refs/tags/v0.1.0", env=repo.env)
+    settled = run_release(repo)
+
+    assert settled.returncode != 0
+    assert "no commit in v0.1.0..HEAD bumps the version" in settled.stderr
+
+
+def test_an_untagged_release_commit_on_head_is_refused_as_unfinished(tmp_path: Path) -> None:
+    repo = init_repo(tmp_path, "0.0.0")
+    commit(repo, "feat(cli): add a status verb")
+    push_main(repo)
+    write_version(repo.path, "0.1.0")
+    git(repo.path, "add", VERSION_FILE, env=repo.env)
+    git(repo.path, "commit", "-q", "-m", "chore(release): 0.1.0", env=repo.env)
+    push_main(repo)
+
+    for args in ((), ("--dry-run",)):
+        result = run_release(repo, *args)
+
+        assert result.returncode != 0
+        lines = result.stderr.strip().splitlines()
+        assert len(lines) == 1, result.stderr
+        assert "unfinished release" in lines[0]
+        assert "0.1.0" in lines[0]
+        assert "v0.1.0" in lines[0]
+    assert git(repo.path, "tag", "--list", env=repo.env).stdout.split() == []
+
+
+def test_a_version_ahead_of_the_last_tag_is_refused_as_unfinished(tmp_path: Path) -> None:
+    repo = init_repo(tmp_path, "0.1.0")
+    git(repo.path, "tag", "v0.1.0", env=repo.env)
+    write_version(repo.path, "0.2.0")
+    git(repo.path, "add", VERSION_FILE, env=repo.env)
+    git(repo.path, "commit", "-q", "-m", "chore(release): 0.2.0", env=repo.env)
+    commit(repo, "docs: describe the unfinished release")
+    push_main(repo)
+
+    result = run_release(repo)
+
+    assert result.returncode != 0
+    lines = result.stderr.strip().splitlines()
+    assert len(lines) == 1, result.stderr
+    assert "unfinished release" in lines[0]
+    assert "0.2.0" in lines[0]
+    assert "0.1.0" in lines[0]
+    assert "v0.1.0" in lines[0]
+
+
+# --- a revert of a revert restores the commit it cancelled -------------------------------
+
+
+def test_a_revert_of_a_revert_restores_the_original_commit(tmp_path: Path) -> None:
+    repo = init_repo(tmp_path, "0.1.0", with_remote=False)
+    git(repo.path, "tag", "v0.1.0", env=repo.env)
+    feat = commit(repo, "feat(cli): add a verb")
+    git(repo.path, "revert", "--no-edit", feat, env=repo.env)
+    first = rev(repo, "HEAD")
+    git(repo.path, "revert", "--no-edit", first, env=repo.env)
+    second = rev(repo, "HEAD")
+
+    result = run_release(repo, "--dry-run")
+
+    assert result.returncode == 0, result.stderr
+    assert "-> minor" in entry_line(result.stdout, feat)
+    assert "-> cancelled" in entry_line(result.stdout, first)
+    assert "-> cancelled" in entry_line(result.stdout, second)
+    assert_dry_run(result.stdout, "0.2.0", "v0.2.0")
+
+    git(repo.path, "tag", "v0.2.0", env=repo.env)
+    add_github_origin(repo)
+    notes = run_release(repo, "--notes", "v0.2.0")
+    assert notes.returncode == 0, notes.stderr
+    sections = sections_of(notes.stdout)
+    assert "feat(cli): add a verb" in sections["Features"]
+    assert "Revert" not in notes.stdout
+
+
+# --- BREAKING CHANGE: counts only in a trailing footer block -----------------------------
+
+
+@pytest.mark.parametrize(
+    ("body", "label", "version"),
+    [
+        (
+            "Some prose about the change.\n"
+            "BREAKING CHANGE: mentioned in passing\n"
+            "More prose after.",
+            "patch",
+            "1.2.4",
+        ),
+        (
+            "BREAKING CHANGE: the old API is gone\n\nThen more prose after the footer.",
+            "patch",
+            "1.2.4",
+        ),
+        ("Some prose.\nBREAKING CHANGE: quoted at the end of the prose.", "patch", "1.2.4"),
+        (
+            "Some prose about the change.\n\nBREAKING CHANGE: the old API is gone",
+            "breaking",
+            "2.0.0",
+        ),
+        (
+            "Some prose about the change.\n\nRefs: #12\nBREAKING CHANGE: the old API is gone",
+            "breaking",
+            "2.0.0",
+        ),
+    ],
+)
+def test_breaking_change_counts_only_in_the_trailing_footer_block(
+    tmp_path: Path, body: str, label: str, version: str
+) -> None:
+    repo = init_repo(tmp_path, "1.2.3", with_remote=False)
+    git(repo.path, "tag", "v1.2.3", env=repo.env)
+    fix = commit(repo, "fix(cli): tiny fix", body=body)
+
+    result = run_release(repo, "--dry-run")
+
+    assert result.returncode == 0, result.stderr
+    assert f"-> {label}" in entry_line(result.stdout, fix)
+    assert_dry_run(result.stdout, version, f"v{version}")
+
+
+def test_notes_do_not_list_a_mid_body_breaking_quotation(tmp_path: Path) -> None:
+    repo = init_repo(tmp_path, "1.2.3", with_remote=False)
+    commit(
+        repo,
+        "fix(cli): tiny fix",
+        body=(
+            "Some prose about the change.\nBREAKING CHANGE: mentioned in passing\nMore prose after."
+        ),
+    )
+    git(repo.path, "tag", "v1.2.4", env=repo.env)
+    add_github_origin(repo)
+
+    result = run_release(repo, "--notes", "v1.2.4")
+
+    assert result.returncode == 0, result.stderr
+    assert "## Breaking changes" not in result.stdout
+    assert "fix(cli): tiny fix" in sections_of(result.stdout)["Fixes"]

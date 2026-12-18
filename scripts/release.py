@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Compute, write, commit, tag and push one release, or render release notes.
 
-The bump follows the Conventional Commit subjects since the last v tag: a breaking change
-moves the minor while the major is zero and the major from one onward, a feat moves the
-minor, a fix or perf moves the patch, and a revert cancels an in-range commit or follows
-the class of the older commit it reverts. The script writes the single __version__ literal
-in the package, commits chore(release): <version>, pushes main before the tag, and reads
-both refs back from the remote. `--dry-run` previews the classification and writes
-nothing. `--notes <tag>` prints the markdown notes for the range ending at that tag, with
-the curated header from the tagged commit above the generated body.
+The bump follows the commits since the last v tag, read from each Conventional Commit
+subject, any BREAKING CHANGE footer in the trailing footer block and any revert target: a
+breaking change moves the minor while the major is zero and the major from one onward, a
+feat moves the minor, a fix or perf moves the patch, and a revert cancels an in-range commit
+or follows the class of the older commit it reverts. The script writes the single
+__version__ literal in the package, commits chore(release): <version>, pushes main before
+the tag, and reads both refs back from the remote. `--dry-run` previews the classification
+and writes nothing. `--notes <tag>` prints the markdown notes for the range ending at that
+tag, with the curated header from the tagged commit above the generated body.
 """
 
 import argparse
@@ -34,8 +35,9 @@ VERSION_LITERAL_RE = re.compile(
 SUBJECT_RE = re.compile(
     r"^(?P<type>[a-z]+)(?:\((?P<scope>[a-z0-9._/-]+)\))?(?P<bang>!)?: (?P<description>.+)$"
 )
-BREAKING_FOOTER_RE = re.compile(r"^BREAKING CHANGE:.*$", re.M)
+FOOTER_LINE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9 -]*: \S.*$")
 REVERT_TARGET_RE = re.compile(r"This reverts commit (?P<sha>[0-9a-f]{4,40})\.")
+RELEASE_SUBJECT_RE = re.compile(r"^chore\(release\): (?P<version>\S+)$")
 
 INTERNAL_TYPES = frozenset({"docs", "test", "build", "ci", "chore", "refactor", "style"})
 RELEASING_TYPES = frozenset({"feat", "fix", "perf"})
@@ -117,6 +119,22 @@ def previous_tag(root: Path, rev: str, *, exclude: str | None = None) -> str | N
     return None
 
 
+def breaking_footer(body: str) -> str | None:
+    paragraphs = [p for p in re.split(r"\n\s*\n", body.strip("\n")) if p.strip()]
+    if not paragraphs:
+        return None
+    lines = paragraphs[-1].splitlines()
+    if not lines or FOOTER_LINE_RE.match(lines[0]) is None:
+        return None
+    for line in lines[1:]:
+        if FOOTER_LINE_RE.match(line) is None and not line.startswith((" ", "\t")):
+            return None
+    for line in lines:
+        if line.startswith("BREAKING CHANGE:"):
+            return line.strip()
+    return None
+
+
 def parse_message(raw: str) -> tuple[str, str, str | None, bool, str | None, str | None]:
     lines = raw.splitlines()
     subject = lines[0].strip() if lines else ""
@@ -124,8 +142,7 @@ def parse_message(raw: str) -> tuple[str, str, str | None, bool, str | None, str
     parsed = SUBJECT_RE.match(subject)
     parsed_type = parsed.group("type") if parsed else None
     bang = bool(parsed and parsed.group("bang"))
-    footer_match = BREAKING_FOOTER_RE.search(body)
-    footer = footer_match.group(0).strip() if footer_match else None
+    footer = breaking_footer(body)
     revert_match = REVERT_TARGET_RE.search(body)
     target = revert_match.group("sha") if revert_match else None
     return subject, body, parsed_type, bang, footer, target
@@ -178,15 +195,37 @@ def _target_class(root: Path, sha: str) -> tuple[Bump, str | None]:
 def classify(root: Path, entries: list[Entry]) -> None:
     by_sha = {entry.sha: entry for entry in entries}
     resolved: dict[str, str | None] = {}
+    targets: dict[str, str | None] = {}
     for entry in entries:
         if entry.revert_target is None:
             continue
         if entry.revert_target not in resolved:
             resolved[entry.revert_target] = rev_parse(root, entry.revert_target)
-        target_sha = resolved[entry.revert_target]
-        if target_sha in by_sha and target_sha != entry.sha:
-            by_sha[target_sha].cancelled = True
-            entry.cancelled = True
+        targets[entry.sha] = resolved[entry.revert_target]
+
+    for entry in entries:
+        if entry.revert_target is None:
+            continue
+        chain = [entry]
+        current: Entry | None = entry
+        base: Entry | None = None
+        while current is not None:
+            target_sha = targets.get(current.sha)
+            if target_sha is None or target_sha == current.sha or target_sha not in by_sha:
+                break
+            candidate = by_sha[target_sha]
+            if candidate.revert_target is None:
+                base = candidate
+                break
+            chain.append(candidate)
+            current = candidate
+        if base is not None:
+            for revert in chain:
+                revert.cancelled = True
+            base.cancelled = len(chain) % 2 == 1
+        elif len(chain) > 1:
+            for revert in chain:
+                revert.cancelled = True
 
     for entry in entries:
         if entry.is_merge or entry.cancelled:
@@ -257,6 +296,62 @@ def read_version(root: Path) -> str:
     if match is None:
         raise ReleaseError(f"{VERSION_FILE} has no __version__ literal")
     return match.group("version")
+
+
+def read_version_at(root: Path, rev: str) -> str | None:
+    shown = _git(root, ["show", f"{rev}:{VERSION_FILE}"], check=False)
+    if shown.returncode != 0:
+        return None
+    match = VERSION_LITERAL_RE.search(shown.stdout)
+    return match.group("version") if match else None
+
+
+def unfinished_release(root: Path, prev: str | None, current: str) -> str | None:
+    head = rev_parse(root, "HEAD")
+    if head is None:
+        return None
+    subject = _git(root, ["log", "-1", "--format=%s", head]).stdout.strip()
+    match = RELEASE_SUBJECT_RE.match(subject)
+    if match is not None:
+        version = match.group("version")
+        tag = f"v{version}"
+        if SEMVER_RE.match(version) is not None and rev_parse(root, f"refs/tags/{tag}") != head:
+            return (
+                f"unfinished release: HEAD {head[:7]} commits chore(release): {version} "
+                f"without tag {tag}; tag it and push refs/tags/{tag}, or discard the commit"
+            )
+    if prev is not None:
+        tagged = read_version_at(root, prev)
+        if tagged is not None and tagged != current:
+            return (
+                f"unfinished release: __version__ {current} differs from {tagged} at the "
+                f"last tag {prev}; reconcile the version and tag before releasing"
+            )
+    return None
+
+
+def unpushed_head_tag(root: Path) -> str | None:
+    head = rev_parse(root, "HEAD")
+    if head is None:
+        return None
+    tags = _git(root, ["tag", "--list", "v*", "--points-at", "HEAD"]).stdout.split()
+    for tag in sorted(tags):
+        if TAG_RE.match(tag) is None:
+            continue
+        probing = _git(root, ["ls-remote", "--tags", "origin", f"refs/tags/{tag}"], check=False)
+        if probing.returncode != 0:
+            return "git ls-remote origin failed"
+        remote: str | None = None
+        for line in probing.stdout.splitlines():
+            parts = line.split()
+            if len(parts) == 2 and parts[1] == f"refs/tags/{tag}":
+                remote = parts[0]
+        if remote != head:
+            return (
+                f"local tag {tag} at HEAD {head[:7]} was never pushed to origin; "
+                f"push refs/tags/{tag} to finish the release"
+            )
+    return None
 
 
 def write_version(root: Path, new_version: str) -> None:
@@ -400,11 +495,18 @@ def run_release(root: Path, *, dry_run: bool) -> None:
         raise ReleaseError(f"__version__ '{current}' is not SemVer")
 
     prev = previous_tag(root, "HEAD")
+    guard = unfinished_release(root, prev, current)
+    if guard is not None:
+        raise ReleaseError(guard)
     entries = collect_entries(root, prev, "HEAD")
     classify(root, entries)
     range_label = f"{prev}..HEAD" if prev is not None else "full history (no v tag yet)"
     highest = highest_bump(entries)
     if highest == Bump.NONE:
+        if not dry_run:
+            unpushed = unpushed_head_tag(root)
+            if unpushed is not None:
+                raise ReleaseError(unpushed)
         raise ReleaseError(f"no commit in {range_label} bumps the version")
     next_version = bump_version(current, highest)
     tag = f"v{next_version}"
@@ -450,8 +552,20 @@ def run_release(root: Path, *, dry_run: bool) -> None:
 
     pushed_main = _git(root, ["push", "origin", "HEAD:refs/heads/main"], check=False)
     if pushed_main.returncode != 0:
+        rolled = _git(root, ["reset", "--keep", head], check=False)
+        if rolled.returncode != 0:
+            raise ReleaseError(
+                f"push to refs/heads/main failed and local HEAD {new_head[:7]} "
+                f"could not be rolled back to {head[:7]}"
+            )
         raise ReleaseError("push to refs/heads/main failed")
     if read_remote_ref(root, "refs/heads/main") != new_head:
+        rolled = _git(root, ["reset", "--keep", head], check=False)
+        if rolled.returncode != 0:
+            raise ReleaseError(
+                f"refs/heads/main did not land on origin and local HEAD {new_head[:7]} "
+                f"could not be rolled back to {head[:7]}"
+            )
         raise ReleaseError("refs/heads/main did not land on origin")
 
     _git(root, ["tag", tag, new_head])

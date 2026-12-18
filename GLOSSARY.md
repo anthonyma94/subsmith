@@ -533,12 +533,13 @@ Where: `src/subsmith/settings.py` (`resolve_references`)
 
 ## release
 
-One deliberate act by the maintainer: `scripts/release.py` classifies the Conventional
-Commit subjects since the last v tag, writes the next SemVer into the one `__version__`
-literal in `src/subsmith/__init__.py`, commits `chore(release): <version>`, tags that
-commit and pushes main before the tag, reading both refs back. A range with no bumping
-commit is refused, and `--dry-run` prints the range, classification, version and tag
-without writing.
+One deliberate act by the maintainer: `scripts/release.py` classifies the commits since the
+last v tag from each subject, any `BREAKING CHANGE:` footer and any revert target, writes
+the next SemVer into the one `__version__` literal in `src/subsmith/__init__.py`, commits
+`chore(release): <version>`, tags that commit and pushes main before the tag, reading both
+refs back. An unfinished earlier release (an untagged release commit, a version ahead of
+the last tag, or a local tag never pushed) and a range with no bumping commit are refused,
+and `--dry-run` prints the range, classification, version and tag without writing.
 
 Where: `scripts/release.py`
 
@@ -546,8 +547,10 @@ Where: `scripts/release.py`
 
 The markdown `scripts/release.py --notes <tag>` prints for the commits between the previous
 v tag and `<tag>`, or the whole history for the first tag: Breaking changes, Features,
-Fixes, Performance and Other, with a compare link at the end. Internal types and cancelled
-revert pairs are dropped, a non-conventional subject lands under Other, a curated header at
+Fixes, Performance and Other, ending with a changelog link that is a compare URL from the
+second tag onward and the commits URL for the first tag. Internal types and cancelled
+commits are dropped except that a revert of a revert restores the commit it had cancelled,
+a non-conventional subject lands under Other, a curated header at
 `.github/release-notes/v<tag>.md` at the tagged commit is printed verbatim above the body,
 and the release workflow writes the output to a file and passes `--notes-file` when it
 creates the GitHub release.
