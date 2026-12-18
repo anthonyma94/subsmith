@@ -329,6 +329,7 @@ def test_a_breaking_change_beats_a_feat_in_a_mixed_range(tmp_path: Path) -> None
 def test_a_range_of_only_internal_commits_is_refused_and_changes_nothing(tmp_path: Path) -> None:
     repo = init_repo(tmp_path, "0.1.0")
     git(repo.path, "tag", "v0.1.0", env=repo.env)
+    git(repo.path, "push", "-q", "origin", "refs/tags/v0.1.0", env=repo.env)
     for subject in INTERNAL_SUBJECTS:
         commit(repo, subject)
     git(repo.path, "checkout", "-q", "-b", "topic", env=repo.env)
@@ -528,11 +529,14 @@ def test_head_not_equal_to_origin_main_is_refused_and_changes_nothing(tmp_path: 
 
 def test_an_existing_local_tag_is_refused_and_changes_nothing(tmp_path: Path) -> None:
     repo = init_repo(tmp_path, "0.1.0")
-    initial = rev(repo, "HEAD")
     git(repo.path, "tag", "v0.1.0", env=repo.env)
+    git(repo.path, "push", "-q", "origin", "refs/tags/v0.1.0", env=repo.env)
+    git(repo.path, "checkout", "-q", "-b", "side", env=repo.env)
+    commit(repo, "chore: side work")
+    git(repo.path, "tag", "v0.2.0", env=repo.env)
+    git(repo.path, "checkout", "-q", "main", env=repo.env)
     commit(repo, "feat(cli): add a status verb")
     push_main(repo)
-    git(repo.path, "tag", "v0.2.0", initial, env=repo.env)
     before = snapshot(repo)
 
     result = run_release(repo)
@@ -548,6 +552,7 @@ def test_an_existing_remote_tag_is_refused_and_changes_nothing(tmp_path: Path) -
     repo = init_repo(tmp_path, "0.1.0")
     initial = rev(repo, "HEAD")
     git(repo.path, "tag", "v0.1.0", env=repo.env)
+    git(repo.path, "push", "-q", "origin", "refs/tags/v0.1.0", env=repo.env)
     commit(repo, "feat(cli): add a status verb")
     push_main(repo)
     git(repo.path, "tag", "v0.2.0", initial, env=repo.env)
@@ -879,6 +884,38 @@ def test_a_rerun_after_a_failed_tag_push_names_the_local_tag_never_pushed(
 
     assert settled.returncode != 0
     assert "no commit in v0.1.0..HEAD bumps the version" in settled.stderr
+
+
+def test_a_local_tag_never_pushed_off_head_is_refused_before_the_next_release(
+    tmp_path: Path,
+) -> None:
+    repo = init_repo(tmp_path, "0.0.0")
+    assert repo.remote is not None
+    commit(repo, "feat(cli): add a status verb")
+    push_main(repo)
+    git(repo.remote, "config", "receive.hideRefs", "refs/tags", env=repo.env)
+
+    first = run_release(repo)
+
+    assert first.returncode != 0
+    assert remote_ref(repo, "refs/heads/main") == rev(repo, "v0.1.0")
+    assert remote_ref(repo, "refs/tags/v0.1.0") is None
+
+    git(repo.remote, "config", "--unset", "receive.hideRefs", env=repo.env)
+    commit(repo, "fix(cli): correct a typo")
+    push_main(repo)
+    assert rev(repo, "v0.1.0") != rev(repo, "HEAD")
+    before = snapshot(repo)
+
+    result = run_release(repo)
+
+    assert result.returncode != 0
+    lines = result.stderr.strip().splitlines()
+    assert len(lines) == 1, result.stderr
+    assert "v0.1.0" in lines[0]
+    assert "never pushed" in lines[0]
+    assert "push refs/tags/v0.1.0" in lines[0]
+    assert snapshot(repo) == before
 
 
 def test_an_untagged_release_commit_on_head_is_refused_as_unfinished(tmp_path: Path) -> None:

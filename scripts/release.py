@@ -330,25 +330,31 @@ def unfinished_release(root: Path, prev: str | None, current: str) -> str | None
     return None
 
 
-def unpushed_head_tag(root: Path) -> str | None:
-    head = rev_parse(root, "HEAD")
-    if head is None:
+def unpushed_release_tag(root: Path) -> str | None:
+    """Name the first local v tag reachable from HEAD that origin does not carry."""
+    listed = _git(root, ["tag", "--list", "v*", "--merged", "HEAD", "--sort=v:refname"])
+    tags = [tag for tag in listed.stdout.split() if TAG_RE.match(tag) is not None]
+    if not tags:
         return None
-    tags = _git(root, ["tag", "--list", "v*", "--points-at", "HEAD"]).stdout.split()
-    for tag in sorted(tags):
-        if TAG_RE.match(tag) is None:
+    probing = _git(root, ["ls-remote", "--tags", "origin"], check=False)
+    if probing.returncode != 0:
+        raise ReleaseError("git ls-remote origin failed")
+    remote: dict[str, str] = {}
+    for line in probing.stdout.splitlines():
+        parts = line.split()
+        if len(parts) != 2 or not parts[1].startswith("refs/tags/"):
             continue
-        probing = _git(root, ["ls-remote", "--tags", "origin", f"refs/tags/{tag}"], check=False)
-        if probing.returncode != 0:
-            return "git ls-remote origin failed"
-        remote: str | None = None
-        for line in probing.stdout.splitlines():
-            parts = line.split()
-            if len(parts) == 2 and parts[1] == f"refs/tags/{tag}":
-                remote = parts[0]
-        if remote != head:
+        name = parts[1].removeprefix("refs/tags/")
+        if name.endswith("^{}"):
+            continue
+        remote[name] = parts[0]
+    for tag in tags:
+        local = rev_parse(root, f"refs/tags/{tag}")
+        if local is None:
+            continue
+        if remote.get(tag) != local:
             return (
-                f"local tag {tag} at HEAD {head[:7]} was never pushed to origin; "
+                f"local tag {tag} at {local[:7]} was never pushed to origin; "
                 f"push refs/tags/{tag} to finish the release"
             )
     return None
@@ -498,15 +504,15 @@ def run_release(root: Path, *, dry_run: bool) -> None:
     guard = unfinished_release(root, prev, current)
     if guard is not None:
         raise ReleaseError(guard)
+    if not dry_run:
+        unpushed = unpushed_release_tag(root)
+        if unpushed is not None:
+            raise ReleaseError(unpushed)
     entries = collect_entries(root, prev, "HEAD")
     classify(root, entries)
     range_label = f"{prev}..HEAD" if prev is not None else "full history (no v tag yet)"
     highest = highest_bump(entries)
     if highest == Bump.NONE:
-        if not dry_run:
-            unpushed = unpushed_head_tag(root)
-            if unpushed is not None:
-                raise ReleaseError(unpushed)
         raise ReleaseError(f"no commit in {range_label} bumps the version")
     next_version = bump_version(current, highest)
     tag = f"v{next_version}"

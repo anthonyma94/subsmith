@@ -538,8 +538,10 @@ last v tag from each subject, any `BREAKING CHANGE:` footer and any revert targe
 the next SemVer into the one `__version__` literal in `src/subsmith/__init__.py`, commits
 `chore(release): <version>`, tags that commit and pushes main before the tag, reading both
 refs back. An unfinished earlier release (an untagged release commit, a version ahead of
-the last tag, or a local tag never pushed) and a range with no bumping commit are refused,
-and `--dry-run` prints the range, classification, version and tag without writing.
+the last tag, or any local v tag reachable from HEAD that origin does not carry at the same
+commit) and a range with no bumping commit are refused by a real run before a new version
+is computed, and `--dry-run` prints the range, classification, version and tag without
+writing or contacting origin.
 
 Where: `scripts/release.py`
 
