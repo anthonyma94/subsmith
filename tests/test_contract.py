@@ -392,7 +392,11 @@ def _commands_in(text: str) -> list[tuple[str, ...]]:
 
 
 def _documented_usage(text: str) -> tuple[dict[tuple[str, ...], frozenset[str]], frozenset[str]]:
-    """Commands and flags the README Usage section shows, and the global flags before the verb."""
+    """Commands and flags the README Usage section shows, and the global flags before the verb.
+
+    The Usage preamble is derived alongside its subsections, so a command shown before the
+    first subsection reaches the same help-text guard as one shown inside a subsection.
+    """
     sections = _usage_subsections(_level_two_sections(text)["Usage"])
     global_flags: set[str] = set()
     for title, body in sections:
@@ -400,9 +404,7 @@ def _documented_usage(text: str) -> tuple[dict[tuple[str, ...], frozenset[str]],
             for unit in _usage_units(body):
                 global_flags.update(CLI_FLAG.findall(unit))
     commands: dict[tuple[str, ...], set[str]] = {}
-    for title, body in sections:
-        if title is None:
-            continue
+    for _title, body in sections:
         units = _usage_units(body)
         context: list[tuple[str, ...]] = []
         for unit in units:
@@ -695,6 +697,25 @@ def test_every_usage_command_and_flag_exists() -> None:
             if flag not in help_text
         )
     assert not failures, f"README Usage shows commands or flags the CLI rejects: {failures}"
+
+
+@pytest.mark.parametrize(
+    ("preamble", "expected"),
+    (
+        ("Run `subsmith-cli transcribe /media/drama` to transcribe.", ("transcribe",)),
+        ("Point `subsmith-cli status` at the watched roots.", ("status",)),
+    ),
+)
+def test_usage_guard_reads_commands_shown_in_the_usage_preamble(
+    preamble: str, expected: tuple[str, ...]
+) -> None:
+    sample = (
+        "## Usage\n\n"
+        "Every command is a verb after `subsmith-cli`. `--version` prints the version.\n"
+        f"{preamble}\n"
+    )
+    commands, _ = _documented_usage(sample)
+    assert expected in commands
 
 
 @pytest.mark.parametrize(
