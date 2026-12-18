@@ -1,44 +1,92 @@
 # subsmith
 
-Desktop app that turns a video into timed, translated subtitles.
+## What it is
 
-Give it a file, pick a source and target language, and it produces an SRT plus the
-artifacts needed to revise it later. Speech recognition runs locally with
-faster-whisper. Translation goes to any OpenAI-compatible endpoint.
+subsmith is a command line tool that turns a video file, or a directory of them, into
+timed and translated subtitle files. Speech recognition and on-screen text recognition
+run on your machine; translation goes to an OpenAI-compatible endpoint you configure.
 
-Status: pre-alpha. The product spec and the design are maintained by the maintainer
-outside this repository, so what is still unfinished is not advertised here. This
-repository holds the code, the tests and the contract that runs them.
+### Features
 
-- Python 3.14, PySide6 (Qt widgets), faster-whisper, ffmpeg
-- Windows and Linux. macOS is out of scope until asked for.
-- MIT licensed. Bundled ffmpeg is a decode-only LGPL build. The desktop archive also carries
-  the PyPI `av` wheel's own libx264 and libx265 libraries, which faster-whisper's decode path
-  links in and which are GPL-only.
+- **Every operation has a verb.** `run`, `watch`, `settings`, `models`, `languages`,
+  `probe`, `inspect` and `status` are the whole surface, and each one has a
+  machine-readable mode with named exit codes.
+- **One source language, a list of targets per job.** Probing and speech recognition run
+  once per video; translation, fitting and writing run once per missing target language.
+- **Output naming and placement you choose.** `output.name` selects `plex`, `jellyfin`,
+  `iso` or `plain` naming, and `output.location` writes beside the video or into a
+  `Subs` folder. A deliverable is an `.srt` and a styled `.ass` file, selected by
+  `output.format`.
+- **Watch mode with a skip rule.** `watch` follows configured glob patterns and generates
+  a subtitle only for a target language that is genuinely missing: no sidecar, no
+  embedded subtitle track in that language, and no burned-in captions in its script.
+- **On-screen text.** Local OCR reads text in the picture, discards dialogue captions,
+  and translates what remains as timed text above the dialogue.
+- **Pinned models, verified on install.** `models install` downloads the on-screen
+  models from pinned locks and verifies every byte; `--whisper` also fetches a speech
+  model.
+- **Packaged for Windows, Linux and containers.** Windows and Linux archives
+  (`subsmith-windows-x64.zip`, `subsmith-linux-x64.tar.gz`), a CPU container image and a
+  CUDA container image built from `Dockerfile.cpu` and `Dockerfile.cuda`, and a Nix flake
+  with a NixOS module.
 
-## Layout
+## Installation
 
-- `src/subsmith/` the application, one package per stage
-- `src/subsmith/languages/` one module per language, named by its BCP 47 tag
-- `tests/` the suite, named after the behaviour it protects
-- `AGENTS.md` build, test and ownership rules
-- `CONTRIBUTING.md` how to land a change
-- `make check` the contract: typecheck, lint, tests
+subsmith ships as Windows and Linux archives, two container images and a Nix flake, and
+installs from source on Python 3.14.
 
-## Developing
+### Windows and Linux archives
 
+Each tagged release attaches `subsmith-windows-x64.zip` for Windows x64 and
+`subsmith-linux-x64.tar.gz` for Linux x64. Both carry the `subsmith-cli` executable and a
+decode-only ffmpeg, so no Python installation is needed.
+
+Extract the archive and run the executable inside its `subsmith-cli` directory:
+
+```bash
+# Linux
+tar -xzf subsmith-linux-x64.tar.gz
+./subsmith-cli/subsmith-cli --version
+
+# Windows PowerShell
+Expand-Archive subsmith-windows-x64.zip -DestinationPath .
+.\subsmith-cli\subsmith-cli.exe --version
 ```
-scripts/install-hooks.sh   # once per clone: enforce Conventional Commits
-make check     # 0 pass, 1 fail, 3 tooling missing
-make fmt       # rewrite formatting
+
+### Container images
+
+The repository carries two images that share one base stage: `Dockerfile.cpu` installs
+the project and ffmpeg, and `Dockerfile.cuda` adds the cuBLAS and cuDNN libraries. Both
+run `subsmith-cli --home /app`, keep runtime state under `/app/config`, `/app/data` and
+`/app/state`, and keep the installed code read-only under `/opt/app`. The default command
+is `watch`.
+
+Build either image from the repository root:
+
+```bash
+docker build -f Dockerfile.cpu -t subsmith:cpu .
+docker build -f Dockerfile.cuda -t subsmith:cuda .
 ```
 
-Commits are Conventional Commits, versions are SemVer. See `CONTRIBUTING.md`.
+Keep application state in a host directory mounted at `/app`, and the media library as
+its own mount:
 
-## NixOS
+```bash
+mkdir -p /srv/subsmith
+docker run --rm -v /srv/subsmith:/app subsmith:cpu settings init
+# edit /srv/subsmith/config/settings.toml, then start the watcher
+docker run --rm -v /srv/subsmith:/app -v /srv/media:/media subsmith:cpu watch
+```
 
-The flake exposes the package per system and a NixOS module. Follow the system's nixpkgs
-so the package builds against the same evaluation as the rest of the system:
+The CUDA image takes the same arguments as `subsmith:cuda` with `--gpus all`; it carries
+the cuBLAS and cuDNN wheels that the NVIDIA container runtime does not inject. On a
+machine without a usable CUDA runtime, recognition runs on the CPU with one warning.
+
+### Nix flake
+
+The flake exposes the package as `packages.default` and a NixOS module
+`nixosModules.default`. Follow the system's nixpkgs so the package builds against the same
+evaluation as the rest of the system:
 
 ```nix
 {
@@ -64,4 +112,93 @@ so the package builds against the same evaluation as the rest of the system:
 ```
 
 `programs.subsmith.package` overrides the package, for example to use a build from another
-flake input.
+flake input. `nix build github:anthonyma94/subsmith` builds the package for
+`x86_64-linux`, whose `bin/subsmith-cli` starts and prints its version.
+
+### From source
+
+Python 3.14 and ffmpeg on `PATH` are required:
+
+```bash
+git clone https://github.com/anthonyma94/subsmith
+cd subsmith
+uv venv --python 3.14 .venv
+VIRTUAL_ENV=.venv uv pip install .
+.venv/bin/subsmith-cli --version
+```
+
+On Windows, the installed executable is `.venv\Scripts\subsmith-cli.exe`.
+
+## Usage
+
+Every command is a verb after `subsmith-cli`. `--home <dir>` before the verb moves
+config, data and state under one directory; `--version` prints the version.
+
+### Write and check the settings file
+
+`subsmith-cli settings init` writes a commented default `settings.toml` at the platform
+config location (`~/.config/subsmith/settings.toml` on Linux,
+`%LOCALAPPDATA%\subsmith\settings.toml` on Windows, or `<home>/config/settings.toml` with
+`--home`) without replacing an existing file. `subsmith-cli settings show` prints the
+resolved values with secrets masked, and `--reveal` prints them. `subsmith-cli settings
+check` validates the file and names any offending key and line:
+
+```bash
+subsmith-cli settings init
+subsmith-cli settings check
+```
+
+The file holds one `[translate]` table for your OpenAI-compatible endpoint: `base_url`,
+`model` and `api_key`. The `api_key` may be a whole-value reference `{env:NAME}` or
+`{file:PATH}`, so no secret has to be written into the file.
+
+### Transcribe and translate a video
+
+```bash
+subsmith-cli run --source ko --target en /media/drama/holiday.mkv
+```
+
+`--target` may be repeated for several target languages; without it the run uses
+`output.target_languages` from the settings file. With the default `[output]` values
+(`format = "both"`, `name = "plex"`, `location = "same_dir"`) that run writes
+`/media/drama/holiday.en.srt` and `/media/drama/holiday.en.ass` beside the video.
+
+The job keeps its working files in a job directory under `paths.job_root` (`~/subsmith`
+by default): `probe.json` and `audio.wav`, `segments.json` and `glossary.tsv`,
+`translated.json`, `cues.json`, and the report `qa.json`. These are job state; only the
+`.srt` and `.ass` files are deliverables.
+
+Flags that change one run:
+
+- `--job <file>` runs from a `job.json` instead of a video, and `--job-dir <dir>` names
+  the job directory.
+- `--context` supplies scene context for the translator.
+- `--overwrite` replaces an existing deliverable, keeping the previous file as `.bak`.
+- `--regenerate` generates even when the video already carries an embedded subtitle track
+  for a target language. On a terminal `run` asks first; without a terminal or under
+  `--json` it does not generate by default and the event names `--regenerate`.
+- `--json` emits one JSON object per event on stdout and moves human lines to stderr.
+
+### Watch a directory
+
+```bash
+subsmith-cli watch /media/drama
+```
+
+`watch.include` in the settings file holds absolute glob patterns to watch; a path given
+on the command line joins them for that run only and is never written back. `watch` uses
+`watch.source_lang` (default `ko`) and `output.target_languages`, and generates only for
+a target language the skip rule finds missing. `--source` overrides the source language
+for one run, `--force` processes a video the skip rule would skip, and `--once`
+reconciles one pass and exits.
+
+### Models and other verbs
+
+| command | what it does |
+|---|---|
+| `subsmith-cli models install` | Resolves the model pins in a source checkout and downloads the on-screen models for the shipped language profiles, verifying every file. `--lang <tag>` narrows it to one profile and `--whisper <name>` also fetches a speech model. |
+| `subsmith-cli models status` | Lists the models already installed, without downloading; `models dir` prints the model directory. |
+| `subsmith-cli languages` | Lists the source-target pairs the shipped language profiles can run. Pass a target tag to filter, or `--json` for one object per pair. |
+| `subsmith-cli probe <video> --target en` | Prints a video's streams and the skip rule's verdict for each target without creating a job directory or extracting audio. |
+| `subsmith-cli inspect <job_dir>` | Reports each artifact of a job directory as valid, missing or invalid, and prints the fields of each target's `qa.json`. |
+| `subsmith-cli status` | Reports whether every watched root reconciled within two intervals, and exits non-zero when one is stale. |
