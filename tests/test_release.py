@@ -918,6 +918,56 @@ def test_a_local_tag_never_pushed_off_head_is_refused_before_the_next_release(
     assert snapshot(repo) == before
 
 
+def test_an_annotated_tag_on_origin_at_the_same_commit_as_a_lightweight_local_tag_proceeds(
+    tmp_path: Path,
+) -> None:
+    repo = init_repo(tmp_path, "0.0.0")
+    assert repo.remote is not None
+    baseline = rev(repo, "HEAD")
+    git(repo.path, "tag", "-a", "v0.0.0", "-m", "release 0.0.0", baseline, env=repo.env)
+    git(repo.path, "push", "-q", "origin", "refs/tags/v0.0.0", env=repo.env)
+    git(repo.path, "tag", "-d", "v0.0.0", env=repo.env)
+    git(repo.path, "tag", "v0.0.0", baseline, env=repo.env)
+    commit(repo, "feat(cli): add a status verb")
+    push_main(repo)
+
+    result = run_release(repo)
+
+    assert result.returncode == 0, result.stderr
+    assert "released v0.1.0" in result.stdout
+    head = rev(repo, "HEAD")
+    assert remote_ref(repo, "refs/heads/main") == head
+    assert remote_ref(repo, "refs/tags/v0.1.0") == head
+    assert rev(repo, "refs/tags/v0.0.0^{commit}") == baseline
+
+
+def test_a_same_named_tag_on_origin_at_a_different_commit_is_refused_naming_both_commits(
+    tmp_path: Path,
+) -> None:
+    repo = init_repo(tmp_path, "0.1.0")
+    assert repo.remote is not None
+    earlier = rev(repo, "HEAD")
+    git(repo.path, "tag", "v0.1.0", earlier, env=repo.env)
+    git(repo.path, "push", "-q", "origin", "refs/tags/v0.1.0", env=repo.env)
+    git(repo.path, "tag", "-d", "v0.1.0", env=repo.env)
+    local_commit = commit(repo, "feat(cli): add a status verb")
+    git(repo.path, "tag", "v0.1.0", local_commit, env=repo.env)
+    push_main(repo)
+    before = snapshot(repo)
+
+    result = run_release(repo)
+
+    assert result.returncode != 0
+    lines = result.stderr.strip().splitlines()
+    assert len(lines) == 1, result.stderr
+    assert "v0.1.0" in lines[0]
+    assert earlier[:7] in lines[0]
+    assert local_commit[:7] in lines[0]
+    assert "never pushed" not in lines[0]
+    assert "push refs/tags/" not in lines[0]
+    assert snapshot(repo) == before
+
+
 def test_an_untagged_release_commit_on_head_is_refused_as_unfinished(tmp_path: Path) -> None:
     repo = init_repo(tmp_path, "0.0.0")
     commit(repo, "feat(cli): add a status verb")
