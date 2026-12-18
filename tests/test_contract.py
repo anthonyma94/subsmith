@@ -28,6 +28,9 @@ REQUIRED = (
 
 README_SECTIONS = ("What it is", "Installation", "Usage")
 SHIPPED_VERBS = ("run", "watch", "settings", "models", "languages", "probe", "inspect", "status")
+SUBCOMMAND_VERBS = ("settings", "models")
+CLI_COMMAND = re.compile(r"subsmith-cli\s+([a-z][a-z-]*)(?:\s+([a-z][a-z-]*))?")
+CLI_FLAG = re.compile(r"--[a-z][a-z0-9-]*")
 DOCUMENTED_COMMANDS = (
     (("settings", "init"), ()),
     (("settings", "check"), ()),
@@ -69,46 +72,125 @@ OUT_OF_SCOPE_PHRASES = (
     "database",
     "webhook",
 )
-NON_SHIPPED_LANGUAGE_NAMES = (
-    "japanese",
-    "chinese",
-    "mandarin",
-    "cantonese",
-    "spanish",
-    "french",
-    "german",
-    "portuguese",
-    "italian",
-    "russian",
-    "arabic",
-    "hindi",
-    "thai",
-    "vietnamese",
-    "turkish",
-    "polish",
-    "dutch",
-    "swedish",
-    "indonesian",
-    "malay",
-    "tamil",
-    "tagalog",
+
+
+# ISO 639-1 two-letter codes, ISO 639-2/B three-letter codes and English names, from the
+# iso-codes 4.20.1 data set as published in the Nix store. A README language claim is
+# checked against these tables and the shipped registry, not against a hand-picked list.
+def _language_tokens(packed: str, separator: str | None = None) -> frozenset[str]:
+    """Unpack the packed ISO 639 code and name tables into a set."""
+    return frozenset(packed.split(separator))
+
+
+ISO_639_1_CODES = _language_tokens(
+    "aa ab ae af ak am an ar as av ay az ba be bg bi bm bn bo br bs ca ce ch co cr cs cu "
+    "cv cy da de dv dz ee el en eo es et eu fa ff fi fj fo fr fy ga gd gl gn gu gv ha he "
+    "hi ho hr ht hu hy hz ia id ie ig ii ik io is it iu ja jv ka kg ki kj kk kl km kn ko "
+    "kr ks ku kv kw ky la lb lg li ln lo lt lu lv mg mh mi mk ml mn mr ms mt my na nb nd "
+    "ne ng nl nn no nr nv ny oc oj om or os pa pi pl ps pt qu rm rn ro ru rw sa sc sd se "
+    "sg si sk sl sm sn so sq sr ss st su sv sw ta te tg th ti tk tl tn to tr ts tt tw ty "
+    "ug uk ur uz ve vi vo wa wo xh yi yo za zh zu"
 )
-NON_SHIPPED_LANGUAGE_CODES = (
-    "ja",
-    "zh",
-    "jpn",
-    "zho",
-    "spa",
-    "fra",
-    "deu",
-    "por",
-    "ita",
-    "rus",
-    "ara",
-    "hin",
-    "tha",
-    "vie",
+
+ISO_639_2_CODES = _language_tokens(
+    "aar abk ace ach ada ady afa afh afr ain aka akk ale alg alt amh ang anp apa ara arc "
+    "arg arn arp art arw asm ast ath aus ava ave awa aym aze bad bai bak bal bam ban bas "
+    "bat bej bel bem ben ber bho bih bik bin bis bla bnt bod bos bra bre btk bua bug bul "
+    "byn cad cai car cat cau ceb cel ces cha chb che chg chk chm chn cho chp chr chu chv "
+    "chy cmc cnr cop cor cos cpe cpf cpp cre crh crp csb cus cym dak dan dar day del den "
+    "deu dgr din div doi dra dsb dua dum dyu dzo efi egy eka ell elx eng enm epo est eus "
+    "ewe ewo fan fao fas fat fij fil fin fiu fon fra frm fro frr frs fry ful fur gaa gay "
+    "gba gem gez gil gla gle glg glv gmh goh gon gor got grb grc grn gsw guj gwi hai hat "
+    "hau haw heb her hil him hin hit hmn hmo hrv hsb hun hup hye iba ibo ido iii ijo iku "
+    "ile ilo ina inc ind ine inh ipk ira iro isl ita jav jbo jpn jpr jrb kaa kab kac kal "
+    "kam kan kar kas kat kau kaw kaz kbd kha khi khm kho kik kin kir kmb kok kom kon kor "
+    "kos kpe krc krl kro kru kua kum kur kut lad lah lam lao lat lav lez lim lin lit lol "
+    "loz ltz lua lub lug lui lun luo lus mad mag mah mai mak mal man map mar mas mdf mdr "
+    "men mga mic min mis mkd mkh mlg mlt mnc mni mno moh mon mos mri msa mul mun mus mwl "
+    "mwr mya myn myv nah nai nap nau nav nbl nde ndo nds nep new nia nic niu nld nno nob "
+    "nog non nor nqo nso nub nwc nya nym nyn nyo nzi oci oji ori orm osa oss ota oto paa "
+    "pag pal pam pan pap pau peo phi phn pli pol pon por pra pro pus qaa-qtz que raj rap "
+    "rar roa roh rom ron run rup rus sad sag sah sai sal sam san sas sat scn sco sel sem "
+    "sga sgn shn sid sin sio sit sla slk slv sma sme smi smj smn smo sms sna snd snk sog "
+    "som son sot spa sqi srd srn srp srr ssa ssw suk sun sus sux swa swe syc syr tah tai "
+    "tam tat tel tem ter tet tgk tgl tha tig tir tiv tkl tlh tli tmh tog ton tpi tsi tsn "
+    "tso tuk tum tup tur tut tvl twi tyv udm uga uig ukr umb und urd uzb vai ven vie vol "
+    "vot wak wal war was wen wln wol xal xho yao yap yid yor ypk zap zbl zen zgh zha zho "
+    "znd zul zun zxx zza"
 )
+
+ISO_639_NAMES = _language_tokens(
+    "abkhazian|achinese|acoli|adangme|adygei|adyghe|afar|afrihili|afrikaans|"
+    "afro-asiatic languages|ainu|akan|akkadian|albanian|alemannic|aleut|"
+    "algonquian languages|alsatian|altaic languages|amharic|angika|apache languages|arabic|"
+    "aragonese|arapaho|arawak|armenian|aromanian|artificial languages|arumanian|assamese|"
+    "asturian|asturleonese|athapascan languages|australian languages|austronesian languages|"
+    "avaric|avestan|awadhi|aymara|azerbaijani|bable|balinese|baltic languages|baluchi|"
+    "bambara|bamileke languages|banda languages|bantu languages|basa|bashkir|basque|"
+    "batak languages|bedawiyet|beja|belarusian|bemba|bengali|berber languages|bhojpuri|"
+    "bihari languages|bikol|bilin|bini|bislama|blin|bliss|blissymbolics|blissymbols|bosnian|"
+    "braj|breton|buginese|bulgarian|buriat|burmese|caddo|castilian|catalan|"
+    "caucasian languages|cebuano|celtic languages|central american indian languages|"
+    "central khmer|chagatai|chamic languages|chamorro|chechen|cherokee|chewa|cheyenne|"
+    "chibcha|chichewa|chinese|chinook jargon|chipewyan|choctaw|chuang|church slavic|"
+    "church slavonic|chuukese|chuvash|classical nepal bhasa|classical newari|"
+    "classical syriac|cook islands maori|coptic|cornish|corsican|cree|creek|"
+    "creoles and pidgins|crimean tatar|crimean turkish|croatian|cushitic languages|czech|"
+    "dakota|danish|dargwa|delaware|dene suline|dhivehi|dimili|dimli|dinka|divehi|dogri|"
+    "dogrib|dravidian languages|duala|dutch|dyula|dzongkha|eastern frisian|edo|efik|"
+    "egyptian|ekajuk|elamite|english|erzya|esperanto|estonian|ewe|ewondo|fang|fanti|faroese|"
+    "fijian|filipino|finnish|finno-ugrian languages|flemish|fon|french|friulian|fulah|ga|"
+    "gaelic|galibi carib|galician|ganda|gayo|gbaya|geez|georgian|german|germanic languages|"
+    "gikuyu|gilbertese|gondi|gorontalo|gothic|grebo|greek|greenlandic|guarani|gujarati|"
+    "gwich'in|haida|haitian|haitian creole|hausa|hawaiian|hebrew|herero|hiligaynon|"
+    "himachali languages|hindi|hiri motu|hittite|hmong|hungarian|hupa|iban|icelandic|ido|"
+    "igbo|ijo languages|iloko|imperial aramaic|inari sami|indic languages|"
+    "indo-european languages|indonesian|ingush|interlingua|interlingue|inuktitut|inupiaq|"
+    "iranian languages|irish|iroquoian languages|italian|japanese|javanese|jingpho|"
+    "judeo-arabic|judeo-persian|kabardian|kabyle|kachin|kalaallisut|kalmyk|kamba|kannada|"
+    "kanuri|kapampangan|kara-kalpak|karachay-balkar|karelian|karen languages|kashmiri|"
+    "kashubian|kawi|kazakh|khasi|khoisan languages|khotanese|kikuyu|kimbundu|kinyarwanda|"
+    "kirdki|kirghiz|kirmanjki|klingon|komi|kongo|konkani|korean|kosraean|kpelle|"
+    "kru languages|kuanyama|kumyk|kurdish|kurukh|kutenai|kwanyama|kyrgyz|ladino|lahnda|"
+    "lamba|land dayak languages|lao|latin|latvian|leonese|letzeburgesch|lezghian|limburgan|"
+    "limburger|limburgish|lingala|lithuanian|lojban|low german|low saxon|lower sorbian|lozi|"
+    "luba-katanga|luba-lulua|luiseno|lule sami|lunda|luo|lushai|luxembourgish|"
+    "macedo-romanian|macedonian|madurese|magahi|maithili|makasar|malagasy|malay|malayalam|"
+    "maldivian|maltese|manchu|mandar|mandingo|manipuri|manobo languages|manx|maori|mapuche|"
+    "mapudungun|marathi|mari|marshallese|marwari|masai|mayan languages|mende|mi'kmaq|micmac|"
+    "minangkabau|mirandese|mohawk|moksha|moldavian|moldovan|mon-khmer languages|mong|mongo|"
+    "mongolian|montenegrin|mossi|multiple languages|munda languages|n'ko|nahuatl languages|"
+    "nauru|navaho|navajo|ndonga|neapolitan|nepal bhasa|nepali|newar|newari|nias|"
+    "niger-kordofanian languages|nilo-saharan languages|niuean|no linguistic content|nogai|"
+    "norse|north american indian languages|north ndebele|northern frisian|northern sami|"
+    "northern sotho|norwegian|norwegian bokmål|norwegian nynorsk|not applicable|"
+    "nubian languages|nuosu|nyamwezi|nyanja|nyankole|nyoro|nzima|occidental|occitan|"
+    "official aramaic|oirat|ojibwa|old bulgarian|old church slavonic|old newari|"
+    "old slavonic|oriya|oromo|osage|ossetian|ossetic|otomian languages|pahlavi|palauan|pali|"
+    "pampanga|pangasinan|panjabi|papiamento|papuan languages|pashto|pedi|persian|"
+    "philippine languages|phoenician|pilipino|pohnpeian|polish|portuguese|prakrit languages|"
+    "provençal|punjabi|pushto|quechua|rajasthani|rapanui|rarotongan|reserved for local use|"
+    "romance languages|romanian|romansh|romany|rundi|russian|sakan|salishan languages|"
+    "samaritan aramaic|sami languages|samoan|sandawe|sango|sanskrit|santali|sardinian|sasak|"
+    "saxon|scots|scottish gaelic|selkup|semitic languages|sepedi|serbian|serer|shan|shona|"
+    "sichuan yi|sicilian|sidamo|sign languages|siksika|sindhi|sinhala|sinhalese|"
+    "sino-tibetan languages|siouan languages|skolt sami|slave|slavic languages|slovak|"
+    "slovenian|sogdian|somali|songhai languages|soninke|sorbian languages|sotho|"
+    "south american indian languages|south ndebele|southern altai|southern sami|spanish|"
+    "sranan tongo|standard moroccan tamazight|sukuma|sumerian|sundanese|susu|swahili|swati|"
+    "swedish|swiss german|syriac|tagalog|tahitian|tai languages|tajik|tamashek|tamil|tatar|"
+    "telugu|tereno|tetum|thai|tibetan|tigre|tigrinya|timne|tiv|tlhingan-hol|tlicho|tlingit|"
+    "tok pisin|tokelau|tonga|tsimshian|tsonga|tswana|tumbuka|tupi languages|turkish|turkmen|"
+    "tuvalu|tuvinian|twi|udmurt|ugaritic|uighur|ukrainian|umbundu|uncoded languages|"
+    "undetermined|upper sorbian|urdu|uyghur|uzbek|vai|valencian|venda|vietnamese|volapük|"
+    "votic|wakashan languages|walloon|waray|washo|welsh|western frisian|"
+    "western pahari languages|wolaitta|wolaytta|wolof|xhosa|yakut|yao|yapese|yiddish|yoruba|"
+    "yupik languages|zande languages|zapotec|zaza|zazaki|zenaga|zhuang|zulu|zuni",
+    "|",
+)
+
+LANGUAGE_NAME_EXTRAS = ("cantonese", "mandarin")
+
 STALE_README_PATTERNS = (
     r"\bdesktop\s+app(?:lication)?\b",
     r"\bgui\b",
@@ -135,17 +217,83 @@ def _no_working_record_words(text: str) -> list[str]:
     return [word for word in WORKING_RECORD_WORDS if re.search(rf"\b{word}\b", lowered)]
 
 
-def _machine_readable_verbs() -> tuple[str, ...]:
-    """Shipped verbs named in README features sentences that advertise machine-readable output."""
-    body = _level_two_sections(_readme())["What it is"]
-    features = body.split("### Features", 1)[1]
+LANGUAGE_CODE = re.compile(r"^[a-z]{2,3}(?:-[a-z0-9]+)*$")
+FLAG_LANGUAGE = re.compile(r"--(?:source|target)(?:=|\s+)([a-z][a-z0-9-]*)")
+
+
+def _shipped_language_tokens() -> set[str]:
+    """Every tag, name, alias and ISO code the shipped profiles answer to."""
+    shipped: set[str] = set()
+    for profile in REGISTRY.profiles.values():
+        shipped.add(str(profile.tag).lower())
+        shipped.add(profile.name.lower())
+        shipped.update(alias.lower() for alias in profile.codes.aliases)
+        if profile.codes.iso_639_2b is not None:
+            shipped.add(profile.codes.iso_639_2b.lower())
+    return shipped
+
+
+def _unshipped_language_claims(text: str) -> list[str]:
+    """Language tags, flag values and names in text that no shipped profile answers to.
+
+    Tags are read from backticked code spans and `--source`/`--target` values, the positions
+    where the README states a language tag; names are read across the prose. A token is
+    judged against the ISO 639 tables so `iso`, a CLI verb or an output naming value is not
+    mistaken for a language claim.
+    """
+    lowered = text.lower()
+    shipped = _shipped_language_tokens()
+    candidates: set[str] = set()
+    for span in re.findall(r"`([^`\n]+)`", lowered):
+        token = span.strip()
+        if token in SHIPPED_VERBS or not LANGUAGE_CODE.match(token):
+            continue
+        primary = token.split("-", 1)[0]
+        if primary in ISO_639_1_CODES or primary in ISO_639_2_CODES or primary in shipped:
+            candidates.add(token)
+    candidates.update(FLAG_LANGUAGE.findall(lowered))
+    claims = [f"tag:{token}" for token in sorted(candidates) if token not in shipped]
+    names = ISO_639_NAMES | frozenset(LANGUAGE_NAME_EXTRAS)
+    claims.extend(
+        f"name:{name}"
+        for name in sorted(names)
+        if name not in shipped and re.search(rf"\b{re.escape(name)}\b", lowered)
+    )
+    return claims
+
+
+VERB_QUANTIFIER = re.compile(
+    r"\b(?:every|all|each)\s+(?:[a-z-]+\s+)*(?:verb|verbs|operation|operations|command|commands)\b"
+)
+
+
+def _readme_features(text: str) -> str:
+    """The Features list under the README's opening section."""
+    body = _level_two_sections(text)["What it is"]
+    return body.split("### Features", 1)[1]
+
+
+def _machine_readable_verbs(features: str) -> tuple[str, ...]:
+    """Shipped verbs named in features sentences that advertise machine-readable output.
+
+    A sentence that puts a quantifier over verbs next to the claim ("every verb has a
+    machine-readable mode") claims all shipped verbs, whether or not it names them in
+    backticks, so a generic claim cannot narrow the advertised set to the verbs that
+    happen to be backticked in a neighbouring sentence.
+    """
     verbs: list[str] = []
     for sentence in re.split(r"(?<=[.!?])\s+", features):
         lowered = sentence.lower()
         if "machine-readable" not in lowered and "--json" not in lowered:
             continue
-        for verb in re.findall(r"`([a-z-]+)`", sentence):
-            if verb in SHIPPED_VERBS and verb not in verbs:
+        if VERB_QUANTIFIER.search(lowered):
+            claimed = list(SHIPPED_VERBS)
+        else:
+            claimed = [
+                verb for verb in re.findall(r"`([a-z-]+)`", sentence) if verb in SHIPPED_VERBS
+            ]
+        for verb in claimed:
+            if verb not in verbs:
                 verbs.append(verb)
     return tuple(verbs)
 
@@ -161,6 +309,95 @@ def _help_text(*arguments: str) -> tuple[str, int]:
     except SystemExit as exit_request:
         code = int(exit_request.code or 0)
     return output.getvalue(), code
+
+
+def _usage_subsections(body: str) -> list[tuple[str | None, str]]:
+    """The Usage section's preamble and its third-level subsections."""
+    parts = re.split(r"(?m)^### (.+)$", body)
+    sections: list[tuple[str | None, str]] = [(None, parts[0])]
+    for index in range(1, len(parts) - 1, 2):
+        sections.append((parts[index].strip(), parts[index + 1]))
+    return sections
+
+
+def _usage_units(body: str) -> list[str]:
+    """The body split into unwrapped sentences, code lines and table rows."""
+    units: list[str] = []
+    block: list[str] = []
+    in_fence = False
+
+    def flush() -> None:
+        if not block:
+            return
+        paragraph = " ".join(line.strip() for line in block)
+        block.clear()
+        units.extend(part.strip() for part in re.split(r"(?<=[.!?])\s+", paragraph) if part.strip())
+
+    for line in body.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            flush()
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            if stripped:
+                units.append(stripped)
+            continue
+        if not stripped:
+            flush()
+            continue
+        if stripped.startswith("|"):
+            flush()
+            units.append(stripped)
+            continue
+        block.append(line)
+    flush()
+    return units
+
+
+def _commands_in(text: str) -> list[tuple[str, ...]]:
+    """The `subsmith-cli` commands a README unit shows, verb plus subcommand when present."""
+    found: list[tuple[str, ...]] = []
+    for verb, second in CLI_COMMAND.findall(text):
+        if verb not in SHIPPED_VERBS:
+            continue
+        command: tuple[str, ...] = (
+            (verb, second) if verb in SUBCOMMAND_VERBS and second else (verb,)
+        )
+        if command not in found:
+            found.append(command)
+    return found
+
+
+def _documented_usage(text: str) -> tuple[dict[tuple[str, ...], frozenset[str]], frozenset[str]]:
+    """Commands and flags the README Usage section shows, and the global flags before the verb."""
+    sections = _usage_subsections(_level_two_sections(text)["Usage"])
+    global_flags: set[str] = set()
+    for title, body in sections:
+        if title is None:
+            for unit in _usage_units(body):
+                global_flags.update(CLI_FLAG.findall(unit))
+    commands: dict[tuple[str, ...], set[str]] = {}
+    for title, body in sections:
+        if title is None:
+            continue
+        units = _usage_units(body)
+        context: list[tuple[str, ...]] = []
+        for unit in units:
+            for command in _commands_in(unit):
+                if command not in context:
+                    context.append(command)
+        for unit in units:
+            found = _commands_in(unit)
+            flags = set(CLI_FLAG.findall(unit)) - global_flags
+            if not flags and not found:
+                continue
+            for command in found or context:
+                commands.setdefault(command, set()).update(flags)
+    return (
+        {command: frozenset(flags) for command, flags in commands.items()},
+        frozenset(global_flags),
+    )
 
 
 def test_required_files_exist() -> None:
@@ -274,22 +511,42 @@ def test_readme_does_not_present_out_of_scope_capability(phrase: str) -> None:
 
 
 def test_readme_names_no_language_beyond_the_shipped_profiles() -> None:
-    shipped = {
-        token.lower()
-        for profile in REGISTRY.profiles.values()
-        for token in (str(profile.tag), profile.name, *profile.codes.aliases)
-    }
-    text = _readme().lower()
-    for language in (*NON_SHIPPED_LANGUAGE_NAMES, *NON_SHIPPED_LANGUAGE_CODES):
-        if language in shipped:
-            continue
-        assert re.search(rf"\b{language}\b", text) is None, (
-            f"README names language {language!r} beyond the shipped profiles"
-        )
+    claims = _unshipped_language_claims(_readme())
+    assert claims == [], f"README names language tokens beyond the shipped profiles: {claims}"
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    (
+        "`es` and `fr` target tags work too.",
+        "`es-MX` and `pt-BR` target tags work too.",
+        "`spa` and `jpn` target tags work too.",
+        "Spanish and French target tags work too.",
+        "Pass `--target es` or `--source fr`.",
+        "Pass --target es or --source fr.",
+        "Mandarin and Cantonese target tags work too.",
+    ),
+)
+def test_language_guard_reports_tokens_outside_the_shipped_profiles(sentence: str) -> None:
+    assert _unshipped_language_claims(sentence)
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    (
+        "`ko` and `en` target tags work too.",
+        "Korean and English target tags work too.",
+        "`eng` and `kor` are the ISO codes.",
+        "Pass `--target ko` or `--source en`.",
+        "Output naming is `iso`; `run`, `watch` and `settings` are verbs.",
+    ),
+)
+def test_language_guard_accepts_shipped_profile_tokens(sentence: str) -> None:
+    assert _unshipped_language_claims(sentence) == []
 
 
 def test_machine_readable_claims_name_only_verbs_that_document_json() -> None:
-    advertised = _machine_readable_verbs()
+    advertised = _machine_readable_verbs(_readme_features(_readme()))
     assert advertised, "README advertises no machine-readable mode"
     for verb in advertised:
         help_text, code = _help_text(verb)
@@ -297,6 +554,25 @@ def test_machine_readable_claims_name_only_verbs_that_document_json() -> None:
         assert "--json" in help_text, (
             f"README advertises {verb!r} as machine-readable but --help does not document --json"
         )
+
+
+@pytest.mark.parametrize(
+    ("sentence", "expected"),
+    (
+        ("Every verb has a machine-readable mode.", SHIPPED_VERBS),
+        ("All verbs accept `--json`.", SHIPPED_VERBS),
+        ("Each verb supports machine-readable output.", SHIPPED_VERBS),
+        ("Every operation offers `--json`.", SHIPPED_VERBS),
+        ("All five verbs accept `--json`.", SHIPPED_VERBS),
+        ("Each of the verbs has a machine-readable mode.", SHIPPED_VERBS),
+        ("`run` and `status` accept `--json` for machine-readable output.", ("run", "status")),
+        ("Every operation has a verb.", ()),
+    ),
+)
+def test_machine_readable_guard_maps_claims_to_verbs(
+    sentence: str, expected: tuple[str, ...]
+) -> None:
+    assert _machine_readable_verbs(sentence) == expected
 
 
 def test_readme_installation_matches_the_shipped_packaging() -> None:
@@ -352,14 +628,43 @@ def test_readme_usage_shows_every_verb_and_the_files_a_job_writes() -> None:
         assert artifact in usage, f"worked example omits {artifact!r}"
 
 
-@pytest.mark.parametrize(("command", "flags"), DOCUMENTED_COMMANDS)
-def test_every_usage_command_and_flag_exists(
-    command: tuple[str, ...], flags: tuple[str, ...]
-) -> None:
-    help_text, code = _help_text(*command)
-    assert code == 0, f"subsmith-cli {' '.join(command)} --help exited {code}"
-    for flag in flags:
-        assert flag in help_text, f"{' '.join(command)} does not document {flag}"
+def test_every_usage_command_and_flag_exists() -> None:
+    commands, _ = _documented_usage(_readme())
+    failures: list[str] = []
+    for command, flags in sorted(commands.items()):
+        label = " ".join(command)
+        help_text, code = _help_text(*command)
+        if code != 0:
+            failures.append(f"{label}: --help exited {code}")
+            continue
+        failures.extend(
+            f"{label}: --help does not document {flag}"
+            for flag in sorted(flags)
+            if flag not in help_text
+        )
+    assert not failures, f"README Usage shows commands or flags the CLI rejects: {failures}"
+
+
+def test_usage_guard_covers_the_minimum_documented_commands() -> None:
+    commands, _ = _documented_usage(_readme())
+    for command, flags in DOCUMENTED_COMMANDS:
+        label = " ".join(command)
+        assert command in commands, f"README Usage no longer shows {label}"
+        help_text, code = _help_text(*command)
+        assert code == 0, f"{label}: --help exited {code}"
+        for flag in flags:
+            assert flag in help_text, f"{label}: --help no longer documents {flag}"
+
+
+def test_documented_global_flags_work_before_the_verb(tmp_path: Path) -> None:
+    _, global_flags = _documented_usage(_readme())
+    assert global_flags == frozenset({"--home", "--version"}), global_flags
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        assert cli_main(["--version"]) == 0
+    assert __version__ in output.getvalue()
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert cli_main(["--home", str(tmp_path), "languages"]) == 0
 
 
 @pytest.mark.parametrize("stale", STALE_README_PATTERNS)
