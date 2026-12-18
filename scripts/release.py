@@ -330,8 +330,9 @@ def unfinished_release(root: Path, prev: str | None, current: str) -> str | None
     return None
 
 
-def origin_tags(root: Path) -> dict[str, str]:
-    """Map each tag name origin carries to the commit its tag peels to."""
+def origin_tags(root: Path) -> tuple[dict[str, str], dict[str, str]]:
+    """Map every tag name origin carries to its ref object id, and annotated tags to the
+    commit they peel to."""
     probing = _git(root, ["ls-remote", "--tags", "origin"], check=False)
     if probing.returncode != 0:
         raise ReleaseError("git ls-remote origin failed")
@@ -346,7 +347,7 @@ def origin_tags(root: Path) -> dict[str, str]:
             peeled[name.removesuffix("^{}")] = parts[0]
         else:
             plain[name] = parts[0]
-    return {**plain, **peeled}
+    return plain, peeled
 
 
 def unpushed_release_tag(root: Path) -> str | None:
@@ -356,7 +357,8 @@ def unpushed_release_tag(root: Path) -> str | None:
     tags = [tag for tag in listed.stdout.split() if TAG_RE.match(tag) is not None]
     if not tags:
         return None
-    remote = origin_tags(root)
+    plain, peeled = origin_tags(root)
+    remote = {**plain, **peeled}
     for tag in tags:
         local = rev_parse(root, f"refs/tags/{tag}^{{commit}}")
         if local is None:
@@ -376,7 +378,8 @@ def unpushed_release_tag(root: Path) -> str | None:
 
 
 def colliding_local_tag(root: Path) -> str | None:
-    """Name the first local tag, reachable or not, that origin carries at another commit.
+    """Name the first local tag, reachable or not, that origin carries as a different tag
+    at another commit.
 
     The tag fetch runs with --force so an origin tag can replace a local tag of a different
     type at the same commit. Checking every local tag name against origin first keeps --force
@@ -386,23 +389,27 @@ def colliding_local_tag(root: Path) -> str | None:
     tags = [line.strip() for line in listed.stdout.splitlines() if line.strip()]
     if not tags:
         return None
-    remote = origin_tags(root)
+    plain, peeled = origin_tags(root)
     for tag in tags:
-        carried = remote.get(tag)
-        if carried is None:
+        raw = plain.get(tag)
+        if raw is None:
             continue
+        local_object = rev_parse(root, f"refs/tags/{tag}") or ""
+        if local_object == raw:
+            continue
+        carried = peeled.get(tag, raw)
         local = rev_parse(root, f"refs/tags/{tag}^{{commit}}")
+        if local == carried:
+            continue
         if local is None:
-            local_object = rev_parse(root, f"refs/tags/{tag}") or ""
             return (
                 f"local tag {tag} at {local_object[:7]} does not point at a commit while origin "
                 f"carries {tag} at {carried[:7]}; reconcile the tag before releasing"
             )
-        if carried != local:
-            return (
-                f"local tag {tag} is at {local[:7]} but origin carries {tag} at {carried[:7]}; "
-                f"reconcile the tag before releasing"
-            )
+        return (
+            f"local tag {tag} is at {local[:7]} but origin carries {tag} at {carried[:7]}; "
+            f"reconcile the tag before releasing"
+        )
     return None
 
 
