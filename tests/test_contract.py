@@ -263,39 +263,59 @@ def _unshipped_language_claims(text: str) -> list[str]:
 
 
 VERB_QUANTIFIER = re.compile(
-    r"\b(?:every|all|each)\s+(?:[a-z-]+\s+)*(?:verb|verbs|operation|operations|command|commands)\b"
+    r"\b(?:every|all|each|any)\s+(?:[a-z-]+\s+)*(?:verb|verbs|operation|operations|command|commands)\b"
 )
 
 
-def _readme_features(text: str) -> str:
-    """The Features list under the README's opening section."""
-    body = _level_two_sections(text)["What it is"]
-    return body.split("### Features", 1)[1]
+def _claim_sentences(text: str) -> list[str]:
+    """Sentences in text that advertise a machine-readable mode or `--json`."""
+    return [
+        sentence
+        for sentence in re.split(r"(?<=[.!?])\s+", text)
+        if "machine-readable" in sentence.lower() or "--json" in sentence.lower()
+    ]
 
 
-def _machine_readable_verbs(features: str) -> tuple[str, ...]:
-    """Shipped verbs named in features sentences that advertise machine-readable output.
+def _claim_verbs(sentence: str) -> tuple[str, ...]:
+    """Shipped verbs named by a machine-readable claim sentence.
 
-    A sentence that puts a quantifier over verbs next to the claim ("every verb has a
-    machine-readable mode") claims all shipped verbs, whether or not it names them in
-    backticks, so a generic claim cannot narrow the advertised set to the verbs that
-    happen to be backticked in a neighbouring sentence.
+    A verb counts whether it is backticked or written in plain prose, so a sentence such
+    as "watch accepts a machine-readable mode" cannot slip past the guard. A sentence
+    that puts a quantifier over verbs next to the claim ("every verb has a
+    machine-readable mode") claims all shipped verbs, whether or not it names them.
     """
+    lowered = sentence.lower()
+    if VERB_QUANTIFIER.search(lowered):
+        return SHIPPED_VERBS
+    return tuple(
+        verb
+        for verb in SHIPPED_VERBS
+        if re.search(rf"(?<![\w-]){re.escape(verb)}(?![\w-])", lowered)
+    )
+
+
+def _machine_readable_verbs(text: str) -> tuple[str, ...]:
+    """Shipped verbs named in every machine-readable or `--json` claim sentence in text."""
     verbs: list[str] = []
-    for sentence in re.split(r"(?<=[.!?])\s+", features):
-        lowered = sentence.lower()
-        if "machine-readable" not in lowered and "--json" not in lowered:
-            continue
-        if VERB_QUANTIFIER.search(lowered):
-            claimed = list(SHIPPED_VERBS)
-        else:
-            claimed = [
-                verb for verb in re.findall(r"`([a-z-]+)`", sentence) if verb in SHIPPED_VERBS
-            ]
-        for verb in claimed:
+    for sentence in _claim_sentences(text):
+        for verb in _claim_verbs(sentence):
             if verb not in verbs:
                 verbs.append(verb)
     return tuple(verbs)
+
+
+def _unmapped_claims(text: str) -> list[str]:
+    """Machine-readable claim sentences in text that name no shipped verb.
+
+    Only a sentence advertising a "machine-readable" mode must name a verb; a sentence
+    that documents `--json` alone sits in a verb's subsection or command table row and is
+    flag documentation, not an advertisement.
+    """
+    return [
+        sentence
+        for sentence in _claim_sentences(text)
+        if "machine-readable" in sentence.lower() and not _claim_verbs(sentence)
+    ]
 
 
 def _help_text(*arguments: str) -> tuple[str, int]:
@@ -356,11 +376,13 @@ def _usage_units(body: str) -> list[str]:
 
 
 def _commands_in(text: str) -> list[tuple[str, ...]]:
-    """The `subsmith-cli` commands a README unit shows, verb plus subcommand when present."""
+    """Every `subsmith-cli` command a README unit shows, verb plus subcommand when present.
+
+    Unknown verbs are kept so the usage guard can reject a README command the CLI would
+    exit 2 on instead of silently dropping it.
+    """
     found: list[tuple[str, ...]] = []
     for verb, second in CLI_COMMAND.findall(text):
-        if verb not in SHIPPED_VERBS:
-            continue
         command: tuple[str, ...] = (
             (verb, second) if verb in SUBCOMMAND_VERBS and second else (verb,)
         )
@@ -546,7 +568,10 @@ def test_language_guard_accepts_shipped_profile_tokens(sentence: str) -> None:
 
 
 def test_machine_readable_claims_name_only_verbs_that_document_json() -> None:
-    advertised = _machine_readable_verbs(_readme_features(_readme()))
+    readme = _readme()
+    unmapped = _unmapped_claims(readme)
+    assert not unmapped, f"README claims a machine-readable mode without naming a verb: {unmapped}"
+    advertised = _machine_readable_verbs(readme)
     assert advertised, "README advertises no machine-readable mode"
     for verb in advertised:
         help_text, code = _help_text(verb)
@@ -564,8 +589,10 @@ def test_machine_readable_claims_name_only_verbs_that_document_json() -> None:
         ("Each verb supports machine-readable output.", SHIPPED_VERBS),
         ("Every operation offers `--json`.", SHIPPED_VERBS),
         ("All five verbs accept `--json`.", SHIPPED_VERBS),
+        ("Any verb accepts `--json`.", SHIPPED_VERBS),
         ("Each of the verbs has a machine-readable mode.", SHIPPED_VERBS),
         ("`run` and `status` accept `--json` for machine-readable output.", ("run", "status")),
+        ("watch accepts a machine-readable mode.", ("watch",)),
         ("Every operation has a verb.", ()),
     ),
 )
@@ -573,6 +600,31 @@ def test_machine_readable_guard_maps_claims_to_verbs(
     sentence: str, expected: tuple[str, ...]
 ) -> None:
     assert _machine_readable_verbs(sentence) == expected
+
+
+def test_machine_readable_guard_reads_claims_from_every_readme_section() -> None:
+    sample = (
+        "## What it is\n\n### Features\n\n- Fast.\n\n"
+        "## Usage\n\nEvery verb has a machine-readable mode.\n"
+    )
+    assert _machine_readable_verbs(sample) == SHIPPED_VERBS
+    assert _unmapped_claims(sample) == []
+
+
+@pytest.mark.parametrize(
+    ("sentence", "unmapped"),
+    (
+        ("Machine-readable output is available.", True),
+        ("Every verb has a machine-readable mode.", False),
+        ("watch accepts a machine-readable mode.", False),
+        ("`run` and `status` accept `--json` for machine-readable output.", False),
+        ("Every operation has a verb.", False),
+    ),
+)
+def test_machine_readable_guard_flags_claims_that_name_no_verb(
+    sentence: str, unmapped: bool
+) -> None:
+    assert bool(_unmapped_claims(sentence)) is unmapped
 
 
 def test_readme_installation_matches_the_shipped_packaging() -> None:
@@ -643,6 +695,23 @@ def test_every_usage_command_and_flag_exists() -> None:
             if flag not in help_text
         )
     assert not failures, f"README Usage shows commands or flags the CLI rejects: {failures}"
+
+
+@pytest.mark.parametrize(
+    ("unit", "expected"),
+    (
+        (
+            "Or subsmith-cli transcribe --source ko --target en /media/drama/holiday.mkv.",
+            (("transcribe",),),
+        ),
+        ("Run `subsmith-cli settings init` to write the file.", (("settings", "init"),)),
+        ("`subsmith-cli watch /media/drama` reconciles once.", (("watch",),)),
+    ),
+)
+def test_usage_guard_records_every_verb_shown_including_unshipped_ones(
+    unit: str, expected: tuple[tuple[str, ...], ...]
+) -> None:
+    assert tuple(_commands_in(unit)) == expected
 
 
 def test_usage_guard_covers_the_minimum_documented_commands() -> None:
