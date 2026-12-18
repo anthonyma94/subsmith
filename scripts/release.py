@@ -330,13 +330,8 @@ def unfinished_release(root: Path, prev: str | None, current: str) -> str | None
     return None
 
 
-def unpushed_release_tag(root: Path) -> str | None:
-    """Name the first local v tag reachable from HEAD that origin does not carry at the same
-    commit."""
-    listed = _git(root, ["tag", "--list", "v*", "--merged", "HEAD", "--sort=v:refname"])
-    tags = [tag for tag in listed.stdout.split() if TAG_RE.match(tag) is not None]
-    if not tags:
-        return None
+def origin_tags(root: Path) -> dict[str, str]:
+    """Map each tag name origin carries to the commit its tag peels to."""
     probing = _git(root, ["ls-remote", "--tags", "origin"], check=False)
     if probing.returncode != 0:
         raise ReleaseError("git ls-remote origin failed")
@@ -351,7 +346,17 @@ def unpushed_release_tag(root: Path) -> str | None:
             peeled[name.removesuffix("^{}")] = parts[0]
         else:
             plain[name] = parts[0]
-    remote = {**plain, **peeled}
+    return {**plain, **peeled}
+
+
+def unpushed_release_tag(root: Path) -> str | None:
+    """Name the first local v tag reachable from HEAD that origin does not carry at the same
+    commit."""
+    listed = _git(root, ["tag", "--list", "v*", "--merged", "HEAD", "--sort=v:refname"])
+    tags = [tag for tag in listed.stdout.split() if TAG_RE.match(tag) is not None]
+    if not tags:
+        return None
+    remote = origin_tags(root)
     for tag in tags:
         local = rev_parse(root, f"refs/tags/{tag}^{{commit}}")
         if local is None:
@@ -361,6 +366,37 @@ def unpushed_release_tag(root: Path) -> str | None:
             return (
                 f"local tag {tag} at {local[:7]} was never pushed to origin; "
                 f"push refs/tags/{tag} to finish the release"
+            )
+        if carried != local:
+            return (
+                f"local tag {tag} is at {local[:7]} but origin carries {tag} at {carried[:7]}; "
+                f"reconcile the tag before releasing"
+            )
+    return None
+
+
+def colliding_local_tag(root: Path) -> str | None:
+    """Name the first local tag, reachable or not, that origin carries at another commit.
+
+    The tag fetch runs with --force so an origin tag can replace a local tag of a different
+    type at the same commit. Checking every local tag name against origin first keeps --force
+    from moving a tag ref the release window never covered.
+    """
+    listed = _git(root, ["tag", "--list", "--sort=refname"])
+    tags = [line.strip() for line in listed.stdout.splitlines() if line.strip()]
+    if not tags:
+        return None
+    remote = origin_tags(root)
+    for tag in tags:
+        carried = remote.get(tag)
+        if carried is None:
+            continue
+        local = rev_parse(root, f"refs/tags/{tag}^{{commit}}")
+        if local is None:
+            local_object = rev_parse(root, f"refs/tags/{tag}") or ""
+            return (
+                f"local tag {tag} at {local_object[:7]} does not point at a commit while origin "
+                f"carries {tag} at {carried[:7]}; reconcile the tag before releasing"
             )
         if carried != local:
             return (
@@ -518,6 +554,9 @@ def run_release(root: Path, *, dry_run: bool) -> None:
         unpushed = unpushed_release_tag(root)
         if unpushed is not None:
             raise ReleaseError(unpushed)
+        colliding = colliding_local_tag(root)
+        if colliding is not None:
+            raise ReleaseError(colliding)
     entries = collect_entries(root, prev, "HEAD")
     classify(root, entries)
     range_label = f"{prev}..HEAD" if prev is not None else "full history (no v tag yet)"
@@ -546,8 +585,9 @@ def run_release(root: Path, *, dry_run: bool) -> None:
         print("\n".join(lines))
         return
 
-    # --force lets an origin tag that peels to the same commit replace a local tag of a
-    # different type (annotated vs lightweight) instead of aborting the run.
+    # colliding_local_tag refused every local tag name origin carries at another commit, so
+    # --force here only lets an origin tag that peels to the same commit replace a local tag
+    # of a different type (annotated vs lightweight) instead of aborting the run.
     fetched = _git(root, ["fetch", "--tags", "--force", "origin"], check=False)
     if fetched.returncode != 0:
         raise ReleaseError("git fetch --tags origin failed")

@@ -968,6 +968,58 @@ def test_a_same_named_tag_on_origin_at_a_different_commit_is_refused_naming_both
     assert snapshot(repo) == before
 
 
+def test_a_local_tag_outside_the_release_window_colliding_with_an_origin_tag_is_refused(
+    tmp_path: Path,
+) -> None:
+    repo = init_repo(tmp_path, "0.0.0")
+    assert repo.remote is not None
+    baseline = rev(repo, "HEAD")
+    git(repo.path, "tag", "v0.5.0", baseline, env=repo.env)
+    git(repo.path, "push", "-q", "origin", "refs/tags/v0.5.0", env=repo.env)
+    git(repo.path, "tag", "-d", "v0.5.0", env=repo.env)
+    git(repo.path, "checkout", "-q", "-b", "side", env=repo.env)
+    side = commit(repo, "feat(cli): experiment on a side branch")
+    git(repo.path, "tag", "v0.5.0", side, env=repo.env)
+    git(repo.path, "checkout", "-q", "main", env=repo.env)
+    commit(repo, "feat(cli): add a status verb")
+    push_main(repo)
+    before = snapshot(repo)
+
+    result = run_release(repo)
+
+    assert result.returncode != 0
+    lines = result.stderr.strip().splitlines()
+    assert len(lines) == 1, result.stderr
+    assert "v0.5.0" in lines[0]
+    assert baseline[:7] in lines[0]
+    assert side[:7] in lines[0]
+    assert rev(repo, "refs/tags/v0.5.0") == side
+    assert snapshot(repo) == before
+
+
+def test_an_annotated_local_tag_at_the_same_commit_as_a_lightweight_origin_tag_proceeds(
+    tmp_path: Path,
+) -> None:
+    repo = init_repo(tmp_path, "0.0.0")
+    assert repo.remote is not None
+    baseline = rev(repo, "HEAD")
+    git(repo.path, "tag", "v0.0.0", baseline, env=repo.env)
+    git(repo.path, "push", "-q", "origin", "refs/tags/v0.0.0", env=repo.env)
+    git(repo.path, "tag", "-d", "v0.0.0", env=repo.env)
+    git(repo.path, "tag", "-a", "v0.0.0", "-m", "release 0.0.0", baseline, env=repo.env)
+    commit(repo, "feat(cli): add a status verb")
+    push_main(repo)
+
+    result = run_release(repo)
+
+    assert result.returncode == 0, result.stderr
+    assert "released v0.1.0" in result.stdout
+    head = rev(repo, "HEAD")
+    assert remote_ref(repo, "refs/heads/main") == head
+    assert remote_ref(repo, "refs/tags/v0.1.0") == head
+    assert rev(repo, "refs/tags/v0.0.0^{commit}") == baseline
+
+
 def test_an_untagged_release_commit_on_head_is_refused_as_unfinished(tmp_path: Path) -> None:
     repo = init_repo(tmp_path, "0.0.0")
     commit(repo, "feat(cli): add a status verb")
