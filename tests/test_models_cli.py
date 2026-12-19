@@ -108,9 +108,9 @@ def test_models_install_generates_the_lock_and_installs_from_it(
 
     assert code == 0
     assert lock.is_file()
-    assert lock.read_text(encoding="utf-8").count("[[file]]") == 8
+    assert lock.read_text(encoding="utf-8").count("[[file]]") == 10
     output = capsys.readouterr().out
-    assert "lock" in output and "8 files" in output
+    assert "lock" in output and "10 files" in output
     assert output.count("cached") == 3
 
 
@@ -121,12 +121,12 @@ def test_models_install_refuses_a_language_the_registry_does_not_carry(
     lock.write_text("# empty\n", encoding="utf-8")
 
     code = main(
-        ["models", "install", "--lock", str(lock), "--lang", "ja"],
+        ["models", "install", "--lock", str(lock), "--lang", "fr"],
         fetcher=FakeHub(),
     )
 
     assert code == 1
-    assert "no language profile for 'ja'" in capsys.readouterr().err
+    assert "no language profile for 'fr'" in capsys.readouterr().err
 
 
 def staged_lock(tmp_path: Path) -> Path:
@@ -213,8 +213,8 @@ def test_models_install_regenerates_from_the_checkout_source_from_any_directory(
     assert code == 0, capsys.readouterr().err
     written = source.with_name("models.lock")
     assert written.is_file()
-    assert written.read_text(encoding="utf-8").count("[[file]]") == 8
-    assert "8 files" in capsys.readouterr().out
+    assert written.read_text(encoding="utf-8").count("[[file]]") == 10
+    assert "10 files" in capsys.readouterr().out
 
 
 def test_models_install_without_a_source_or_lock_names_the_missing_lock(

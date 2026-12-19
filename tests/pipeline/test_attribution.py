@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from subsmith.languages.attribution import Attribution, WordAttribution
 from subsmith.languages.profiles.en import PROFILE as ENGLISH
+from subsmith.languages.profiles.ja import PROFILE as JAPANESE
 from subsmith.languages.profiles.ko import PROFILE as KOREAN
 
 CREDITS = (
@@ -97,6 +98,14 @@ def test_a_rule_covers_only_the_language_it_belongs_to() -> None:
     assert ENGLISH.attribution is not None
     assert ENGLISH.attribution.check_attribution("Photo Credit: Jane") is True
     assert ENGLISH.attribution.check_attribution("출처 MBC 뉴스") is False
+
+
+def test_the_japanese_credit_rule_classifies_credit_cards_and_leaves_captions_content() -> None:
+    rules = JAPANESE.attribution
+    assert rules is not None
+    for card in ("提供：NHK", "写真提供：共同通信", "映像提供 NHK"):  # noqa: RUF001 - card text
+        assert rules.check_attribution(card) is True, card
+    assert rules.check_attribution("今日はいい天気ですね。") is False
 
 
 def test_an_empty_vocabulary_is_refused() -> None:

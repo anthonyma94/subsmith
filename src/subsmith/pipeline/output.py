@@ -251,6 +251,7 @@ def cue_fingerprint(
             "max_duration_ms": policy.max_duration_ms,
             "split_gap_ms": policy.split_gap_ms,
             "extend_gap_ms": policy.extend_gap_ms,
+            "clause_marks": list(policy.clause_marks),
         },
         "glossary": list(glossary),
     }

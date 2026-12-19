@@ -15,6 +15,7 @@
 korean_mobile       = { repo = "PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx@5c6f574", role = "rec" }
 english_mobile      = { repo = "PaddlePaddle/en_PP-OCRv5_mobile_rec_onnx@3fafbc3", role = "rec" }
 multilingual_server = { repo = "PaddlePaddle/PP-OCRv5_server_rec_onnx@b70df21", role = "rec" }
+multilingual_mobile = { repo = "PaddlePaddle/PP-OCRv5_mobile_rec_onnx@ed152b8", role = "rec" }
 ppocrv5_mobile_det  = { repo = "PaddlePaddle/PP-OCRv5_mobile_det_onnx@e6f4fa8", role = "det" }
 ppocrv5_server_det  = { repo = "PaddlePaddle/PP-OCRv5_server_det_onnx@dcf248c", role = "det" }
 

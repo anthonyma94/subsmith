@@ -43,6 +43,26 @@ size = 96039
 url = "https://huggingface.co/PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx/resolve/5c6f574b8e2230adf4287b33e736d71b9fabd28e/inference.yml"
 
 [[file]]
+model = "multilingual_mobile"
+variant = "mobile"
+role = "rec"
+filename = "multilingual_mobile.onnx"
+revision = "ed152b8b495f84de93cda5709d768548a9127622"
+sha256 = "da72dc72ca4dc220df0dfde68c1dedc31c58d3e76a25871122e5056227d50092"
+size = 16534782
+url = "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx/resolve/ed152b8b495f84de93cda5709d768548a9127622/inference.onnx"
+
+[[file]]
+model = "multilingual_mobile"
+variant = "mobile"
+role = "rec-config"
+filename = "multilingual_mobile.yml"
+revision = "ed152b8b495f84de93cda5709d768548a9127622"
+sha256 = "5dfeb2777f6d0db8177d8128a8acfcf6e6276dc4ac73ea3bf0dc06d6a5e85d8e"
+size = 148345
+url = "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx/resolve/ed152b8b495f84de93cda5709d768548a9127622/inference.yml"
+
+[[file]]
 model = "multilingual_server"
 variant = "server"
 role = "rec"

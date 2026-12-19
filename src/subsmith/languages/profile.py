@@ -26,6 +26,7 @@ from pydantic import (
 from subsmith.languages.attribution import Attribution
 from subsmith.languages.script import Script
 from subsmith.languages.tags import Tag
+from subsmith.pipeline.cues import CLAUSE_MARKS
 
 PositiveInt = Annotated[int, Field(gt=0, strict=True)]
 PositiveFloat = Annotated[float, Field(gt=0)]
@@ -45,10 +46,12 @@ class ProfileError(ValueError):
 
 
 class CueSettings(BaseModel):
-    """The four numbers that describe how a language reads.
+    """The cue values that describe how a language reads: four numbers and its clause marks.
 
-    The line counts are not here on purpose: how many lines a subtitle may occupy is a
-    screen rule the whole app shares, not a property of a language.
+    `clause_marks` defaults to the script-neutral set; a script whose clause punctuation
+    differs declares its own marks here. The line counts are not here on purpose: how many
+    lines a subtitle may occupy is a screen rule the whole app shares, not a property of a
+    language.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -57,6 +60,17 @@ class CueSettings(BaseModel):
     max_cps: PositiveFloat
     min_duration_ms: PositiveInt
     max_duration_ms: PositiveInt
+    clause_marks: tuple[str, ...] = CLAUSE_MARKS
+
+    @field_validator("clause_marks")
+    @classmethod
+    def _clause_marks_are_characters(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if not value:
+            raise ValueError("must list at least one clause mark")
+        for mark in value:
+            if len(mark) != 1 or not mark.strip():
+                raise ValueError(f"{mark!r} is not a single non-blank character")
+        return value
 
     @model_validator(mode="after")
     def _durations_are_ordered(self) -> Self:
@@ -212,16 +226,22 @@ def require_role_fragments(pair: LanguagePair) -> None:
     A same-language pair composes no prompt at all: the recognised text is already in the
     target language, so neither role asks for a fragment. A cross-language pair still
     needs the source's source fragment and the target's target fragment, which is what
-    keeps a source-only profile from serving as the target of another language.
+    keeps a source-only profile from serving as the target of another language. Every
+    missing fragment is named, so a pair with neither role says which of the two profiles
+    lacks what.
     """
     if not pair.translates:
         return
-    for profile, field, role in (
-        (pair.source, "source_rules", "source"),
-        (pair.target, "target_rules", "target"),
-    ):
-        if not getattr(profile.prompt, field).strip():
-            raise ProfileError(f"{profile.tag} has no prompt.{field}, so it cannot be the {role}")
+    missing = [
+        f"{profile.tag} has no prompt.{field}, so it cannot be the {role}"
+        for profile, field, role in (
+            (pair.source, "source_rules", "source"),
+            (pair.target, "target_rules", "target"),
+        )
+        if not getattr(profile.prompt, field).strip()
+    ]
+    if missing:
+        raise ProfileError("; ".join(missing))
 
 
 __all__ = [

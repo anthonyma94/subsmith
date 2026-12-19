@@ -48,7 +48,7 @@ from subsmith.pipeline.run import (
 )
 from subsmith.pipeline.srt import SrtExistsError
 from subsmith.pipeline.transcribe import FasterWhisperTranscriber
-from subsmith.pipeline.types import PASS_ONE, PASS_TWO, EngineName, JobConfig, Segment
+from subsmith.pipeline.types import PASS_ONE, PASS_TWO, EngineName, JobConfig, Segment, Word
 from subsmith.settings import load_settings
 from tests.fakes import (
     GOLDEN_SEGMENTS,
@@ -70,6 +70,20 @@ JOB_FILES = (
     "translated.json",
     "cues.json",
     "qa.json",
+)
+
+
+JAPANESE_SEGMENTS: tuple[Segment, ...] = (
+    Segment(
+        id=1,
+        start_ms=1240,
+        end_ms=2740,
+        text="こんにちは世界",
+        words=(
+            Word(text="こんにちは", start_ms=1240, end_ms=1900),
+            Word(text="世界", start_ms=1940, end_ms=2740),
+        ),
+    ),
 )
 
 
@@ -1166,6 +1180,63 @@ def test_the_fit_stage_reads_the_cue_numbers_from_the_settings_object(
     assert all(2000 <= duration <= 2500 for duration in durations), durations
 
 
+def test_a_resumed_japanese_job_refits_when_the_settings_change_only_the_clause_marks(
+    source: Path, tmp_path: Path
+) -> None:
+    """The marks are part of the cue policy a resumed run fits against, so changing
+    only them reruns fit instead of delivering the split the old marks made."""
+    base = '[translate]\nbase_url = "https://x.test/v1"\nmodel = "m"\n'
+    first_settings = tmp_path / "first.toml"
+    first_settings.write_text(base, encoding="utf-8")
+    second_settings = tmp_path / "second.toml"
+    second_settings.write_text(
+        base + '\n[language.ja.cue]\nclause_marks = [","]\n', encoding="utf-8"
+    )
+    text = "今日はとても良い天気ですね。それでは一緒に公園へ行きましょう。"
+    segments = (
+        Segment(
+            id=1,
+            start_ms=0,
+            end_ms=7800,
+            text=text,
+            words=(
+                Word(text="今日は", start_ms=0, end_ms=400),
+                Word(text="とても", start_ms=420, end_ms=800),
+                Word(text="良い", start_ms=820, end_ms=1200),
+                Word(text="天気", start_ms=1220, end_ms=1600),
+                Word(text="ですね", start_ms=1620, end_ms=2000),
+                Word(text="それでは", start_ms=2420, end_ms=4000),
+                Word(text="一緒に", start_ms=4020, end_ms=4800),
+                Word(text="公園へ", start_ms=4820, end_ms=5800),
+                Word(text="行き", start_ms=5820, end_ms=7000),
+                Word(text="ましょう", start_ms=7020, end_ms=7800),
+            ),
+        ),
+    )
+    job = make_job(source, tmp_path, source_lang="ja", target_lang="ja", overwrite=True)
+    first, first_stages = run(
+        job,
+        segments=segments,
+        pair=load_pair("ja", "ja"),
+        cue=load_settings(first_settings).cue_for("ja"),
+    )
+    assert first.srt_path is not None
+    first_srt = first.srt_path.read_text(encoding="utf-8")
+    second, second_stages = run(
+        job,
+        segments=segments,
+        pair=load_pair("ja", "ja"),
+        cue=load_settings(second_settings).cue_for("ja"),
+    )
+
+    assert "fit" in first_stages
+    assert len(first.fit.cues) == 2
+    assert second_stages == ["fit", "write"]
+    assert len(second.fit.cues) == 1
+    assert second.srt_path is not None
+    assert second.srt_path.read_text(encoding="utf-8") != first_srt
+
+
 def test_the_cue_policy_a_job_uses_is_the_target_s(source: Path, tmp_path: Path) -> None:
     """Source and target disagree, and the output language's numbers are the ones applied."""
     shipped = load_pair("ko", "en")
@@ -1301,6 +1372,51 @@ def test_a_same_language_target_writes_the_recognised_text_without_translating_o
     durations = [cue.duration_ms for cue in result.fit.cues]
     assert durations, "the fixture must produce cues"
     assert all(2000 <= duration <= 2500 for duration in durations), durations
+
+
+def test_a_japanese_source_hands_the_transcriber_ja_and_writes_the_english_srt(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path, source_lang="ja", target_lang="en")
+    transcriber = FakeTranscriber(JAPANESE_SEGMENTS)
+    translator = FakeTranslator()
+
+    result = run_job(
+        job,
+        transcriber=transcriber,
+        translator=translator,
+        pair=load_pair("ja", "en"),
+        runner=FakeMediaRunner(),
+    )
+
+    assert [call.language for call in transcriber.calls] == ["ja", "ja"]
+    assert result.srt_path == source.parent / "input.en.srt"
+    assert result.srt_path is not None and result.srt_path.is_file()
+
+
+def test_a_japanese_same_language_target_writes_ja_srt_without_translation_or_nomination(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path, source_lang="ja", target_lang="ja")
+    translator = FakeTranslator()
+    nominator = FakeNominator((NominatedTerm("こんにちは", "hello"),))
+
+    result = run_job(
+        job,
+        transcriber=FakeTranscriber(JAPANESE_SEGMENTS),
+        translator=translator,
+        nominator=nominator,
+        pair=load_pair("ja", "ja"),
+        runner=FakeMediaRunner(),
+    )
+
+    assert translator.requests == []
+    assert nominator.calls == []
+    assert result.translation.calls == 0
+    assert not (job.job_dir / "translated.json").exists()
+    assert result.srt_path == source.parent / "input.ja.srt"
+    assert result.srt_path is not None and result.srt_path.is_file()
+    assert "こんにちは世界" in result.srt_path.read_text(encoding="utf-8")
 
 
 def test_a_same_language_target_through_run_targets_needs_no_translator(

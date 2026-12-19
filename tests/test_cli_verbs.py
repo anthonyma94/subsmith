@@ -451,6 +451,18 @@ def test_languages_lists_the_source_target_pairs_this_build_can_run(
     assert "en -> ko" not in out
 
 
+def test_languages_lists_japanese_as_a_source_beside_the_existing_pairs(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    code, out, err = invoke(["languages"], capsys)
+
+    assert code == 0, err
+    assert "ja -> en" in out
+    assert "ja -> ja" in out
+    assert "ja -> ko" not in out
+    assert "en -> ja" not in out
+
+
 def test_languages_filters_to_one_usable_target(capsys: pytest.CaptureFixture[str]) -> None:
     registry = LanguageRegistry.from_profiles(
         [REGISTRY.profile("ko"), REGISTRY.profile("en"), german_profile()]

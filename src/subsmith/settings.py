@@ -222,10 +222,10 @@ class PromptSettings(_Strict):
 
 
 class LanguageSettings(_Strict):
-    """One language's settings: its prompt fragments and the four cue numbers.
+    """One language's settings: its prompt fragments and cue values.
 
-    The cue numbers are seeded from the shipped profile when the settings load, so a
-    table names only the numbers it overrides.
+    The cue values are seeded from the shipped profile when the settings load, so a table
+    names only the values it overrides.
     """
 
     prompt: PromptSettings = Field(default_factory=PromptSettings)
@@ -297,7 +297,7 @@ class Settings(BaseSettings):
     @field_validator("language", mode="before")
     @classmethod
     def _seed_cue_from_profile(cls, value: Any) -> Any:
-        """Start each language table's cue numbers from its shipped profile, then its keys."""
+        """Start each language table's cue values from its shipped profile, then its keys."""
         if not isinstance(value, Mapping):
             return value
         seeded: dict[Any, Any] = {}
@@ -315,11 +315,11 @@ class Settings(BaseSettings):
         return seeded
 
     def cue_for(self, tag: str | Tag) -> CueSettings:
-        """The cue numbers a run into ``tag`` fits against.
+        """The cue values a run into ``tag`` fits against.
 
-        The language table's numbers when the file has one, otherwise the shipped
-        profile's; the table was seeded from that profile at load, so it differs only in
-        the keys the file named.
+        The language table's values when the file has one, otherwise the shipped profile's;
+        the table was seeded from that profile at load, so it differs only in the keys the
+        file named.
         """
         normalized = Tag(str(tag))
         entry = self.language.get(normalized)

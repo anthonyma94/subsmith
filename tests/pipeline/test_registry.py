@@ -24,6 +24,7 @@ from subsmith.languages.profiles import REGISTRY, LanguageRegistry, load_pair
 from subsmith.languages.profiles._defaults import CUE_DEFAULTS
 from subsmith.languages.script import LATIN
 from subsmith.languages.tags import Tag
+from subsmith.pipeline.prompt import compose_prompt
 
 SHIPPED = tuple(module.__name__.rsplit(".", 1)[-1] for module in profile_package.MODULES)
 
@@ -153,3 +154,27 @@ def test_load_pair_resolves_a_same_language_pair(tag: str) -> None:
 def test_load_pair_still_refuses_a_cross_language_pair_missing_a_role_fragment() -> None:
     with pytest.raises(ProfileError, match="source_rules"):
         load_pair("en", "ko")
+
+
+def test_the_japanese_profile_is_registered_by_ja_in_any_casing_with_jpn_codes() -> None:
+    profile = REGISTRY.profile("ja")
+
+    assert profile.name == "Japanese"
+    assert REGISTRY.profile("JA") is profile
+    assert profile.codes.iso_639_2b == "jpn"
+    assert profile.codes.aliases == ("jpn",)
+    assert REGISTRY.tags_for_alias("jpn") == ("ja",)
+
+
+def test_japanese_is_a_source_only_profile() -> None:
+    pair = load_pair("ja", "en")
+
+    assert "## Source language: Japanese [ja]" in compose_prompt(pair.source, pair.target)
+    for source in ("en", "ko"):
+        with pytest.raises(
+            ProfileError,
+            match=r"ja has no prompt\.target_rules, so it cannot be the target",
+        ):
+            load_pair(source, "ja")
+    same = load_pair("ja", "ja")
+    assert not same.translates

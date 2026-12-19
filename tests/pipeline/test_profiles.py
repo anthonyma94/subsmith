@@ -131,6 +131,29 @@ def test_a_line_count_in_a_cue_table_is_refused() -> None:
         )
 
 
+@pytest.mark.parametrize("marks", [(), ("..",), (" ",)])
+def test_a_clause_mark_must_be_one_non_blank_character(marks: tuple[str, ...]) -> None:
+    with pytest.raises(ValidationError, match="clause_marks"):
+        CueSettings(
+            max_chars_per_line=42,
+            max_cps=21.0,
+            min_duration_ms=800,
+            max_duration_ms=7000,
+            clause_marks=marks,
+        )
+
+
+def test_cue_settings_default_to_the_script_neutral_clause_marks() -> None:
+    cue = CueSettings(
+        max_chars_per_line=42,
+        max_cps=21.0,
+        min_duration_ms=800,
+        max_duration_ms=7000,
+    )
+
+    assert cue.clause_marks == (",", ";", ":", ".", "!", "?", "…")
+
+
 @pytest.mark.parametrize("token", ["korean", "k", "ko-KR"])
 def test_a_whisper_token_must_be_two_or_three_letters(token: str) -> None:
     with pytest.raises(ValidationError, match="whisper"):

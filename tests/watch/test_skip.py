@@ -69,6 +69,17 @@ def make_probe(*streams: Stream) -> Probe:
     return Probe(container="matroska,webm", duration_ms=120_000, streams=streams)
 
 
+def test_a_japanese_target_skips_a_video_whose_sidecar_or_track_names_the_language(
+    tmp_path: Path,
+) -> None:
+    video = make_video(tmp_path)
+    japanese = REGISTRY.profile("ja")
+    (tmp_path / "Movie.jpn.srt").write_bytes(b"")
+
+    assert decide(video, [japanese]).skip
+    assert decide(video, [japanese], probe=make_probe(make_stream(language="jpn"))).skip
+
+
 @pytest.mark.parametrize(
     "name",
     [

@@ -23,6 +23,7 @@ import subsmith.models
 from subsmith import paths as paths_module
 from subsmith.languages import REGISTRY, LanguagePair, load_pair
 from subsmith.languages.profiles import LanguageRegistry
+from subsmith.model_lock import load_source
 from subsmith.models import (
     ModelError,
     ModelSpec,
@@ -358,6 +359,20 @@ def test_a_model_pinned_in_both_variants_selects_the_one_asked_for(tmp_path: Pat
 
     assert mobile.rec.filename == "rec_0.onnx"
     assert server.rec.filename == "rec_1.onnx"
+
+
+def test_a_japanese_source_takes_multilingual_mobile_or_server_by_machine() -> None:
+    japanese = load_pair("ja", "en").source
+
+    assert japanese.onscreen.recognisers == ("multilingual_mobile", "multilingual_server")
+    mobile = plan_for_pair(load_pair("ja", "en"), server=False)
+    server = plan_for_pair(load_pair("ja", "en"), server=True)
+    assert (mobile.rec.model, mobile.rec.variant) == ("multilingual_mobile", "mobile")
+    assert (server.rec.model, server.rec.variant) == ("multilingual_server", "server")
+    source_pins = {model.model for model in load_source(REPO / "models.toml")}
+    lock_pins = {spec.model for spec in load_lock()}
+    assert {"multilingual_mobile", "multilingual_server"} <= source_pins
+    assert {"multilingual_mobile", "multilingual_server"} <= lock_pins
 
 
 def test_a_model_the_lock_does_not_pin_is_refused_by_name() -> None:

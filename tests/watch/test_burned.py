@@ -23,6 +23,7 @@ from subsmith.paths import AppPaths, app_paths
 from subsmith.pipeline.types import Probe
 from subsmith.settings import BurnedInSettings, Settings, load_settings
 from subsmith.watch.burned import (
+    BURNED_IN,
     BURNED_IN_AMBIGUOUS,
     BURNED_IN_OFF,
     BURNED_IN_UNAVAILABLE,
@@ -35,6 +36,7 @@ from subsmith.watch.loop import ChildProcess, WatchLoop
 
 KO = REGISTRY.profile("ko")
 EN = REGISTRY.profile("en")
+JA = REGISTRY.profile("ja")
 
 FRAME_WIDTH = 16
 FRAME_HEIGHT = 8
@@ -149,6 +151,26 @@ def test_a_same_script_pair_reports_burned_in_ambiguous_and_generates() -> None:
     assert not result.skip
     assert result.verdict == BURNED_IN_AMBIGUOUS
     assert BURNED_IN_AMBIGUOUS in result.lines()[0]
+    assert frames.times == []
+
+
+def test_a_japanese_source_against_an_english_target_runs_the_burned_in_check() -> None:
+    engine = FakeEngine({0: (fragment("Hello"),), 20_000: (fragment("world"),)})
+
+    result = checker(FakeFrameSource(), engine, source=JA).check("Movie.mkv", probe(), EN)
+
+    assert result.verdict == BURNED_IN
+    assert result.skip
+    assert engine.frames, "the check must sample frames instead of reporting the pair ambiguous"
+
+
+def test_a_japanese_same_language_pair_reports_burned_in_ambiguous() -> None:
+    frames = FakeFrameSource()
+
+    result = checker(frames, FakeEngine(), source=JA).check("Movie.mkv", probe(), JA)
+
+    assert not result.skip
+    assert result.verdict == BURNED_IN_AMBIGUOUS
     assert frames.times == []
 
 

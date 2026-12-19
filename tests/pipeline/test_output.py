@@ -17,9 +17,12 @@ from pathlib import Path
 
 import pytest
 
+from subsmith.languages.profiles import REGISTRY
+from subsmith.pipeline.cues import CuePolicy
 from subsmith.pipeline.output import (
     SEGMENTS_FILENAME,
     OutputError,
+    cue_fingerprint,
     first_speech_onset_ms,
     glossary_audit,
     measure_qa,
@@ -276,3 +279,18 @@ def test_segments_json_keeps_the_pass_that_produced_each_segment(tmp_path: Path)
     write_artifacts(tmp_path, segments=segments, cues=())
     records = written_records(tmp_path)
     assert [record["pass_index"] for record in records] == [PASS_ONE, PASS_TWO]
+
+
+# --- the cue fingerprint --------------------------------------------------------------
+
+
+def test_the_cue_fingerprint_changes_when_only_the_clause_marks_change() -> None:
+    """The target policy's marks are fit inputs, so a policy differing only in them
+    cannot resume from a cue table another marks set made."""
+    japanese = CuePolicy(**REGISTRY.profile("ja").cue.model_dump())
+    comma_only = replace(japanese, clause_marks=(",",))
+    translations = {segment.id: segment.text for segment in SEGMENTS}
+
+    assert cue_fingerprint(SEGMENTS, translations, japanese) != cue_fingerprint(
+        SEGMENTS, translations, comma_only
+    )

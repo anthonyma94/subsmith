@@ -16,6 +16,7 @@ import itertools
 
 import pytest
 
+from subsmith.languages.profiles import REGISTRY
 from subsmith.pipeline.cues import (
     CueDraft,
     CuePolicy,
@@ -25,6 +26,7 @@ from subsmith.pipeline.cues import (
     extend,
     fit_cues,
     merge,
+    split_candidates,
     wrap_text,
 )
 from subsmith.pipeline.types import MAX_DIALOGUE_LINES, Segment, Word
@@ -511,3 +513,61 @@ def shifted(words: tuple[Word, ...], delta_ms: int) -> tuple[Word, ...]:
     return tuple(
         word(item.text, item.start_ms + delta_ms, item.end_ms + delta_ms) for item in words
     )
+
+
+def test_the_shipped_japanese_profile_carries_its_clause_marks_in_the_cue_policy() -> None:
+    japanese = REGISTRY.profile("ja")
+    policy = CuePolicy(**japanese.cue.model_dump())
+
+    assert policy.clause_marks == ("、", "。", "！", "？")  # noqa: RUF001 - Japanese marks
+
+
+def test_a_target_without_its_own_clause_marks_uses_the_script_neutral_default() -> None:
+    english = CuePolicy(**REGISTRY.profile("en").cue.model_dump())
+
+    assert POLICY.clause_marks == (",", ";", ":", ".", "!", "?", "…")
+    assert english.clause_marks == POLICY.clause_marks
+
+
+def test_an_english_cue_does_not_offer_a_full_width_mark_as_a_clause_boundary() -> None:
+    english = CuePolicy(**REGISTRY.profile("en").cue.model_dump())
+    text = "He praised 羅生門。The book is long and old."
+    words = tuple(
+        word(token, index * 1200, index * 1200 + 1000)
+        for index, token in enumerate(text.split(" "))
+    )
+    item = build_drafts([segment(1, text, words)], {1: text})[0]
+
+    candidates = split_candidates(item, english)
+
+    assert candidates
+    assert all(item.text[boundary].isspace() for _, boundary in candidates)
+
+
+@pytest.mark.parametrize("mark", ["、", "。", "！", "？"])  # noqa: RUF001 - Japanese marks
+def test_a_long_japanese_cue_splits_at_a_japanese_clause_mark(mark: str) -> None:
+    japanese = CuePolicy(**REGISTRY.profile("ja").cue.model_dump())
+    text = f"今日はとても良い天気ですね{mark}それでは一緒に公園へ行きましょう{mark}"
+    cues_words = (
+        word("今日は", 0, 400),
+        word("とても", 420, 800),
+        word("良い", 820, 1200),
+        word("天気", 1220, 1600),
+        word("ですね", 1620, 2000),
+        word("それでは", 2420, 4000),
+        word("一緒に", 4020, 4800),
+        word("公園へ", 4820, 5800),
+        word("行き", 5820, 7000),
+        word("ましょう", 7020, 7800),
+    )
+    source = segment(1, "source", cues_words)
+    result = fit_cues([source], {1: text}, japanese)
+
+    assert len(result.cues) == 2
+    assert all(cue.duration_ms <= japanese.max_duration_ms for cue in result.cues)
+    assert [line for cue in result.cues for line in cue.lines] == [
+        f"今日はとても良い天気ですね{mark}",
+        f"それでは一緒に公園へ行きましょう{mark}",
+    ]
+    assert [adjustment.kind for adjustment in result.adjustments] == ["split"]
+    assert result.adjustments[0].cue_id == result.cues[0].id
