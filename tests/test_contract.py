@@ -816,6 +816,7 @@ def test_v010_release_header_exists_and_reads_in_the_readme_voice() -> None:
         "installation",
         "no macos build",
         "korean and english",
+        "japanese as a source",
         "no diarization",
         "no window",
     ):
