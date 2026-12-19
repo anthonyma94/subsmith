@@ -178,3 +178,20 @@ def test_japanese_is_a_source_only_profile() -> None:
             load_pair(source, "ja")
     same = load_pair("ja", "ja")
     assert not same.translates
+
+
+def test_a_detected_token_resolves_through_the_registry_when_a_profile_claims_it() -> None:
+    assert REGISTRY.tag_for_whisper("ja") == "ja"
+    assert REGISTRY.tag_for_whisper(" JA ") == "ja"
+    assert REGISTRY.tag_for_whisper("xx") is None
+
+
+def test_a_profile_whose_whisper_token_differs_from_its_tag_resolves_to_the_tag() -> None:
+    # A language can recognise under a token other than its tag; the registry answers with
+    # the shipped tag so a dropped span is named by the tag a profile is keyed by.
+    profile = make_profile("nb")
+    profile = profile.model_copy(update={"codes": Codes(whisper="no")})
+    registry = LanguageRegistry.from_profiles([profile])
+    assert registry.tag_for_whisper("no") == "nb"
+    assert registry.tag_for_whisper("nb") == "nb"
+    assert registry.tag_for_whisper("nn") is None

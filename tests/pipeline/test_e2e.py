@@ -39,6 +39,7 @@ from subsmith.languages import load_pair
 from subsmith.languages.profile import LanguagePair, PromptRules, require_role_fragments
 from subsmith.languages.profiles import REGISTRY
 from subsmith.pipeline.glossary import GLOSSARY_FILENAME, NominatedTerm
+from subsmith.pipeline.interpretation import SpeechRun
 from subsmith.pipeline.output import CUES_FILENAME, QA_FILENAME, SEGMENTS_FILENAME
 from subsmith.pipeline.protocols import TranslationRequest
 from subsmith.pipeline.run import EmptyTranscriptError, run_job
@@ -156,16 +157,23 @@ class RecordingTranscriber:
         language: str,
         hotwords: Sequence[str] = (),
         pass_index: int = 1,
+        spans: Sequence[SpeechRun] | None = None,
         on_progress: Any = None,
     ) -> list[Segment]:
         self.calls.append(
-            {"pass_index": pass_index, "hotwords": tuple(hotwords), "language": language}
+            {
+                "pass_index": pass_index,
+                "hotwords": tuple(hotwords),
+                "language": language,
+                "spans": None if spans is None else tuple(spans),
+            }
         )
         return self.inner.transcribe(
             audio_path,
             language=language,
             hotwords=hotwords,
             pass_index=pass_index,
+            spans=spans,
             on_progress=on_progress,
         )
 

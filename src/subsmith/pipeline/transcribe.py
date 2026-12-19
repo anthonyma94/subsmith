@@ -13,16 +13,21 @@ weights and passes it) and takes precedence over the model name.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, cast
 
+from subsmith.pipeline.interpretation import DETECTION_WINDOW_MS, SpeechRun
 from subsmith.pipeline.protocols import ProgressCallback
 from subsmith.pipeline.types import PASS_ONE, PASSES, FieldError, Segment, Word
 
 DEVICES: tuple[str, ...] = ("auto", "cpu", "cuda")
 CPU_COMPUTE_TYPE = "int8"
 CUDA_COMPUTE_TYPE = "float16"
+
+# The extracted audio is 16 kHz mono, and faster-whisper's language detector reads
+# float samples at that rate. One millisecond is sixteen samples.
+SAMPLE_RATE_HZ = 16_000
 
 # CTranslate2 is already parallel; more threads than this spends memory for no gain on a
 # 30 s clip, and fewer makes the CPU path needlessly slow.
@@ -82,6 +87,30 @@ def _model_class() -> Callable[..., Any]:
     return cast(Callable[..., Any], faster_whisper.WhisperModel)
 
 
+def _decode_audio(path: Path) -> Any:
+    """Read the extracted audio as 16 kHz float samples, through faster-whisper."""
+    try:
+        from faster_whisper.audio import decode_audio
+    except ImportError as error:  # pragma: no cover - the package is a hard dependency
+        raise TranscriptionError("faster-whisper is not installed") from error
+    return decode_audio(str(path), sampling_rate=SAMPLE_RATE_HZ)
+
+
+def _vad_entries(samples: Any) -> Sequence[Mapping[str, Any]]:
+    """The Silero VAD speech chunks in sample indices; the model ships in the package."""
+    try:
+        from faster_whisper.vad import get_speech_timestamps
+    except ImportError as error:  # pragma: no cover - the package is a hard dependency
+        raise TranscriptionError("faster-whisper is not installed") from error
+    try:
+        return cast(
+            Sequence[Mapping[str, Any]],
+            get_speech_timestamps(samples, sampling_rate=SAMPLE_RATE_HZ),
+        )
+    except Exception as error:
+        raise TranscriptionError(f"voice activity detection failed: {error}") from error
+
+
 class FasterWhisperTranscriber:
     """A `Transcriber` over faster-whisper, with the model loaded on first use."""
 
@@ -95,6 +124,8 @@ class FasterWhisperTranscriber:
         model_dir: Path | None = None,
         model_factory: Callable[..., Any] | None = None,
         cuda_devices: int | None = None,
+        audio_loader: Callable[[Path], Any] | None = None,
+        speech_segmenter: Callable[[Any], Sequence[Mapping[str, Any]]] | None = None,
     ) -> None:
         if not isinstance(model, str) or not model.strip():
             raise FieldError("transcriber model must be a non-blank name")
@@ -107,6 +138,10 @@ class FasterWhisperTranscriber:
         self._cpu_threads = cpu_threads
         self._model_factory = model_factory
         self._model: Any | None = None
+        self._audio_loader = audio_loader
+        self._speech_segmenter = speech_segmenter
+        self._samples_path: Path | None = None
+        self._samples: Any | None = None
 
     @property
     def device(self) -> str:
@@ -128,6 +163,55 @@ class FasterWhisperTranscriber:
             )
         return self._model
 
+    def _samples_for(self, audio_path: Path) -> Any:
+        """Decode the audio once per file: speech runs and per-run detections share it."""
+        path = Path(audio_path)
+        if self._samples_path != path or self._samples is None:
+            loader = self._audio_loader or _decode_audio
+            self._samples = loader(path)
+            self._samples_path = path
+        return self._samples
+
+    def speech_runs(self, audio_path: Path) -> tuple[SpeechRun, ...]:
+        """The speech runs Silero VAD finds in the audio, in milliseconds, time ordered.
+
+        The VAD chunks are faster-whisper's library defaults (two seconds of silence ends
+        a run, with 400 ms of padding each side), so a pause shorter than that keeps two
+        turns in one run.
+        """
+        samples = self._samples_for(audio_path)
+        segmenter = self._speech_segmenter or _vad_entries
+        runs: list[SpeechRun] = []
+        for entry in segmenter(samples):
+            start = int(entry["start"])
+            end = int(entry["end"])
+            if end <= start:
+                continue
+            runs.append(
+                SpeechRun(
+                    start_ms=round(start * 1000 / SAMPLE_RATE_HZ),
+                    end_ms=round(end * 1000 / SAMPLE_RATE_HZ),
+                )
+            )
+        return tuple(runs)
+
+    def detect_language(self, audio_path: Path, run: SpeechRun) -> str | None:
+        """The model's language token for one speech run, from its first 30 seconds.
+
+        One detection per run keeps the cost to one call per VAD run; the lane measured
+        5.0 to 6.0 s per 30 s window on CPU with eight threads.
+        """
+        samples = self._samples_for(audio_path)
+        start = round(run.start_ms * SAMPLE_RATE_HZ / 1000)
+        end = min(len(samples), round(run.end_ms * SAMPLE_RATE_HZ / 1000))
+        stop = min(end, start + round(DETECTION_WINDOW_MS * SAMPLE_RATE_HZ / 1000))
+        if stop <= start:
+            return None
+        language, _probability, _all = self._load().detect_language(audio=samples[start:stop])
+        if not isinstance(language, str) or not language.strip():
+            return None
+        return language.strip().lower()
+
     def transcribe(
         self,
         audio_path: Path,
@@ -135,31 +219,39 @@ class FasterWhisperTranscriber:
         language: str,
         hotwords: Sequence[str] = (),
         pass_index: int = PASS_ONE,
+        spans: Sequence[SpeechRun] | None = None,
         on_progress: ProgressCallback | None = None,
     ) -> list[Segment]:
         """Recognize `audio_path` once, returning word-timed segments in time order.
 
         The recognizer's own segment text is kept when present; a segment whose text is
         blank falls back to its words rather than being dropped, because the words carry
-        the boundaries the fit stage needs.
+        the boundaries the fit stage needs. `spans` restricts decoding to those runs
+        (`clip_timestamps`); recognition keeps the audio's absolute timeline either way.
         """
         if pass_index not in PASSES:
             raise FieldError(f"pass_index must be one of {PASSES}, got {pass_index!r}")
         if not isinstance(language, str) or not language.strip():
             raise FieldError("transcribe needs a language token")
         terms = tuple(term.strip() for term in hotwords if term.strip())
-        segments, _info = self._load().transcribe(
-            str(audio_path),
-            language=language.strip(),
-            beam_size=BEAM_SIZE,
-            word_timestamps=True,
+        options: dict[str, Any] = {
+            "language": language.strip(),
+            "beam_size": BEAM_SIZE,
+            "word_timestamps": True,
             # Off for the raw pass: a repeated line feeds itself back into the next window.
-            condition_on_previous_text=False,
-            hotwords=", ".join(terms) if terms else None,
+            "condition_on_previous_text": False,
+            "hotwords": ", ".join(terms) if terms else None,
             # Voice-activity detection drops non-speech before the decoder runs, so
             # a silent or music-only file cannot come back with a fabricated segment.
-            vad_filter=VAD_FILTER,
-        )
+            "vad_filter": VAD_FILTER,
+        }
+        if spans is not None:
+            # A clip list in seconds; the run boundaries came from VAD already, so the
+            # adapter's own filter is not applied a second time.
+            options["clip_timestamps"] = [
+                edge / 1000 for span in spans for edge in (span.start_ms, span.end_ms)
+            ]
+        segments, _info = self._load().transcribe(str(audio_path), **options)
         recognized: list[Segment] = []
         for raw in segments:
             segment = self._segment(raw, pass_index=pass_index, id=len(recognized) + 1)
@@ -226,6 +318,7 @@ __all__ = [
     "CUDA_COMPUTE_TYPE",
     "DEFAULT_CPU_THREADS",
     "DEVICES",
+    "SAMPLE_RATE_HZ",
     "VAD_FILTER",
     "FasterWhisperTranscriber",
     "TranscriptionError",

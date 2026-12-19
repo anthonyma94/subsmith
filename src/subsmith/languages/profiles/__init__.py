@@ -88,6 +88,22 @@ class LanguageRegistry:
         """The tags a container's language string could mean, possibly none or several."""
         return self._aliases.get(alias.strip().lower(), ())
 
+    def tag_for_whisper(self, token: str) -> str | None:
+        """The shipped tag whose recognition token `token` is, or None when none is.
+
+        The recognizer reports a language token, which is the profile's declared
+        `codes.whisper` or its language subtag; this maps it back to the tag a report
+        names, never to an alias.
+        """
+        lowered = token.strip().lower()
+        for tag in self._profiles:
+            if str(tag).lower() == lowered:
+                return str(tag)
+        for tag, profile in self._profiles.items():
+            if profile.whisper == lowered:
+                return str(tag)
+        return None
+
 
 REGISTRY = LanguageRegistry.load()
 

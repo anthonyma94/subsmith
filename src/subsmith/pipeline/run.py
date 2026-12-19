@@ -52,6 +52,12 @@ from subsmith.pipeline.glossary import (
     write_glossary,
 )
 from subsmith.pipeline.ingest import AudioFile, MediaReading, Runner, ingest, load_ingested
+from subsmith.pipeline.interpretation import (
+    DroppedSpan,
+    InterpretationError,
+    SpeechRun,
+    interpret_runs,
+)
 from subsmith.pipeline.naming import NameStyle, deliverable_stem
 from subsmith.pipeline.output import (
     CUES_FILENAME,
@@ -64,7 +70,12 @@ from subsmith.pipeline.output import (
     measure_qa,
     write_json,
 )
-from subsmith.pipeline.protocols import TermNominator, Transcriber, Translator
+from subsmith.pipeline.protocols import (
+    LanguageDetector,
+    TermNominator,
+    Transcriber,
+    Translator,
+)
 from subsmith.pipeline.qa import write_qa
 from subsmith.pipeline.srt import write_srt
 from subsmith.pipeline.translate import (
@@ -158,6 +169,7 @@ class RunResult:
     onscreen: OnscreenResult | None = None
     ass_path: Path | None = None
     work_dir: Path | None = None
+    dropped: tuple[DroppedSpan, ...] = ()
 
     @property
     def deliverables(self) -> tuple[Path, ...]:
@@ -177,6 +189,7 @@ class RunSet:
     onscreen: OnscreenResult | None
     disagreements: tuple[int, ...]
     targets: tuple[RunResult, ...]
+    dropped: tuple[DroppedSpan, ...] = ()
 
     @property
     def deliverables(self) -> tuple[Path, ...]:
@@ -204,6 +217,7 @@ class _Head:
     device: str
     model: str
     resumed: bool
+    dropped: tuple[DroppedSpan, ...] = ()
 
 
 def merge_passes(
@@ -289,6 +303,8 @@ def _head(
     onscreen: OnscreenStage | None,
     source_path: Path | None,
     reading: MediaReading | None = None,
+    detector: LanguageDetector | None = None,
+    language_tag_for: Callable[[str], str | None] | None = None,
 ) -> _Head:
     """Probe, extract, recognize twice, build the glossary and read the picture: once."""
     job_dir = job.job_dir
@@ -332,17 +348,42 @@ def _head(
     resumed = False
     segments: tuple[Segment, ...] = ()
     disagreements: tuple[int, ...] = ()
+    dropped: tuple[DroppedSpan, ...] = ()
     if reused_ingest:
         loaded = load_segments(job_dir)
         if loaded is not None and glossary_path.is_file():
             glossary, _ = _read_working_glossary(glossary_path)
             if glossary is not None:
-                segments, disagreements, glossary_warning = loaded
+                segments, disagreements, glossary_warning, dropped = loaded
                 resumed = True
     if not resumed:
         language = source.whisper
+        # Every speech run is classified against the declared source before decoding:
+        # only the runs spoken in the source language are recognized, and the rest are
+        # recorded as dropped spans. A file the detector says is entirely another
+        # language is refused here, before any recognition or deliverable.
+        spans: tuple[SpeechRun, ...] | None = None
+        if detector is not None:
+            runs = tuple(detector.speech_runs(ingested.audio.path))
+            tokens = tuple(detector.detect_language(ingested.audio.path, run) for run in runs)
+            try:
+                interpretation = interpret_runs(
+                    runs,
+                    tokens,
+                    source_language=language,
+                    tag_for=language_tag_for,
+                )
+            except InterpretationError as error:
+                raise InterpretationError(f"{job.input_path}: {error}") from error
+            dropped = interpretation.dropped
+            # With nothing dropped the whole audio is decoded exactly as before; a
+            # dropped span restricts both passes to the runs kept as the source.
+            if dropped:
+                spans = interpretation.kept
         first_pass = tuple(
-            transcriber.transcribe(ingested.audio.path, language=language, pass_index=PASS_ONE)
+            transcriber.transcribe(
+                ingested.audio.path, language=language, pass_index=PASS_ONE, spans=spans
+            )
         )
         if not first_pass:
             raise EmptyTranscriptError(
@@ -381,6 +422,7 @@ def _head(
                 language=language,
                 hotwords=glossary.hotwords,
                 pass_index=PASS_TWO,
+                spans=spans,
             )
         )
         segments, disagreements = merge_passes(first_pass, second_pass)
@@ -393,6 +435,7 @@ def _head(
                 "segments": [segment.to_dict() for segment in segments],
                 "disagreements": list(disagreements),
                 "glossary_warning": glossary_warning,
+                "dropped": [span.to_dict() for span in dropped],
             },
         )
         report("transcribe")
@@ -425,6 +468,7 @@ def _head(
         device=transcriber.device,
         model=transcriber.model,
         resumed=resumed,
+        dropped=dropped,
     )
 
 
@@ -575,6 +619,7 @@ def _tail(
         onset_ms=first_speech_onset_ms(head.audio.path),
         offset_ms=head.probe.start_offset_ms,
         glossary_warning=head.glossary_warning,
+        dropped=head.dropped,
     )
     if head.onscreen is not None:
         block = head.onscreen.qa.to_dict()
@@ -602,6 +647,7 @@ def _tail(
         onscreen=head.onscreen,
         ass_path=written.get("ass"),
         work_dir=work_dir,
+        dropped=head.dropped,
     )
 
 
@@ -628,6 +674,8 @@ def run_targets(
     on_target: Callable[[RunResult], None] | None = None,
     checkpoint: Callable[[], None] | None = None,
     reading: MediaReading | None = None,
+    detector: LanguageDetector | None = None,
+    language_tag_for: Callable[[str], str | None] | None = None,
 ) -> RunSet:
     """Run recognition once and translate, fit and write once per target.
 
@@ -678,6 +726,8 @@ def run_targets(
                 onscreen=onscreen,
                 source_path=source_path,
                 reading=reading,
+                detector=detector,
+                language_tag_for=language_tag_for,
             )
             shared = len(pairs) > 1
             results: list[RunResult] = []
@@ -717,6 +767,7 @@ def run_targets(
                 onscreen=head.onscreen,
                 disagreements=head.disagreements,
                 targets=tuple(results),
+                dropped=head.dropped,
             )
     except JobLockedError as error:
         raise JobHeldError(str(error)) from error
@@ -736,6 +787,8 @@ def run_job(
     onscreen: OnscreenStage | None = None,
     source_path: Path | None = None,
     reading: MediaReading | None = None,
+    detector: LanguageDetector | None = None,
+    language_tag_for: Callable[[str], str | None] | None = None,
 ) -> RunResult:
     """Run one job into its own directory, refusing a second live run.
 
@@ -765,6 +818,8 @@ def run_job(
                 onscreen=onscreen,
                 source_path=source_path,
                 reading=reading,
+                detector=detector,
+                language_tag_for=language_tag_for,
             )
             return _tail(
                 head,
