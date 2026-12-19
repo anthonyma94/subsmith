@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from subsmith.pipeline.cues import CuePolicy, FitResult
+from subsmith.pipeline.interpretation import DroppedSpan
 from subsmith.pipeline.types import Adjustment, Cue, FieldError, Segment
 
 QA_FILENAME = "qa.json"
@@ -155,6 +156,7 @@ def measure_qa(
     onset_ms: int | None = None,
     offset_ms: int = 0,
     glossary_warning: str = "",
+    dropped: Sequence[DroppedSpan] = (),
 ) -> dict[str, Any]:
     """Every field of the report, computed from the artifacts they describe."""
     cue_list = tuple(cues)
@@ -189,15 +191,18 @@ def measure_qa(
         "model": model,
         "source_tag": source_tag,
         "target_tag": target_tag,
+        "dropped": [span.to_dict() for span in dropped],
     }
 
 
 def load_segments(
     job_dir: str | Path,
-) -> tuple[tuple[Segment, ...], tuple[int, ...], str] | None:
+) -> tuple[tuple[Segment, ...], tuple[int, ...], str, tuple[DroppedSpan, ...]] | None:
     """Read back `segments.json`, or None when it is missing, corrupt or the wrong shape.
 
-    The third value is the glossary stage's warning, persisted so a resumed run keeps it.
+    The values past the segments are the glossary stage's warning and the interpretation
+    rule's dropped spans, both persisted so a resumed run keeps them in `qa.json` without
+    recognizing or detecting the audio again.
     """
     path = Path(job_dir) / SEGMENTS_FILENAME
     try:
@@ -208,6 +213,7 @@ def load_segments(
         "segments",
         "disagreements",
         "glossary_warning",
+        "dropped",
     }:
         return None
     raw_segments = payload.get("segments")
@@ -221,17 +227,25 @@ def load_segments(
     warning = payload.get("glossary_warning", "")
     if not isinstance(warning, str):
         return None
+    raw_dropped = payload.get("dropped")
+    if not isinstance(raw_dropped, list):
+        return None
     try:
         segments = tuple(
             Segment.from_dict(item, f"segments.json[{index}]")
             for index, item in enumerate(raw_segments)
             if isinstance(item, Mapping)
         )
+        dropped = tuple(
+            DroppedSpan.from_dict(item, f"segments.json.dropped[{index}]")
+            for index, item in enumerate(raw_dropped)
+            if isinstance(item, Mapping)
+        )
     except FieldError:
         return None
-    if len(segments) != len(raw_segments):
+    if len(segments) != len(raw_segments) or len(dropped) != len(raw_dropped):
         return None
-    return segments, tuple(raw_disagreements), warning
+    return segments, tuple(raw_disagreements), warning, dropped
 
 
 def cue_fingerprint(

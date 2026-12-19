@@ -27,7 +27,7 @@ from subsmith.model_lock import Fetcher
 from subsmith.onscreen.run import OnscreenStage
 from subsmith.paths import AppPaths, PathError, app_paths
 from subsmith.pipeline.ingest import Runner
-from subsmith.pipeline.protocols import TermNominator, Transcriber, Translator
+from subsmith.pipeline.protocols import LanguageDetector, TermNominator, Transcriber, Translator
 
 TranslatorFactory = Callable[[LanguageProfile], Translator]
 
@@ -67,6 +67,7 @@ def main(
     environ: Mapping[str, str] | None = None,
     fetcher: Fetcher | None = None,
     registry: LanguageRegistry = REGISTRY,
+    detector: LanguageDetector | None = None,
 ) -> int:
     """Run one verb. The seams exist so each verb's wiring is testable without its world."""
     arguments = list(sys.argv[1:] if argv is None else argv)
@@ -130,6 +131,7 @@ def main(
             runner=runner,
             onscreen=onscreen,
             registry=registry,
+            detector=detector,
         )
     if verb == ["watch"]:
         from subsmith.cli.watch import main as watch_main

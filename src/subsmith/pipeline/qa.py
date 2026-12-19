@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from subsmith.pipeline.interpretation import DroppedSpan
 from subsmith.pipeline.output import write_json
 from subsmith.pipeline.types import FieldError
 
@@ -164,6 +165,7 @@ QA_FIELDS: tuple[str, ...] = (
     "model",
     "source_tag",
     "target_tag",
+    "dropped",
 )
 
 OPTIONAL_QA_FIELDS: tuple[str, ...] = ("onscreen",)
@@ -192,6 +194,7 @@ class QaReport:
     model: str
     source_tag: str
     target_tag: str
+    dropped: tuple[DroppedSpan, ...] = ()
     onscreen: OnscreenReport | None = None
 
     def __post_init__(self) -> None:
@@ -215,6 +218,13 @@ class QaReport:
         _text(self.glossary_warning, "qa.glossary_warning", blank=True)
         for name in ("device", "model", "source_tag", "target_tag"):
             _text(getattr(self, name), f"qa.{name}")
+        dropped = tuple(self.dropped)
+        for index, span in enumerate(dropped):
+            if not isinstance(span, DroppedSpan):
+                raise FieldError(
+                    f"qa.dropped[{index}] must be a DroppedSpan, got {type(span).__name__}"
+                )
+        object.__setattr__(self, "dropped", dropped)
         if self.onscreen is not None and not isinstance(self.onscreen, OnscreenReport):
             raise FieldError(
                 f"qa.onscreen must be an OnscreenReport, got {type(self.onscreen).__name__}"
@@ -241,6 +251,7 @@ class QaReport:
             "model": self.model,
             "source_tag": self.source_tag,
             "target_tag": self.target_tag,
+            "dropped": [span.to_dict() for span in self.dropped],
         }
         if self.onscreen is not None:
             payload["onscreen"] = self.onscreen.to_dict()
@@ -253,6 +264,16 @@ class QaReport:
             _take(data, name, where)
         raw_onscreen = data.get("onscreen")
         onscreen: OnscreenReport | None = None
+        raw_dropped = data["dropped"]
+        if not isinstance(raw_dropped, list):
+            raise FieldError(f"{where}.dropped must be a list, got {type(raw_dropped).__name__}")
+        dropped_spans: list[DroppedSpan] = []
+        for index, item in enumerate(raw_dropped):
+            if not isinstance(item, Mapping):
+                raise FieldError(
+                    f"{where}.dropped[{index}] must be an object, got {type(item).__name__}"
+                )
+            dropped_spans.append(DroppedSpan.from_dict(item, f"{where}.dropped[{index}]"))
         if "onscreen" in data:
             if not isinstance(raw_onscreen, Mapping):
                 raise FieldError(
@@ -279,6 +300,7 @@ class QaReport:
             model=data["model"],
             source_tag=data["source_tag"],
             target_tag=data["target_tag"],
+            dropped=tuple(dropped_spans),
             onscreen=onscreen,
         )
 

@@ -36,6 +36,7 @@ from subsmith.pipeline.glossary import (
     load_glossary,
     write_glossary,
 )
+from subsmith.pipeline.interpretation import SpeechRun
 from subsmith.pipeline.output import CUES_FILENAME, QA_FILENAME, SEGMENTS_FILENAME
 from subsmith.pipeline.run import (
     Deliverables,
@@ -971,6 +972,7 @@ class GlossaryPeeker:
         language: str,
         hotwords: Sequence[str] = (),
         pass_index: int = PASS_ONE,
+        spans: Sequence[SpeechRun] | None = None,
         on_progress: Any = None,
     ) -> list[Segment]:
         self.seen.append(self.path.read_text(encoding="utf-8-sig") if self.path.is_file() else None)
@@ -979,6 +981,7 @@ class GlossaryPeeker:
             language=language,
             hotwords=hotwords,
             pass_index=pass_index,
+            spans=spans,
             on_progress=on_progress,
         )
 

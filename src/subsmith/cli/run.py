@@ -50,6 +50,7 @@ from subsmith.pipeline.ingest import (
     Runner,
     read_media,
 )
+from subsmith.pipeline.interpretation import DroppedSpan, InterpretationError
 from subsmith.pipeline.naming import Location, NameStyle, deliverable_directory
 from subsmith.pipeline.openai_client import (
     OpenAIChatClient,
@@ -58,7 +59,7 @@ from subsmith.pipeline.openai_client import (
     chat_client_from_settings,
 )
 from subsmith.pipeline.output import OutputError
-from subsmith.pipeline.protocols import TermNominator, Transcriber, Translator
+from subsmith.pipeline.protocols import LanguageDetector, TermNominator, Transcriber, Translator
 from subsmith.pipeline.run import (
     Deliverables,
     JobHeldError,
@@ -86,6 +87,7 @@ PIPELINE_ERRORS = (
     FitError,
     GlossaryError,
     TranscriptionError,
+    InterpretationError,
 )
 
 # What `output.format` selects, in the order the files are written.
@@ -238,6 +240,19 @@ class _Events:
     def wrote(self, path: Path) -> None:
         self._emit({"event": "wrote", "path": str(path)}, f"wrote {path}")
 
+    def dropped(self, spans: Sequence[DroppedSpan]) -> None:
+        """Print one line naming every span the interpretation rule kept out of the file."""
+        if not spans:
+            return
+        payload: dict[str, object] = {
+            "event": "dropped",
+            "spans": [span.to_dict() for span in spans],
+        }
+        places = ", ".join(f"{span.start_ms}-{span.end_ms} ms {span.language}" for span in spans)
+        noun = "span" if len(spans) == 1 else "spans"
+        reasons = "; ".join(sorted({span.reason for span in spans}))
+        self._emit(payload, f"dropped {len(spans)} {noun}: {places} ({reasons})")
+
     def skip(self, video: Path, matches: Sequence[Existing], *, hint: bool) -> None:
         """Report each target already carried as an embedded track, with its evidence."""
         evidence = tuple((match, match.evidence.describe(match.target)) for match in matches)
@@ -258,7 +273,7 @@ class _Events:
         for match, described in evidence:
             print(f"skip {video} {match.target.tag}: {described}{suffix}")
 
-    def _emit(self, payload: dict[str, str], human: str) -> None:
+    def _emit(self, payload: Mapping[str, object], human: str) -> None:
         if self._json_mode:
             print(json.dumps(payload, ensure_ascii=False))
             print(human, file=sys.stderr)
@@ -294,11 +309,20 @@ def _stage_printer(events: _Events, interrupts: InterruptGuard) -> StageCallback
 
 
 def _wrote_printer(events: _Events) -> Callable[[RunResult], None]:
-    """Emit one wrote event per deliverable as each target finishes."""
+    """Emit one wrote event per deliverable as each target finishes.
+
+    The dropped-span line is about the file, not a target, so it is printed once after
+    the first target's deliverables are written.
+    """
+    reported_dropped = False
 
     def report(result: RunResult) -> None:
+        nonlocal reported_dropped
         for path in result.deliverables:
             events.wrote(path)
+        if result.dropped and not reported_dropped:
+            reported_dropped = True
+            events.dropped(result.dropped)
 
     return report
 
@@ -431,11 +455,14 @@ def _execute(
     onscreen: OnscreenStage | None,
     reading: MediaReading | None,
     warn_cpu_fallback: bool = True,
+    detector: LanguageDetector | None = None,
 ) -> bool:
     """Resolve the languages, wire the stages and run one job into its deliverables.
 
     Returns whether this call printed the CPU fallback warning, so a multi-video invocation
-    can print the same one line once instead of once per video.
+    can print the same one line once instead of once per video. `detector` is the
+    interpretation seam: when omitted, the speech model this call builds is also the
+    detector; an injected transcriber answers only what it was handed.
     """
     source = registry.profile(source_tag)
     targets = [registry.profile(tag) for tag in target_tags]
@@ -444,12 +471,16 @@ def _execute(
         require_role_fragments(pair)
 
     warned = False
+    identifying: LanguageDetector | None
     if transcriber is not None:
         engine = transcriber
+        identifying = detector
     else:
         configure_model_cache(paths)
-        engine = FasterWhisperTranscriber(job.model, device=job.device)
-        if warn_cpu_fallback and job.device == "auto" and engine.device == "cpu":
+        model = FasterWhisperTranscriber(job.model, device=job.device)
+        engine = model
+        identifying = detector if detector is not None else model
+        if warn_cpu_fallback and job.device == "auto" and model.device == "cpu":
             print(CPU_FALLBACK_WARNING, file=sys.stderr)
             warned = True
     if translator_for is None and any(pair.translates for pair in pairs):
@@ -484,6 +515,8 @@ def _execute(
             on_target=_wrote_printer(events),
             checkpoint=interrupts.check,
             reading=reading,
+            detector=identifying,
+            language_tag_for=registry.tag_for_whisper,
         )
     except ProviderRefusal as refusal:
         raise ProviderRefusal(
@@ -511,6 +544,7 @@ def main(
     runner: Runner | None = None,
     onscreen: OnscreenStage | None = None,
     registry: LanguageRegistry = REGISTRY,
+    detector: LanguageDetector | None = None,
 ) -> int:
     """Run `run` and return the exit code the lane maps.
 
@@ -536,6 +570,7 @@ def main(
                 runner=runner,
                 onscreen=onscreen,
                 registry=registry,
+                detector=detector,
             )
     except KeyboardInterrupt:
         return _interrupted()
@@ -577,6 +612,7 @@ def _run(
     runner: Runner | None,
     onscreen: OnscreenStage | None,
     registry: LanguageRegistry,
+    detector: LanguageDetector | None,
 ) -> int:
     if options.job is not None and options.videos:
         raise ConfigurationError("give either a video or --job <file>, not both")
@@ -639,6 +675,7 @@ def _run(
             onscreen=onscreen,
             reading=check.reading,
             warn_cpu_fallback=not warned_cpu_fallback,
+            detector=detector,
         )
         warned_cpu_fallback = warned_cpu_fallback or printed_warning
         # The last target checkpoint ran inside the pipeline, after that target's wrote

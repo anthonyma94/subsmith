@@ -11,6 +11,7 @@ import pytest
 
 from subsmith.languages import load_pair
 from subsmith.onscreen import OnscreenStage
+from subsmith.pipeline.interpretation import DroppedSpan
 from subsmith.pipeline.output import measure_qa
 from subsmith.pipeline.qa import OnscreenReport, QaReport
 from subsmith.pipeline.run import run_job
@@ -38,6 +39,7 @@ REPORT_FIELDS = (
     "model",
     "source_tag",
     "target_tag",
+    "dropped",
     "onscreen",
 )
 
@@ -202,3 +204,38 @@ def test_the_schema_refuses_an_onscreen_block_that_is_not_an_object(block: objec
 def test_onscreen_from_dict_refuses_a_non_mapping() -> None:
     with pytest.raises(FieldError, match=r"onscreen must be an object"):
         OnscreenReport.from_dict(5)  # type: ignore[arg-type]
+
+
+def test_qa_json_reports_an_empty_dropped_list_when_a_file_carries_one_language() -> None:
+    report = measure_qa([], (), device="cpu", model="tiny", source_tag="ko", target_tag="en")
+    assert report["dropped"] == []
+    assert QaReport.from_dict(report).to_dict() == report
+
+
+def test_qa_json_reports_each_dropped_span_under_dropped_and_round_trips() -> None:
+    spans = (DroppedSpan(10_000, 19_000, "ja"), DroppedSpan(20_000, 25_000, "unknown"))
+    report = measure_qa(
+        [], (), device="cpu", model="tiny", source_tag="ko", target_tag="en", dropped=spans
+    )
+    assert report["dropped"] == [span.to_dict() for span in spans]
+    assert QaReport.from_dict(report).to_dict() == report
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("not a list", "qa.dropped"),
+        ([None], "qa.dropped"),
+        ([{"start_ms": 0, "end_ms": 10, "language": "ja"}], "reason"),
+        (
+            [{"start_ms": 0, "end_ms": 10, "language": "ja", "reason": "x", "extra": 1}],
+            "unknown field",
+        ),
+        ([{"start_ms": 10, "end_ms": 10, "language": "ja", "reason": "x"}], "dropped"),
+        ([{"start_ms": 0, "end_ms": 10, "language": "", "reason": "x"}], "dropped.language"),
+    ],
+)
+def test_the_schema_refuses_a_malformed_dropped_span(value: object, expected: str) -> None:
+    report = measure_qa([], (), device="cpu", model="tiny", source_tag="ko", target_tag="en")
+    with pytest.raises(FieldError, match=expected):
+        QaReport.from_dict({**report, "dropped": value})

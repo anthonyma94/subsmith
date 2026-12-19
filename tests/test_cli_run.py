@@ -43,11 +43,21 @@ from subsmith.onscreen import OnscreenStage
 from subsmith.paths import JobLock
 from subsmith.pipeline.glossary import NominatedTerm
 from subsmith.pipeline.ingest import CommandResult, probe_media
+from subsmith.pipeline.interpretation import SpeechRun
 from subsmith.pipeline.protocols import ProgressCallback
 from subsmith.pipeline.translate import ProviderRefusal
-from subsmith.pipeline.types import PASS_ONE, PASS_TWO, EngineName, JobConfig, Segment
+from subsmith.pipeline.types import PASS_ONE, PASS_TWO, EngineName, JobConfig, Segment, Word
 from subsmith.watch.skip import decide
-from tests.fakes import FakeMediaRunner, FakeNominator, FakeTranscriber, FakeTranslator
+from tests.fakes import (
+    GOLDEN_SEGMENTS,
+    DetectingFakeTranscriber,
+    FakeLanguageDetector,
+    FakeMediaRunner,
+    FakeNominator,
+    FakeTranscriber,
+    FakeTranslator,
+    RunDetection,
+)
 from tests.onscreen.fakes import FakeEngine, FakeFrameSource, fragment
 
 # A complete settings file: the translate table is what a run reads once at start, and the
@@ -953,6 +963,7 @@ def test_one_sigint_finishes_the_stage_and_exits_130_with_a_resumable_job_direct
             language: str,
             hotwords: Sequence[str] = (),
             pass_index: int = PASS_ONE,
+            spans: Sequence[SpeechRun] | None = None,
             on_progress: ProgressCallback | None = None,
         ) -> list[Segment]:
             if pass_index == PASS_ONE:
@@ -962,6 +973,7 @@ def test_one_sigint_finishes_the_stage_and_exits_130_with_a_resumable_job_direct
                 language=language,
                 hotwords=hotwords,
                 pass_index=pass_index,
+                spans=spans,
                 on_progress=on_progress,
             )
 
@@ -1012,6 +1024,7 @@ def test_a_sigint_during_the_glossary_pass_keeps_segments_json_and_exits_130(
             language: str,
             hotwords: Sequence[str] = (),
             pass_index: int = PASS_ONE,
+            spans: Sequence[SpeechRun] | None = None,
             on_progress: ProgressCallback | None = None,
         ) -> list[Segment]:
             if pass_index == PASS_TWO:
@@ -1021,6 +1034,7 @@ def test_a_sigint_during_the_glossary_pass_keeps_segments_json_and_exits_130(
                 language=language,
                 hotwords=hotwords,
                 pass_index=pass_index,
+                spans=spans,
                 on_progress=on_progress,
             )
 
@@ -1135,6 +1149,7 @@ def test_a_second_sigint_exits_without_waiting_for_the_stage(
             language: str,
             hotwords: Sequence[str] = (),
             pass_index: int = PASS_ONE,
+            spans: Sequence[SpeechRun] | None = None,
             on_progress: ProgressCallback | None = None,
         ) -> list[Segment]:
             entered.set()
@@ -1145,6 +1160,7 @@ def test_a_second_sigint_exits_without_waiting_for_the_stage(
                 language=language,
                 hotwords=hotwords,
                 pass_index=pass_index,
+                spans=spans,
                 on_progress=on_progress,
             )
 
@@ -1952,3 +1968,164 @@ def test_a_cross_language_run_still_refuses_a_blank_translation_key(
     assert code == 2
     assert "api_key must not be blank" in err
     assert not (video.parent / "input.en.srt").exists()
+
+
+# --- interpretation: dropped spans and the interpreter-only refusal ---------------------
+
+# An interpreter speaking Japanese after a Korean speaker; the fake transcriber returns
+# both languages' segments unless the job restricts decoding to the speaker's run.
+INTERPRETER_SEGMENT = Segment(
+    id=99,
+    start_ms=10_000,
+    end_ms=11_000,
+    text="通訳の文です",
+    words=(
+        Word(text="通訳の", start_ms=10_000, end_ms=10_500),
+        Word(text="文です", start_ms=10_500, end_ms=11_000),
+    ),
+)
+
+INTERPRETED_RUNS = (
+    RunDetection(SpeechRun(0, 9_000), "ko"),
+    RunDetection(SpeechRun(10_000, 19_000), "ja"),
+)
+
+# Every segment the fake recognizer can return for the interpreted clip.
+INTERPRETED_SEGMENTS = (*GOLDEN_SEGMENTS, INTERPRETER_SEGMENT)
+
+
+def test_a_run_that_drops_interpreter_spans_prints_one_line_naming_them(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    transcriber = FakeTranscriber(INTERPRETED_SEGMENTS)
+    detector = FakeLanguageDetector(INTERPRETED_RUNS)
+
+    code, out, err = run_cli(
+        home,
+        [str(video), "--source", "ko"],
+        capsys,
+        transcriber=transcriber,
+        detector=detector,
+    )
+
+    assert code == 0, err
+    dropped_lines = [line for line in out.splitlines() if "dropped" in line]
+    assert dropped_lines == ["dropped 1 span: 10000-19000 ms ja (not the declared source language)"]
+    srt = (tmp_path / "input.en.srt").read_text(encoding="utf-8")
+    assert "通訳の文です" not in srt
+    job_dir = next(path for path in (tmp_path / "jobs").iterdir() if path.is_dir())
+    qa = json.loads((job_dir / "qa.json").read_text(encoding="utf-8"))
+    assert qa["dropped"] == [
+        {
+            "start_ms": 10_000,
+            "end_ms": 19_000,
+            "language": "ja",
+            "reason": "not the declared source language",
+        }
+    ]
+
+
+def test_a_json_run_emits_one_dropped_event_and_keeps_the_human_line_on_stderr(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+
+    code, out, err = run_cli(
+        home,
+        [str(video), "--source", "ko", "--json"],
+        capsys,
+        transcriber=FakeTranscriber(INTERPRETED_SEGMENTS),
+        detector=FakeLanguageDetector(INTERPRETED_RUNS),
+    )
+
+    assert code == 0, err
+    events = [json.loads(line) for line in out.splitlines()]
+    dropped = [event for event in events if event.get("event") == "dropped"]
+    assert dropped == [
+        {
+            "event": "dropped",
+            "spans": [
+                {
+                    "start_ms": 10_000,
+                    "end_ms": 19_000,
+                    "language": "ja",
+                    "reason": "not the declared source language",
+                }
+            ],
+        }
+    ]
+    assert "dropped 1 span: 10000-19000 ms ja" in err
+
+
+def test_a_file_whose_only_speech_is_the_interpreters_exits_1_naming_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    transcriber = FakeTranscriber((INTERPRETER_SEGMENT,))
+    detector = FakeLanguageDetector((RunDetection(SpeechRun(10_000, 19_000), "ja"),))
+
+    code, out, err = run_cli(
+        home,
+        [str(video), "--source", "ko"],
+        capsys,
+        transcriber=transcriber,
+        detector=detector,
+    )
+
+    assert code == 1
+    assert "ja" in err
+    assert "not the declared source" in err
+    assert "Traceback" not in err
+    assert "wrote" not in out
+    assert transcriber.calls == []
+    assert list(tmp_path.glob("*.srt")) == []
+    assert list(tmp_path.glob("*.ass")) == []
+    job_dir = next(path for path in (tmp_path / "jobs").iterdir() if path.is_dir())
+    for name in ("segments.json", "cues.json", "qa.json", "translated.json"):
+        assert not (job_dir / name).exists(), name
+
+
+def test_the_cli_wires_the_speech_model_it_builds_as_its_language_detector(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    fake = DetectingFakeTranscriber(INTERPRETED_RUNS, INTERPRETED_SEGMENTS)
+    built: list[tuple[str, str]] = []
+
+    def build(model: str, *, device: str) -> DetectingFakeTranscriber:
+        built.append((model, device))
+        return fake
+
+    monkeypatch.setattr(subsmith.cli.run, "FasterWhisperTranscriber", build)
+
+    code = main(
+        [
+            "--home",
+            str(home),
+            "run",
+            str(video),
+            "--source",
+            "ko",
+            "--job-dir",
+            str(tmp_path / "job"),
+        ],
+        runner=FakeMediaRunner(),
+        translator_for=lambda target: FakeTranslator(),
+        onscreen=OnscreenStage(engine=EngineName.OFF),
+    )
+    captured = capsys.readouterr()
+
+    assert code == 0, captured.err
+    assert built == [("tiny", "cpu")]
+    assert fake.run_calls == [tmp_path / "job" / "audio.wav"]
+    assert [run for _, run in fake.detect_calls] == [
+        SpeechRun(0, 9_000),
+        SpeechRun(10_000, 19_000),
+    ]
+    assert "dropped 1 span: 10000-19000 ms ja" in captured.out
+    assert "通訳の文です" not in (tmp_path / "input.en.srt").read_text(encoding="utf-8")
