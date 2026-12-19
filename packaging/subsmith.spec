@@ -7,6 +7,7 @@ ffmpeg and ffprobe from SUBSMITH_FFMPEG_DIR (default packaging/ffmpeg/bin) and e
 every Qt module, because v1 has no window.
 """
 
+import importlib.util
 import os
 import sys
 from pathlib import Path
@@ -17,6 +18,14 @@ from bundle_layout import CONTENTS_DIRECTORY
 
 FFMPEG_DIR = Path(os.environ.get("SUBSMITH_FFMPEG_DIR", str(ROOT / "packaging" / "ffmpeg" / "bin")))
 
+# faster-whisper loads its Silero VAD model from the `assets` directory beside its modules
+# (`faster_whisper.utils.get_assets_path`), so the packaged CLI needs that data inside the
+# bundle or voice-activity detection fails with NO_SUCHFILE on the first fresh job.
+FASTER_WHISPER = importlib.util.find_spec("faster_whisper")
+if FASTER_WHISPER is None or FASTER_WHISPER.origin is None:
+    raise RuntimeError("faster_whisper is not installed; install the project before building")
+FASTER_WHISPER_ASSETS = Path(FASTER_WHISPER.origin).resolve().parent / "assets"
+
 ffmpeg_binaries = [
     (str(path), ".") for path in sorted(FFMPEG_DIR.glob("*")) if path.is_file()
 ]
@@ -25,7 +34,10 @@ a = Analysis(
     [str(ROOT / "packaging" / "entry.py")],
     pathex=[str(ROOT / "src")],
     binaries=ffmpeg_binaries,
-    datas=[(str(ROOT / "models.lock"), "subsmith")],
+    datas=[
+        (str(ROOT / "models.lock"), "subsmith"),
+        (str(FASTER_WHISPER_ASSETS), "faster_whisper/assets"),
+    ],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

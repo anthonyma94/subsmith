@@ -33,6 +33,7 @@ from subsmith.cli import main
 from subsmith.onscreen import OnscreenStage
 from subsmith.pipeline import atomic as atomic_module
 from subsmith.pipeline import transcribe as transcribe_module
+from subsmith.pipeline.output import load_segments
 from subsmith.pipeline.types import EngineName
 from tests.fakes import FakeMediaRunner, FakeNominator, FakeTranscriber, FakeTranslator
 
@@ -360,6 +361,42 @@ def test_archive_smoke_removes_every_python_from_the_artifact_path(
     assert scrubbed == str(other_bin)
 
 
+def installed_faster_whisper_assets() -> Path:
+    """The assets directory inside the installed faster-whisper package."""
+    spec = importlib.util.find_spec("faster_whisper")
+    assert spec is not None and spec.origin is not None
+    return Path(spec.origin).resolve().parent / "assets"
+
+
+def test_archive_smoke_fixture_segments_are_accepted_by_the_loader(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The packaged smoke resumes from saved segments, so its fixture has to load."""
+    module = archive_smoke_module(monkeypatch)
+    module.write_fixture(tmp_path)
+
+    loaded = load_segments(tmp_path / "job")
+
+    assert loaded is not None
+    segments, disagreements, warning, dropped = loaded
+    assert [segment.text for segment in segments] == [module.SEGMENT_TEXT]
+    assert (disagreements, warning, dropped) == ((), "", ())
+
+
+def test_desktop_archive_bundles_the_faster_whisper_voice_activity_asset(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A fresh packaged run loads Silero VAD from the bundle, so the asset ships."""
+    calls = run_spec(monkeypatch, tmp_path)
+
+    datas = call_kwargs(calls, "Analysis")["datas"]
+    assets = installed_faster_whisper_assets()
+
+    bundled = [entry for entry in datas if entry[1].startswith("faster_whisper")]
+    assert bundled == [(str(assets), "faster_whisper/assets")]
+    assert (assets / "silero_vad_v6.onnx").is_file()
+
+
 @pytest.mark.slow
 def test_desktop_archive_runs_the_extracted_binary_with_no_python_installed() -> None:
     """Build the host archive, extract it and run it with Python scrubbed from PATH."""
@@ -440,7 +477,7 @@ def test_desktop_archive_is_onedir_and_bundles_ffmpeg_without_qt(
     args, analysis_args = calls["Analysis"][-1]
     assert Path(args[0][0]) == ROOT / "packaging" / "entry.py"
     assert str(ROOT / "src") in analysis["pathex"]
-    assert analysis["datas"] == [(str(ROOT / "models.lock"), "subsmith")]
+    assert analysis["datas"][0] == (str(ROOT / "models.lock"), "subsmith")
     binary_names = sorted(Path(source).name for source, _ in analysis["binaries"])
     assert binary_names == ["ffmpeg", "ffprobe"]
     excludes = set(analysis["excludes"])
