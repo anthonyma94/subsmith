@@ -1180,6 +1180,63 @@ def test_the_fit_stage_reads_the_cue_numbers_from_the_settings_object(
     assert all(2000 <= duration <= 2500 for duration in durations), durations
 
 
+def test_a_resumed_japanese_job_refits_when_the_settings_change_only_the_clause_marks(
+    source: Path, tmp_path: Path
+) -> None:
+    """The marks are part of the cue policy a resumed run fits against, so changing
+    only them reruns fit instead of delivering the split the old marks made."""
+    base = '[translate]\nbase_url = "https://x.test/v1"\nmodel = "m"\n'
+    first_settings = tmp_path / "first.toml"
+    first_settings.write_text(base, encoding="utf-8")
+    second_settings = tmp_path / "second.toml"
+    second_settings.write_text(
+        base + '\n[language.ja.cue]\nclause_marks = [","]\n', encoding="utf-8"
+    )
+    text = "今日はとても良い天気ですね。それでは一緒に公園へ行きましょう。"
+    segments = (
+        Segment(
+            id=1,
+            start_ms=0,
+            end_ms=7800,
+            text=text,
+            words=(
+                Word(text="今日は", start_ms=0, end_ms=400),
+                Word(text="とても", start_ms=420, end_ms=800),
+                Word(text="良い", start_ms=820, end_ms=1200),
+                Word(text="天気", start_ms=1220, end_ms=1600),
+                Word(text="ですね", start_ms=1620, end_ms=2000),
+                Word(text="それでは", start_ms=2420, end_ms=4000),
+                Word(text="一緒に", start_ms=4020, end_ms=4800),
+                Word(text="公園へ", start_ms=4820, end_ms=5800),
+                Word(text="行き", start_ms=5820, end_ms=7000),
+                Word(text="ましょう", start_ms=7020, end_ms=7800),
+            ),
+        ),
+    )
+    job = make_job(source, tmp_path, source_lang="ja", target_lang="ja", overwrite=True)
+    first, first_stages = run(
+        job,
+        segments=segments,
+        pair=load_pair("ja", "ja"),
+        cue=load_settings(first_settings).cue_for("ja"),
+    )
+    assert first.srt_path is not None
+    first_srt = first.srt_path.read_text(encoding="utf-8")
+    second, second_stages = run(
+        job,
+        segments=segments,
+        pair=load_pair("ja", "ja"),
+        cue=load_settings(second_settings).cue_for("ja"),
+    )
+
+    assert "fit" in first_stages
+    assert len(first.fit.cues) == 2
+    assert second_stages == ["fit", "write"]
+    assert len(second.fit.cues) == 1
+    assert second.srt_path is not None
+    assert second.srt_path.read_text(encoding="utf-8") != first_srt
+
+
 def test_the_cue_policy_a_job_uses_is_the_target_s(source: Path, tmp_path: Path) -> None:
     """Source and target disagree, and the output language's numbers are the ones applied."""
     shipped = load_pair("ko", "en")
