@@ -206,6 +206,18 @@ it, so the same sentence is not carried twice, once as speech and once as an on-
 
 Where: `src/subsmith/onscreen/classify.py`
 
+## dropped span
+
+A speech span kept out of the subtitle file because its detected language is not the
+declared source. It is recorded in `qa.json` under `dropped` with its start and end in
+milliseconds, its language (the shipped profile's tag when the detector's token resolves
+through the registry, the raw token when no profile claims it, or `unknown`), and the
+reason. `segments.json` carries the same list so a resumed run keeps it without detecting
+the audio again.
+
+Where: `src/subsmith/pipeline/interpretation.py` (`DroppedSpan`, `interpret_runs`),
+`src/subsmith/pipeline/output.py` (`load_segments`), `src/subsmith/pipeline/qa.py`
+
 ## event stream
 
 The lines a run writes as its stages and deliverables complete: `<stage>: ok` per stage and
@@ -308,6 +320,19 @@ present. A path that is not a directory, or a directory that cannot be listed, e
 one error line; a missing or invalid artifact is a reported finding with exit 0.
 
 Where: `src/subsmith/cli/inspect.py` (`inspect_job`, `Check`)
+
+## interpretation
+
+A file in which a speaker and an interpreter repeat the same words in another language. A
+run keeps the speech runs detected as the declared source and drops every other span, even
+one in the target language; a file whose only speech is not the source is refused with
+exit 1 naming the detected language and writes no subtitle file, and a single-language
+file decodes the whole audio as before. The speech model finds the runs with voice-activity
+detection and reads one language per run from its first thirty seconds.
+
+Where: `src/subsmith/pipeline/interpretation.py` (`interpret_runs`, `SpeechRun`),
+`src/subsmith/pipeline/transcribe.py` (`FasterWhisperTranscriber`),
+`src/subsmith/pipeline/run.py` (`_head`)
 
 ## job
 
@@ -509,7 +534,8 @@ The report a run leaves behind: cue count, covered duration, reading speed, long
 overlap count, the furthest cue-to-word delta, trim and condense counts, glossary warnings,
 the audio onset against the first cue, the count of untranslated ids (the ids stay in
 `translated.json`), pass disagreements, the container offset, the device and model that ran,
-the resolved source and target tags, and the on-screen block when the job ran that stage.
+the resolved source and target tags, the dropped spans the interpretation rule kept out of
+the subtitle file, and the on-screen block when the job ran that stage.
 The cue measurements are recomputed from the finished cues and the recognized words; the
 untranslated count is what the translate stage recorded, the disagreements are what the
 pass merge recorded, the onset is measured from the audio, and the offset, device, model
@@ -589,12 +615,13 @@ machine settings, `probe.json`'s recorded source identity (size, modification ti
 and audio stream duration) matches the input, and the artifact's fingerprint matches the
 glossary, context and cue policy it was made from. The WAV must hold every frame its header
 declares and match the probed audio duration, and `segments.json` carries the glossary
-warning so a resumed run keeps it in `qa.json`. The write stage still runs so its overwrite
-contract holds and `qa.json` stays current, and the on-screen stage still runs because
-`onscreen.json` does not carry its QA block; any mismatch starts the stages over. When
-ingest has to run again, the old `segments.json` is removed before recognition begins, so a
-failed, interrupted or killed recognition cannot leave segments from the previous input
-beside the new `probe.json` and `audio.wav`.
+warning so a resumed run keeps it in `qa.json`, and the dropped spans the interpretation
+rule recorded, so a resumed run keeps them there too. The write stage still runs so its
+overwrite contract holds and `qa.json` stays current, and the on-screen stage still runs
+because `onscreen.json` does not carry its QA block; any mismatch starts the stages over.
+When ingest has to run again, the old `segments.json` is removed before recognition begins,
+so a failed, interrupted or killed recognition cannot leave segments from the previous
+input beside the new `probe.json` and `audio.wav`.
 
 Where: `src/subsmith/pipeline/run.py` (`_same_job_snapshot`, `_head`, `_tail`),
 `src/subsmith/pipeline/ingest.py` (`load_ingested`), `src/subsmith/pipeline/output.py`
@@ -622,9 +649,12 @@ terminal whether to generate anyway (Enter or `n` declines with exit 0, one skip
 no extraction) and generating without asking under `--regenerate`. Without a terminal, or
 under `--json`, it does not generate by default and its event names `--regenerate`; a skip
 on one video leaves the rest of a multi-video invocation to run, and the probe taken for the
-verdict is the one extraction reuses. `--json` makes stdout one JSON object per event with
-human lines on stderr; one SIGINT stops the run after the stage it is in and exits 130, and
-a second SIGINT ends it at once.
+verdict is the one extraction reuses. On interpreted audio it prints one line naming each
+span kept out of the file and writes only the declared source's cues; a file whose only
+speech is the interpreter's exits 1 naming the detected language and writes no subtitle.
+`--json` makes stdout one JSON object per event with human lines on stderr (`dropped`
+carries the dropped spans); one SIGINT stops the run after the stage it is in and exits
+130, and a second SIGINT ends it at once.
 
 Where: `src/subsmith/cli/run.py` (`main`, `_embedded_matches`),
 `src/subsmith/cli/__init__.py`
@@ -674,8 +704,9 @@ Where: `src/subsmith/pipeline/types.py` (`Segment`)
 
 ## segments.json
 
-The recognized segments the run kept after merging the two passes. It is job state for
-resume and for the QA numbers, never a deliverable.
+The recognized segments the run kept after merging the two passes, with the dropped spans
+the interpretation rule kept out of the subtitle file. It is job state for resume and for
+the QA numbers, never a deliverable.
 
 Where: `src/subsmith/pipeline/output.py`
 
@@ -718,6 +749,15 @@ verdict to ingest instead of probing the input a second time.
 Where: `src/subsmith/watch/skip.py` (`decide`, `Decision`),
 `src/subsmith/pipeline/ingest.py` (`MediaReading`, `read_media`), `src/subsmith/cli/run.py`
 (`_embedded_matches`)
+
+## speech run
+
+One stretch of speech the voice-activity detector finds in the audio, in milliseconds on
+the audio timeline. The interpretation rule reads one detected language per run and
+decodes only the runs whose language is the declared source.
+
+Where: `src/subsmith/pipeline/interpretation.py` (`SpeechRun`),
+`src/subsmith/pipeline/transcribe.py`
 
 ## SRT
 

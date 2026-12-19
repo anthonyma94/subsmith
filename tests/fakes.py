@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from subsmith.pipeline.glossary import NominatedTerm, NominatorError
+from subsmith.pipeline.interpretation import SpeechRun
 from subsmith.pipeline.protocols import ProgressCallback, TranslationRequest
 from subsmith.pipeline.types import PASS_ONE, PASS_TWO, PASSES, FieldError, Segment, Word
 
@@ -96,6 +97,35 @@ class TranscribeCall:
     language: str
     hotwords: tuple[str, ...]
     pass_index: int
+    spans: tuple[SpeechRun, ...] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RunDetection:
+    """One canned speech run and the language token the fake detector reports for it."""
+
+    run: SpeechRun
+    language: str | None
+
+
+class FakeLanguageDetector:
+    """Reports canned speech runs and their languages, and records every call."""
+
+    def __init__(self, detections: Sequence[RunDetection] = ()) -> None:
+        self._detections = tuple(detections)
+        self.run_calls: list[Path] = []
+        self.detect_calls: list[tuple[Path, SpeechRun]] = []
+
+    def speech_runs(self, audio_path: Path) -> list[SpeechRun]:
+        self.run_calls.append(Path(audio_path))
+        return [detection.run for detection in self._detections]
+
+    def detect_language(self, audio_path: Path, run: SpeechRun) -> str | None:
+        self.detect_calls.append((Path(audio_path), run))
+        for detection in self._detections:
+            if detection.run == run:
+                return detection.language
+        raise FieldError(f"the fake detector was asked about an unlisted run {run!r}")
 
 
 class FakeTranscriber:
@@ -136,6 +166,7 @@ class FakeTranscriber:
         language: str,
         hotwords: Sequence[str] = (),
         pass_index: int = PASS_ONE,
+        spans: Sequence[SpeechRun] | None = None,
         on_progress: ProgressCallback | None = None,
     ) -> list[Segment]:
         if pass_index not in PASSES:
@@ -148,16 +179,45 @@ class FakeTranscriber:
                 language=language,
                 hotwords=tuple(hotwords),
                 pass_index=pass_index,
+                spans=None if spans is None else tuple(spans),
             )
         )
         if pass_index == PASS_TWO and self._segments_pass_two is not None:
             source = self._segments_pass_two
         else:
             source = self._segments
-        segments = [replace(segment, pass_index=pass_index) for segment in source]
+        if spans is None:
+            segments = [replace(segment, pass_index=pass_index) for segment in source]
+        else:
+            chosen = tuple(
+                segment
+                for segment in source
+                if any(
+                    segment.start_ms < span.end_ms and segment.end_ms > span.start_ms
+                    for span in spans
+                )
+            )
+            segments = [
+                replace(segment, id=index, pass_index=pass_index)
+                for index, segment in enumerate(chosen, start=1)
+            ]
         if on_progress is not None and self._report_progress:
             on_progress(len(segments), len(segments))
         return segments
+
+
+class DetectingFakeTranscriber(FakeTranscriber, FakeLanguageDetector):
+    """One fake that is both the speech seam and the detector, as the shipped adapter is."""
+
+    def __init__(
+        self,
+        detections: Sequence[RunDetection] = (),
+        segments: Sequence[Segment] = GOLDEN_SEGMENTS,
+        *,
+        segments_pass_two: Sequence[Segment] | None = None,
+    ) -> None:
+        FakeTranscriber.__init__(self, segments, segments_pass_two=segments_pass_two)
+        FakeLanguageDetector.__init__(self, detections)
 
 
 class FakeNominator:

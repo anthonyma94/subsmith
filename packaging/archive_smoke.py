@@ -34,6 +34,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, ClassVar
 
+from bundle_layout import CONTENTS_DIRECTORY
+
 ROOT = Path(__file__).resolve().parents[1]
 LINUX_ARCHIVE = "subsmith-linux-x64.tar.gz"
 WINDOWS_ARCHIVE = "subsmith-windows-x64.zip"
@@ -247,6 +249,7 @@ def write_fixture(work: Path) -> tuple[Path, Path]:
         ],
         "disagreements": [],
         "glossary_warning": "",
+        "dropped": [],
     }
     (job_dir / "segments.json").write_text(json.dumps(segments), encoding="utf-8")
     (job_dir / "glossary.tsv").write_text("source_term\ttarget_term\tnote\n", encoding="utf-8-sig")
@@ -360,7 +363,17 @@ def artifact_environment(work: Path, stubs: Path) -> tuple[dict[str, str], Path]
     return env, config_root
 
 
+def verify_bundled_vad_asset(binary: Path) -> None:
+    """The packaged CLI loads Silero VAD from the bundle, so the archive must carry it."""
+    asset = (
+        binary.parent / CONTENTS_DIRECTORY / "faster_whisper" / "assets" / "silero_vad_v6.onnx"
+    )
+    if not asset.is_file():
+        raise AssertionError(f"the archive does not carry the Silero VAD asset at {asset}")
+
+
 def smoke(binary: Path, work: Path) -> None:
+    verify_bundled_vad_asset(binary)
     stubs = work / "ffmpeg-bin"
     env, config_root = artifact_environment(work, stubs)
     video, job_file = write_fixture(work)

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Protocol
 
 from subsmith.pipeline.glossary import NominatedTerm
+from subsmith.pipeline.interpretation import SpeechRun
 from subsmith.pipeline.types import PASS_ONE, PASS_TWO, FieldError, Segment
 
 # current, total. The worker turns these into JSON-line progress events.
@@ -113,13 +114,27 @@ class Transcriber(Protocol):
         language: str,
         hotwords: Sequence[str] = (),
         pass_index: int = PASS_ONE,
+        spans: Sequence[SpeechRun] | None = None,
         on_progress: ProgressCallback | None = None,
     ) -> list[Segment]:
         """Recognize `audio_path` once and return segments carrying word times.
 
         `pass_index` labels which pass produced the output: `PASS_ONE` is raw,
-        `PASS_TWO` runs with `hotwords` from the glossary.
+        `PASS_TWO` runs with `hotwords` from the glossary. `spans` restricts decoding
+        to those speech runs on the audio timeline; `None` decodes the whole audio.
         """
+        ...
+
+
+class LanguageDetector(Protocol):
+    """Which language each speech run is spoken in, behind the same seam as speech."""
+
+    def speech_runs(self, audio_path: Path) -> Sequence[SpeechRun]:
+        """The speech runs in `audio_path`, on the audio timeline, in time order."""
+        ...
+
+    def detect_language(self, audio_path: Path, run: SpeechRun) -> str | None:
+        """The recognizer's language token for one speech run, or None when it cannot say."""
         ...
 
 
@@ -158,6 +173,7 @@ class TermNominator(Protocol):
 __all__ = [
     "PASS_ONE",
     "PASS_TWO",
+    "LanguageDetector",
     "ProgressCallback",
     "TermNominator",
     "Transcriber",
