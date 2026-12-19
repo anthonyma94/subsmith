@@ -1,7 +1,13 @@
 """Japanese: the source profile for speech subtitled into English or Japanese itself."""
 
 from subsmith.languages.attribution import WordAttribution
-from subsmith.languages.profile import Codes, LanguageProfile, OnscreenOcr, PromptRules
+from subsmith.languages.profile import (
+    Codes,
+    CueSettings,
+    LanguageProfile,
+    OnscreenOcr,
+    PromptRules,
+)
 from subsmith.languages.profiles._defaults import CUE_DEFAULTS, LATIN_CREDIT_WORDS
 from subsmith.languages.script import JAPANESE
 from subsmith.languages.tags import Tag
@@ -31,11 +37,23 @@ JAPANESE_CREDIT_WORDS: tuple[str, ...] = (
 # (`提供なし`) is still a caption: the tail is the label's last word, not any word.
 JAPANESE_SPACE_SEPARATED: tuple[str, ...] = ("提供",)
 
+# The marks that end a clause in Japanese text: the ideographic comma and full stop and
+# the full-width exclamation and question marks. Japanese writes no spaces between words,
+# so a long cue splits at these marks.
+JAPANESE_CLAUSE_MARKS: tuple[str, ...] = (
+    "、",
+    "。",
+    "！",  # noqa: RUF001 - the full-width mark is the data
+    "？",  # noqa: RUF001 - the full-width mark is the data
+)
+
 PROFILE = LanguageProfile(
     tag=Tag("ja"),
     name="Japanese",
     prompt=PromptRules(source_rules=SOURCE_RULES),
-    cue=CUE_DEFAULTS,
+    cue=CueSettings.model_validate(
+        {**CUE_DEFAULTS.model_dump(), "clause_marks": JAPANESE_CLAUSE_MARKS}
+    ),
     codes=Codes(aliases=("jpn",), iso_639_2b="jpn"),
     script=JAPANESE,
     attribution=WordAttribution(
@@ -48,4 +66,10 @@ PROFILE = LanguageProfile(
     onscreen=OnscreenOcr(recognisers=("multilingual_mobile", "multilingual_server")),
 )
 
-__all__ = ["JAPANESE_CREDIT_WORDS", "JAPANESE_SPACE_SEPARATED", "PROFILE", "SOURCE_RULES"]
+__all__ = [
+    "JAPANESE_CLAUSE_MARKS",
+    "JAPANESE_CREDIT_WORDS",
+    "JAPANESE_SPACE_SEPARATED",
+    "PROFILE",
+    "SOURCE_RULES",
+]

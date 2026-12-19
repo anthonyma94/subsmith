@@ -99,6 +99,17 @@ of a caption; a fragment whose words merely appear inside a longer segment stays
 
 Where: `src/subsmith/onscreen/classify.py`
 
+## clause mark
+
+A character that ends a clause in a target language's text and that the fit stage prefers
+as a split point: `_boundaries` offers the positions after the policy's clause marks before
+plain word boundaries, nearest the proportional split point first. `clause_marks` on the
+profile's cue settings defaults to the ASCII marks and the ellipsis, and a profile whose
+script uses other clause punctuation lists its own.
+
+Where: `src/subsmith/pipeline/cues.py` (`CLAUSE_MARKS`, `_boundaries`),
+`src/subsmith/languages/profile.py` (`CueSettings`)
+
 ## codes
 
 The language spellings a profile stores because they differ from its tag: `whisper` is the
@@ -140,11 +151,13 @@ Where: `src/subsmith/pipeline/types.py` (`Cue`)
 
 ## cue policy
 
-The numbers describing how a target language reads: maximum characters per line, maximum
-characters per second, minimum duration and maximum duration. The target language profile's
-values seed the in-memory settings object, which the fit stage reads; the fit stage adds
-only the split gap (120 ms) and the extend gap (40 ms) as timing defaults. Line counts stay
-out of it, because how many lines fit on screen is a screen rule the whole app shares.
+The values describing how a target language reads: maximum characters per line, maximum
+characters per second, minimum duration, maximum duration and its clause marks. The target
+language profile's values seed the in-memory settings object, which the fit stage reads;
+the fit stage adds only the split gap (120 ms) and the extend gap (40 ms) as timing
+defaults, and a caller that builds a policy with no profile gets the script-neutral clause
+marks. Line counts stay out of it, because how many lines fit on screen is a screen rule
+the whole app shares.
 
 Where: `src/subsmith/pipeline/cues.py` (`CuePolicy`), `src/subsmith/languages/profile.py`
 (`CueSettings`), `src/subsmith/settings.py` (`Settings.cue_for`)
@@ -347,9 +360,9 @@ Where: `src/subsmith/languages/profile.py` (`LanguagePair`),
 
 ## language profile
 
-The module that holds what differs per language: prompt fragments, cue numbers, the writing
-system its `script` slot declares, the codes a container writes, and the credit rule for
-on-screen cards. There is one Python module per
+The module that holds what differs per language: prompt fragments, cue numbers and clause
+marks, the writing system its `script` slot declares, the codes a container writes, and the
+credit rule for on-screen cards. There is one Python module per
 language under `src/subsmith/languages/profiles/`, named by its canonical BCP 47 tag with
 the hyphen written as an underscore, and the registry refuses a module whose name disagrees
 with the tag it declares. A stage whose rules differ per language reads a slot from the

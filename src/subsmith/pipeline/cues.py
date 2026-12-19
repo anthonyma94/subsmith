@@ -39,10 +39,10 @@ from subsmith.pipeline.types import (
 # The hook owns context, glossary and the network; this stage only judges the answer.
 CondenseHook = Callable[[str, "CuePolicy"], str | None]
 
-# Characters that end a clause in the target text: the ASCII marks, the ellipsis and the
-# full-width marks a script without spaces writes. Punctuation is not a language rule:
-# every script the pipeline can emit uses at least one of these marks.
-CLAUSE_MARKS = ",;:.!?…、。！？"  # noqa: RUF001 - the full-width marks are the literals
+# The script-neutral clause marks: the ASCII marks and the ellipsis. A language whose
+# script writes other marks declares them on its profile, and the target's cue policy
+# carries them into `_boundaries`.
+CLAUSE_MARKS: tuple[str, ...] = (",", ";", ":", ".", "!", "?", "…")
 
 # A number as it is written in the text: 42, 1,000, 3.14. A condense may not lose one.
 NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
@@ -59,12 +59,13 @@ class FitError(ValueError):
 class CuePolicy:
     """The target language profile's cue policy, as data.
 
-    Nothing in this module supplies a language's numbers: a profile loads the four values
-    from its own file. The line count is not here: two dialogue lines is a screen rule the
-    whole app shares, so it comes from `types.MAX_DIALOGUE_LINES`.
-    `split_gap_ms` and `extend_gap_ms` are timing rules rather than language rules, so this
-    module owns their defaults: a 120 ms gap is a pause wide enough to split a cue at, and
-    a 40 ms gap is short enough to extend into without holding the next line on screen.
+    The profile supplies its cue numbers and clause marks; nothing in this module
+    supplies a language's values. `split_gap_ms` and `extend_gap_ms` are timing rules
+    rather than language rules, so this module owns their defaults: a 120 ms gap is a
+    pause wide enough to split a cue at, and a 40 ms gap is short enough to extend into
+    without holding the next line on screen. The line count is not here: two dialogue
+    lines is a screen rule the whole app shares, so it comes from
+    `types.MAX_DIALOGUE_LINES`.
     """
 
     max_chars_per_line: int
@@ -73,6 +74,7 @@ class CuePolicy:
     max_duration_ms: int
     split_gap_ms: int = 120
     extend_gap_ms: int = 40
+    clause_marks: tuple[str, ...] = CLAUSE_MARKS
 
     def __post_init__(self) -> None:
         for name in (
@@ -96,6 +98,13 @@ class CuePolicy:
                 f"cue policy min_duration_ms {self.min_duration_ms} is longer than"
                 f" max_duration_ms {self.max_duration_ms}"
             )
+        marks = tuple(self.clause_marks)
+        if not marks or any(len(mark) != 1 or not mark.strip() for mark in marks):
+            raise FieldError(
+                "cue policy clause_marks must be a non-empty sequence of single"
+                f" non-blank characters, got {self.clause_marks!r}"
+            )
+        object.__setattr__(self, "clause_marks", marks)
 
 
 @dataclass(frozen=True, slots=True)
@@ -503,7 +512,7 @@ def merge(left: CueDraft, right: CueDraft) -> CueDraft:
 # --- split ----------------------------------------------------------------------------
 
 
-def _boundaries(text: str, share: float) -> tuple[int, ...]:
+def _boundaries(text: str, share: float, clause_marks: Sequence[str]) -> tuple[int, ...]:
     """Every place this text may be cut, best first.
 
     Clause marks come before plain word boundaries; within a group the one nearest the
@@ -514,7 +523,7 @@ def _boundaries(text: str, share: float) -> tuple[int, ...]:
     marks = [
         index + 1
         for index, character in enumerate(text)
-        if character in CLAUSE_MARKS and 0 < index + 1 < len(text)
+        if character in clause_marks and 0 < index + 1 < len(text)
     ]
     spaces = [index for index, character in enumerate(text) if character.isspace()]
     ordered: list[int] = []
@@ -545,7 +554,7 @@ def split_candidates(item: CueDraft, policy: CuePolicy) -> tuple[tuple[int, int]
         right_duration = item.words[-1].end_ms - item.words[index].start_ms
         if left_duration < policy.min_duration_ms or right_duration < policy.min_duration_ms:
             continue
-        for boundary in _boundaries(item.text, index / len(item.words)):
+        for boundary in _boundaries(item.text, index / len(item.words), policy.clause_marks):
             candidates.append((index, boundary))
     return tuple(candidates)
 
@@ -576,21 +585,26 @@ def _slice_turns(
 
 
 def split(
-    item: CueDraft, index: int, *, right_id: int, boundary: int | None = None
+    item: CueDraft,
+    index: int,
+    *,
+    right_id: int,
+    boundary: int | None = None,
+    clause_marks: Sequence[str] = CLAUSE_MARKS,
 ) -> tuple[CueDraft, CueDraft]:
     """Divide a cue at a word boundary inside a pause.
 
     The left half keeps the id and the adjustment log; the right half is a new cue with a
-    fresh id. The text is cut at `boundary` (or the nearest clause or word boundary when
-    none is given) and both times come from the words each half covers. Each half keeps
-    only the turns that survive on its side of the cut.
+    fresh id. The text is cut at `boundary` (or the nearest clause mark given by
+    `clause_marks` or word boundary when none is given) and both times come from the words
+    each half covers. Each half keeps only the turns that survive on its side of the cut.
     """
     if not 1 <= index < len(item.words):
         raise FitError(f"cue {item.id} cannot be split at word {index} of {len(item.words)}")
     if right_id == item.id:
         raise FitError(f"cue {item.id} needs a new id for its right half")
     if boundary is None:
-        boundaries = _boundaries(item.text, index / len(item.words))
+        boundaries = _boundaries(item.text, index / len(item.words), clause_marks)
         if not boundaries:
             raise FitError(f"cue {item.id} has no boundary to split at")
         cut = boundaries[0]
