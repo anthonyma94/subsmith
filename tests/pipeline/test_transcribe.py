@@ -10,6 +10,8 @@ No test here imports faster-whisper or loads weights: `model_factory` stands in 
 
 from __future__ import annotations
 
+import gc
+import weakref
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -357,3 +359,31 @@ def test_detect_language_returns_none_when_the_model_names_no_language() -> None
     transcriber, _, _ = detecting_transcriber(model, samples=RecordingSamples(160_000))
     assert transcriber.detect_language(Path("audio.wav"), SpeechRun(0, 5_000)) is None
     assert transcriber.detect_language(Path("audio.wav"), SpeechRun(20_000, 21_000)) is None
+
+
+def test_the_decoded_samples_are_released_before_recognition_decodes_the_audio() -> None:
+    """Recognition decodes the audio itself, so the cache only spans detection."""
+    model = FakeModel([raw_segment(0.0, 1.0, " hi", (" hi", 0.0, 1.0))])
+    offered: list[weakref.ref[Any]] = []
+
+    def load(path: Path) -> Any:
+        buffer = RecordingSamples(160_000)
+        offered.append(weakref.ref(buffer))
+        return buffer
+
+    transcriber = FasterWhisperTranscriber(
+        "tiny",
+        device="cpu",
+        model_factory=Factory(model),
+        audio_loader=load,
+        speech_segmenter=lambda _samples: [{"start": 0, "end": 16_000}],
+    )
+    transcriber.speech_runs(Path("audio.wav"))
+    transcriber.detect_language(Path("audio.wav"), SpeechRun(0, 1_000))
+    assert len(offered) == 1
+    assert offered[0]() is not None
+
+    transcriber.transcribe(Path("audio.wav"), language="ko")
+    gc.collect()
+
+    assert offered[0]() is None

@@ -164,7 +164,7 @@ class FasterWhisperTranscriber:
         return self._model
 
     def _samples_for(self, audio_path: Path) -> Any:
-        """Decode the audio once per file: speech runs and per-run detections share it."""
+        """Decode the audio once for speech runs and per-run detections, which share it."""
         path = Path(audio_path)
         if self._samples_path != path or self._samples is None:
             loader = self._audio_loader or _decode_audio
@@ -233,6 +233,11 @@ class FasterWhisperTranscriber:
             raise FieldError(f"pass_index must be one of {PASSES}, got {pass_index!r}")
         if not isinstance(language, str) or not language.strip():
             raise FieldError("transcribe needs a language token")
+        # Recognition decodes the audio file itself, so the decoded copy shared by speech
+        # runs and language detection is released here instead of staying alive through
+        # recognition and the rest of the job.
+        self._samples = None
+        self._samples_path = None
         terms = tuple(term.strip() for term in hotwords if term.strip())
         options: dict[str, Any] = {
             "language": language.strip(),
