@@ -37,7 +37,7 @@ SUBJECT_RE = re.compile(
 )
 FOOTER_LINE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9 -]*: \S.*$")
 REVERT_TARGET_RE = re.compile(r"This reverts commit (?P<sha>[0-9a-f]{4,40})\.")
-RELEASE_SUBJECT_RE = re.compile(r"^chore\(release\): (?P<version>\S+)$")
+RELEASE_SUBJECT_RE = re.compile(r"^chore\(release\): (?P<version>\S+?)(?: \(#\d+\))?$")
 
 INTERNAL_TYPES = frozenset({"docs", "test", "build", "ci", "chore", "refactor", "style"})
 RELEASING_TYPES = frozenset({"feat", "fix", "perf"})
@@ -306,13 +306,31 @@ def read_version_at(root: Path, rev: str) -> str | None:
     return match.group("version") if match else None
 
 
+def landed_subjects(root: Path, head: str) -> list[str]:
+    """Subjects a release may have landed as: HEAD's, and a merge commit's branch tip.
+
+    GitHub lands a branch one of three ways, and the release commit's subject survives
+    differently in each: a squash merge makes one commit on top of main whose subject has
+    the pull request number appended, a rebase merge keeps each commit subject as written,
+    and a merge commit leaves the branch tip as HEAD's second parent with the merge itself
+    titled after the branch.
+    """
+    subjects = [_git(root, ["log", "-1", "--format=%s", head]).stdout.strip()]
+    parents = _git(root, ["rev-list", "--parents", "-n", "1", head]).stdout.split()
+    if len(parents) > 2:
+        tip = parents[2]
+        subjects.append(_git(root, ["log", "-1", "--format=%s", tip]).stdout.strip())
+    return subjects
+
+
 def unfinished_release(root: Path, prev: str | None, current: str) -> str | None:
     head = rev_parse(root, "HEAD")
     if head is None:
         return None
-    subject = _git(root, ["log", "-1", "--format=%s", head]).stdout.strip()
-    match = RELEASE_SUBJECT_RE.match(subject)
-    if match is not None:
+    for subject in landed_subjects(root, head):
+        match = RELEASE_SUBJECT_RE.match(subject)
+        if match is None:
+            continue
         version = match.group("version")
         tag = f"v{version}"
         if SEMVER_RE.match(version) is not None and rev_parse(root, f"refs/tags/{tag}") != head:
