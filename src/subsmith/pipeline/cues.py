@@ -39,9 +39,10 @@ from subsmith.pipeline.types import (
 # The hook owns context, glossary and the network; this stage only judges the answer.
 CondenseHook = Callable[[str, "CuePolicy"], str | None]
 
-# Characters that end a clause in the target text. Punctuation is not a language rule:
+# Characters that end a clause in the target text: the ASCII marks, the ellipsis and the
+# full-width marks a script without spaces writes. Punctuation is not a language rule:
 # every script the pipeline can emit uses at least one of these marks.
-CLAUSE_MARKS = ",;:.!?…"
+CLAUSE_MARKS = ",;:.!?…、。！？"  # noqa: RUF001 - the full-width marks are the literals
 
 # A number as it is written in the text: 42, 1,000, 3.14. A condense may not lose one.
 NUMBER = re.compile(r"\d+(?:[.,]\d+)*")

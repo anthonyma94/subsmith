@@ -212,16 +212,22 @@ def require_role_fragments(pair: LanguagePair) -> None:
     A same-language pair composes no prompt at all: the recognised text is already in the
     target language, so neither role asks for a fragment. A cross-language pair still
     needs the source's source fragment and the target's target fragment, which is what
-    keeps a source-only profile from serving as the target of another language.
+    keeps a source-only profile from serving as the target of another language. Every
+    missing fragment is named, so a pair with neither role says which of the two profiles
+    lacks what.
     """
     if not pair.translates:
         return
-    for profile, field, role in (
-        (pair.source, "source_rules", "source"),
-        (pair.target, "target_rules", "target"),
-    ):
-        if not getattr(profile.prompt, field).strip():
-            raise ProfileError(f"{profile.tag} has no prompt.{field}, so it cannot be the {role}")
+    missing = [
+        f"{profile.tag} has no prompt.{field}, so it cannot be the {role}"
+        for profile, field, role in (
+            (pair.source, "source_rules", "source"),
+            (pair.target, "target_rules", "target"),
+        )
+        if not getattr(profile.prompt, field).strip()
+    ]
+    if missing:
+        raise ProfileError("; ".join(missing))
 
 
 __all__ = [

@@ -198,3 +198,10 @@ def test_the_resolver_reads_the_profile_and_not_a_shipped_language() -> None:
 def test_the_shipped_english_profile_reads_the_container_alias() -> None:
     """Matroska and MP4 write `eng`, and the module the tree ships is what has to answer it."""
     assert resolve_marker("eng", REGISTRY.profile("en")) is MarkerVerdict.MATCH
+
+
+def test_the_shipped_japanese_profile_matches_ja_jpn_and_japanese() -> None:
+    japanese = REGISTRY.profile("ja")
+
+    for marker in ("ja", "jpn", "Japanese"):
+        assert resolve_marker(marker, japanese) is MarkerVerdict.MATCH, marker

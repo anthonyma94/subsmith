@@ -48,7 +48,7 @@ from subsmith.pipeline.run import (
 )
 from subsmith.pipeline.srt import SrtExistsError
 from subsmith.pipeline.transcribe import FasterWhisperTranscriber
-from subsmith.pipeline.types import PASS_ONE, PASS_TWO, EngineName, JobConfig, Segment
+from subsmith.pipeline.types import PASS_ONE, PASS_TWO, EngineName, JobConfig, Segment, Word
 from subsmith.settings import load_settings
 from tests.fakes import (
     GOLDEN_SEGMENTS,
@@ -70,6 +70,20 @@ JOB_FILES = (
     "translated.json",
     "cues.json",
     "qa.json",
+)
+
+
+JAPANESE_SEGMENTS: tuple[Segment, ...] = (
+    Segment(
+        id=1,
+        start_ms=1240,
+        end_ms=2740,
+        text="こんにちは世界",
+        words=(
+            Word(text="こんにちは", start_ms=1240, end_ms=1900),
+            Word(text="世界", start_ms=1940, end_ms=2740),
+        ),
+    ),
 )
 
 
@@ -1301,6 +1315,51 @@ def test_a_same_language_target_writes_the_recognised_text_without_translating_o
     durations = [cue.duration_ms for cue in result.fit.cues]
     assert durations, "the fixture must produce cues"
     assert all(2000 <= duration <= 2500 for duration in durations), durations
+
+
+def test_a_japanese_source_hands_the_transcriber_ja_and_writes_the_english_srt(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path, source_lang="ja", target_lang="en")
+    transcriber = FakeTranscriber(JAPANESE_SEGMENTS)
+    translator = FakeTranslator()
+
+    result = run_job(
+        job,
+        transcriber=transcriber,
+        translator=translator,
+        pair=load_pair("ja", "en"),
+        runner=FakeMediaRunner(),
+    )
+
+    assert [call.language for call in transcriber.calls] == ["ja", "ja"]
+    assert result.srt_path == source.parent / "input.en.srt"
+    assert result.srt_path is not None and result.srt_path.is_file()
+
+
+def test_a_japanese_same_language_target_writes_ja_srt_without_translation_or_nomination(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path, source_lang="ja", target_lang="ja")
+    translator = FakeTranslator()
+    nominator = FakeNominator((NominatedTerm("こんにちは", "hello"),))
+
+    result = run_job(
+        job,
+        transcriber=FakeTranscriber(JAPANESE_SEGMENTS),
+        translator=translator,
+        nominator=nominator,
+        pair=load_pair("ja", "ja"),
+        runner=FakeMediaRunner(),
+    )
+
+    assert translator.requests == []
+    assert nominator.calls == []
+    assert result.translation.calls == 0
+    assert not (job.job_dir / "translated.json").exists()
+    assert result.srt_path == source.parent / "input.ja.srt"
+    assert result.srt_path is not None and result.srt_path.is_file()
+    assert "こんにちは世界" in result.srt_path.read_text(encoding="utf-8")
 
 
 def test_a_same_language_target_through_run_targets_needs_no_translator(

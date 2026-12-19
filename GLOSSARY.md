@@ -636,7 +636,7 @@ has at least one letter and every letter falls in one of the ranges. Two profile
 scripts are equal cannot be told apart by script, which the burned-in caption check reports
 as ambiguous.
 
-Where: `src/subsmith/languages/script.py` (`Script`, `LATIN`, `HANGUL`),
+Where: `src/subsmith/languages/script.py` (`Script`, `LATIN`, `HANGUL`, `JAPANESE`),
 `src/subsmith/languages/profile.py` (`LanguageProfile`)
 
 ## seam

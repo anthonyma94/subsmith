@@ -16,10 +16,10 @@ from subsmith.languages.profile import (
     ProfileError,
     require_role_fragments,
 )
-from subsmith.languages.profiles import en, ko
+from subsmith.languages.profiles import en, ja, ko
 from subsmith.languages.tags import Tag, TagError
 
-MODULES = (en, ko)
+MODULES = (en, ja, ko)
 
 
 class LanguageRegistry:

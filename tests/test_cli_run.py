@@ -700,10 +700,10 @@ def test_exit_two_when_a_target_has_no_shipped_profile(
     home = write_home(tmp_path)
     video = write_video(tmp_path)
 
-    code, _, err = run_cli(home, [str(video), "--source", "ko", "--target", "ja"], capsys)
+    code, _, err = run_cli(home, [str(video), "--source", "ko", "--target", "fr"], capsys)
 
     assert code == 2
-    assert "ja" in err
+    assert "fr" in err
 
 
 def test_exit_two_when_run_names_a_video_with_no_source_language(

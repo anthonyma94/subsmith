@@ -74,4 +74,21 @@ HANGUL = Script(
     ),
 )
 
-__all__ = ["HANGUL", "LATIN", "Script"]
+# Hiragana, katakana with the prolonged sound mark, katakana phonetic extensions,
+# halfwidth katakana, CJK Unified Ideographs, Extension A and compatibility ideographs,
+# and the iteration, closing and ideographic zero marks.
+JAPANESE = Script(
+    name="Japanese",
+    ranges=(
+        (0x3005, 0x3007),
+        (0x3040, 0x309F),
+        (0x30A0, 0x30FF),
+        (0x31F0, 0x31FF),
+        (0x3400, 0x4DBF),
+        (0x4E00, 0x9FFF),
+        (0xF900, 0xFAFF),
+        (0xFF65, 0xFF9F),
+    ),
+)
+
+__all__ = ["HANGUL", "JAPANESE", "LATIN", "Script"]

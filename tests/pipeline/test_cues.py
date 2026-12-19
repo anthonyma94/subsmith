@@ -511,3 +511,31 @@ def shifted(words: tuple[Word, ...], delta_ms: int) -> tuple[Word, ...]:
     return tuple(
         word(item.text, item.start_ms + delta_ms, item.end_ms + delta_ms) for item in words
     )
+
+
+@pytest.mark.parametrize("mark", ["、", "。", "！", "？"])  # noqa: RUF001 - the clause marks
+def test_a_long_japanese_cue_splits_at_a_japanese_clause_mark(mark: str) -> None:
+    text = f"今日はとても良い天気ですね{mark}それでは一緒に公園へ行きましょう{mark}"
+    cues_words = (
+        word("今日は", 0, 400),
+        word("とても", 420, 800),
+        word("良い", 820, 1200),
+        word("天気", 1220, 1600),
+        word("ですね", 1620, 2000),
+        word("それでは", 2420, 4000),
+        word("一緒に", 4020, 4800),
+        word("公園へ", 4820, 5800),
+        word("行き", 5820, 7000),
+        word("ましょう", 7020, 7800),
+    )
+    source = segment(1, "source", cues_words)
+    result = fit_cues([source], {1: text}, POLICY)
+
+    assert len(result.cues) == 2
+    assert all(cue.duration_ms <= POLICY.max_duration_ms for cue in result.cues)
+    assert [line for cue in result.cues for line in cue.lines] == [
+        f"今日はとても良い天気ですね{mark}",
+        f"それでは一緒に公園へ行きましょう{mark}",
+    ]
+    assert [adjustment.kind for adjustment in result.adjustments] == ["split"]
+    assert result.adjustments[0].cue_id == result.cues[0].id

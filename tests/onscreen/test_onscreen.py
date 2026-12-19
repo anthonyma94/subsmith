@@ -332,6 +332,40 @@ def test_compound_credit_lines_leave_the_translated_set(tmp_path: Path) -> None:
     assert result.qa.attribution == ("Photo Credit: Jane Doe", "Image Source: Unsplash")
 
 
+def test_japanese_credit_cards_are_attribution_and_kept_out_of_translation(
+    tmp_path: Path,
+) -> None:
+    japanese = load_pair("ja", "ja").source
+    plain = "今日はいい天気ですね。"
+    credits = ("提供：NHK", "写真提供：共同通信", "映像提供 NHK")  # noqa: RUF001
+    engine = FakeEngine(
+        {
+            3000: (fragment(credits[0]),),
+            4000: (fragment(credits[1]),),
+            5000: (fragment(credits[2]),),
+            6000: (fragment(plain),),
+        }
+    )
+    result = run_lane(
+        probe(),
+        (),
+        tmp_path,
+        profile=japanese,
+        engine=EngineName.LOCAL,
+        ocr=engine,
+        frames=FakeFrameSource(),
+    )
+
+    assert {card.text: card.kind for card in result.cards} == {
+        credits[0]: "attribution",
+        credits[1]: "attribution",
+        credits[2]: "attribution",
+        plain: "graphic",
+    }
+    assert [card.text for card in translated_cards(result.cards)] == [plain]
+    assert result.qa.attribution == credits
+
+
 # --- engine off -----------------------------------------------------------------------
 
 

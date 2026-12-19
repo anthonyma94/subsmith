@@ -50,7 +50,7 @@ def _parser() -> argparse.ArgumentParser:
     directory.add_argument("--models-dir", type=Path, default=None)
 
     status = commands.add_parser("status", help="what is installed, without downloading")
-    status.add_argument("--lang", default=None, help="one source language tag (ko, en)")
+    status.add_argument("--lang", default=None, help="one source language tag")
     status.add_argument("--whisper", default=None, help="a whisper model name, e.g. small")
     status.add_argument("--models-dir", type=Path, default=None)
     status.add_argument("--lock", type=Path, default=None, help=argparse.SUPPRESS)
@@ -60,7 +60,7 @@ def _parser() -> argparse.ArgumentParser:
     installed = commands.add_parser(
         "install", help="generate the lock and download what is missing"
     )
-    installed.add_argument("--lang", default=None, help="one source language tag (ko, en)")
+    installed.add_argument("--lang", default=None, help="one source language tag")
     installed.add_argument("--whisper", default=None, help="a whisper model name, e.g. small")
     installed.add_argument("--models-dir", type=Path, default=None)
     installed.add_argument("--source", type=Path, default=None, help=argparse.SUPPRESS)

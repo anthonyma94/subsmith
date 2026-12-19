@@ -444,8 +444,25 @@ def test_for_language_names_the_fetch_command_when_downloads_are_off(tmp_path: P
 
 
 def test_for_language_refuses_a_language_the_registry_does_not_carry(tmp_path: Path) -> None:
-    with pytest.raises(ModelError, match=r"no language profile for 'ja'"):
-        OnnxOcrEngine.for_language("ja", directory=tmp_path, allow_download=False)
+    with pytest.raises(ModelError, match=r"no language profile for 'fr'"):
+        OnnxOcrEngine.for_language("fr", directory=tmp_path, allow_download=False)
+
+
+def test_for_language_asks_the_catalogue_for_the_japanese_recognisers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    files = model_files(tmp_path)
+    asked: list[tuple[tuple[str, ...], object]] = []
+
+    def fake_ensure(models: tuple[str, ...], **kwargs: object) -> ModelFiles:
+        asked.append((models, kwargs.get("server")))
+        return files
+
+    monkeypatch.setattr("subsmith.onscreen.onnx_engine.ensure_ocr", fake_ensure)
+
+    OnnxOcrEngine.for_language("ja", server=False, session_factory=lambda p, s: ZeroDetSession(s))
+
+    assert asked == [(("multilingual_mobile", "multilingual_server"), False)]
 
 
 # --- the QA block ---------------------------------------------------------------------

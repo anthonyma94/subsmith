@@ -93,6 +93,7 @@ def test_the_shipped_source_names_every_model() -> None:
     assert {model.model for model in models} == {
         "korean_mobile",
         "english_mobile",
+        "multilingual_mobile",
         "multilingual_server",
         "ppocrv5_mobile_det",
         "ppocrv5_server_det",
