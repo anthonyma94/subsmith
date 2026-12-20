@@ -1146,7 +1146,9 @@ def test_a_version_write_under_a_non_release_subject_with_no_tag_is_refused(
     git(repo.path, "checkout", "-q", "-b", "chore/release-0.1.0", env=repo.env)
     write_version(repo.path, "0.1.0")
     git(repo.path, "add", VERSION_FILE, env=repo.env)
-    git(repo.path, "commit", "-q", "-m", "chore(release): set 0.1.0 and name Japanese", env=repo.env)
+    git(
+        repo.path, "commit", "-q", "-m", "chore(release): set 0.1.0 and name Japanese", env=repo.env
+    )
     commit(repo, "docs(glossary): describe the release guard")
     git(repo.path, "checkout", "-q", "main", env=repo.env)
     commit(repo, "docs: note the upcoming release")

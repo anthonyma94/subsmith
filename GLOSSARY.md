@@ -579,7 +579,8 @@ the next SemVer into the one `__version__` literal in `src/subsmith/__init__.py`
 refs back. An unfinished earlier release (an untagged release commit, whose subject is
 `chore(release): <version>` with an optional trailing pull request number from a squash
 merge, at HEAD or anywhere among the commits a merge commit brought in from its second
-parent; a version ahead of the last tag;
+parent; a version that differs from the first version the literal ever held while no v tag
+exists; a version ahead of the last tag;
 or any local v tag reachable from HEAD that origin does not carry at the same commit),
 a local tag whose name origin carries at another commit, and a range with no
 bumping commit are refused by a real run before a new version is computed, and `--dry-run`
