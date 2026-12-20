@@ -1137,6 +1137,43 @@ def test_an_untagged_release_commit_below_a_follow_up_commit_landed_by_merge_is_
     assert git(repo.path, "tag", "--list", env=repo.env).stdout.split() == []
 
 
+def test_a_version_write_under_a_non_release_subject_with_no_tag_is_refused(
+    tmp_path: Path,
+) -> None:
+    repo = init_repo(tmp_path, "0.0.0")
+    commit(repo, "feat(cli): add a status verb")
+    push_main(repo)
+    git(repo.path, "checkout", "-q", "-b", "chore/release-0.1.0", env=repo.env)
+    write_version(repo.path, "0.1.0")
+    git(repo.path, "add", VERSION_FILE, env=repo.env)
+    git(repo.path, "commit", "-q", "-m", "chore(release): set 0.1.0 and name Japanese", env=repo.env)
+    commit(repo, "docs(glossary): describe the release guard")
+    git(repo.path, "checkout", "-q", "main", env=repo.env)
+    commit(repo, "docs: note the upcoming release")
+    git(
+        repo.path,
+        "merge",
+        "-q",
+        "--no-ff",
+        "-m",
+        "Merge pull request #67 from example/chore/release-0.1.0",
+        "chore/release-0.1.0",
+        env=repo.env,
+    )
+    push_main(repo)
+
+    for args in ((), ("--dry-run",)):
+        result = run_release(repo, *args)
+
+        assert result.returncode != 0
+        lines = result.stderr.strip().splitlines()
+        assert len(lines) == 1, result.stderr
+        assert "unfinished release" in lines[0]
+        assert "0.1.0" in lines[0]
+        assert "v0.1.0" in lines[0]
+    assert git(repo.path, "tag", "--list", env=repo.env).stdout.split() == []
+
+
 def test_a_release_commit_landed_by_merge_is_settled_once_its_tag_exists(tmp_path: Path) -> None:
     repo = init_repo(tmp_path, "0.0.0")
     commit(repo, "feat(cli): add a status verb")

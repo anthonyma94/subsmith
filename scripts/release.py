@@ -334,6 +334,16 @@ def landed_commits(root: Path, head: str) -> list[tuple[str, str]]:
     return commits
 
 
+def first_version(root: Path) -> str | None:
+    """The first version the literal ever held, for a repository with no v tag yet."""
+    listed = _git(root, ["log", "--reverse", "--format=%H", "--", VERSION_FILE]).stdout
+    for line in listed.splitlines():
+        version = read_version_at(root, line.strip())
+        if version is not None:
+            return version
+    return None
+
+
 def unfinished_release(root: Path, prev: str | None, current: str) -> str | None:
     head = rev_parse(root, "HEAD")
     if head is None:
@@ -357,6 +367,16 @@ def unfinished_release(root: Path, prev: str | None, current: str) -> str | None
                 f"unfinished release: __version__ {current} differs from {tagged} at the "
                 f"last tag {prev}; reconcile the version and tag before releasing"
             )
+    else:
+        first = first_version(root)
+        if first is not None and first != current:
+            tag = f"v{current}"
+            if rev_parse(root, f"refs/tags/{tag}^{{commit}}") != head:
+                return (
+                    f"unfinished release: __version__ {current} has no tag {tag} and differs "
+                    f"from {first}, the first version the literal held; tag it and push "
+                    f"refs/tags/{tag}, or reconcile the version"
+                )
     return None
 
 
