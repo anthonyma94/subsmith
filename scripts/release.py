@@ -306,36 +306,48 @@ def read_version_at(root: Path, rev: str) -> str | None:
     return match.group("version") if match else None
 
 
-def landed_subjects(root: Path, head: str) -> list[str]:
-    """Subjects a release may have landed as: HEAD's, and a merge commit's branch tip.
+def landed_commits(root: Path, head: str) -> list[tuple[str, str]]:
+    """Commits a release may have landed as: HEAD, and on a merge commit every commit the
+    merge brought in from its other parents, as (sha, subject) pairs.
 
     GitHub lands a branch one of three ways, and the release commit's subject survives
     differently in each: a squash merge makes one commit on top of main whose subject has
     the pull request number appended, a rebase merge keeps each commit subject as written,
-    and a merge commit leaves the branch tip as HEAD's second parent with the merge itself
-    titled after the branch.
+    and a merge commit leaves the branch's commits as ancestors of HEAD's second parent with
+    the merge itself titled after the branch. A follow-up commit on the branch puts the
+    release commit below the second parent's tip, so the merge's other side is walked whole.
     """
-    subjects = [_git(root, ["log", "-1", "--format=%s", head]).stdout.strip()]
+    commits: list[tuple[str, str]] = []
+    shown = _git(root, ["log", "-1", "--format=%H%x00%s", head]).stdout.strip()
+    if shown:
+        sha, _, subject = shown.partition("\0")
+        commits.append((sha, subject))
     parents = _git(root, ["rev-list", "--parents", "-n", "1", head]).stdout.split()
     if len(parents) > 2:
-        tip = parents[2]
-        subjects.append(_git(root, ["log", "-1", "--format=%s", tip]).stdout.strip())
-    return subjects
+        merged = _git(
+            root, ["log", "--no-merges", "--format=%H%x00%s", head, f"^{parents[1]}"]
+        ).stdout
+        for line in merged.splitlines():
+            sha, _, subject = line.partition("\0")
+            if sha:
+                commits.append((sha, subject))
+    return commits
 
 
 def unfinished_release(root: Path, prev: str | None, current: str) -> str | None:
     head = rev_parse(root, "HEAD")
     if head is None:
         return None
-    for subject in landed_subjects(root, head):
+    for sha, subject in landed_commits(root, head):
         match = RELEASE_SUBJECT_RE.match(subject)
         if match is None:
             continue
         version = match.group("version")
         tag = f"v{version}"
-        if SEMVER_RE.match(version) is not None and rev_parse(root, f"refs/tags/{tag}") != head:
+        tagged_at = rev_parse(root, f"refs/tags/{tag}^{{commit}}")
+        if SEMVER_RE.match(version) is not None and tagged_at not in (head, sha):
             return (
-                f"unfinished release: HEAD {head[:7]} commits chore(release): {version} "
+                f"unfinished release: commit {sha[:7]} is chore(release): {version} "
                 f"without tag {tag}; tag it and push refs/tags/{tag}, or discard the commit"
             )
     if prev is not None:
