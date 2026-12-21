@@ -578,14 +578,14 @@ the next SemVer into the one `__version__` literal in `src/subsmith/__init__.py`
 `chore(release): <version>`, tags that commit and pushes main before the tag, reading both
 refs back. An unfinished earlier release (an untagged release commit, whose subject is
 `chore(release): <version>` with an optional trailing pull request number from a squash
-merge, at HEAD or anywhere among the commits a merge commit brought in from its second
-parent; a version that differs from the version at the last tag; a version that differs
-from the first version the literal ever held while no v tag is reachable from HEAD), a range
-with no bumping commit, and a next-version tag that already exists locally are refused by
-every run, `--dry-run` included, before a new version is computed. A real run also refuses
-any local v tag reachable from HEAD that origin does not carry at the same commit, a local
-tag whose name origin carries at another commit, and a next-version tag that already exists
-on origin. `--dry-run` skips those origin checks and the writes and prints the range,
+merge, at HEAD or anywhere among the commits a merge commit brought in from its other
+parents; a version that differs from the version at the last tag; a version that differs
+from the first version the literal ever held while no v tag is reachable from HEAD), a
+range with no bumping commit, and a next-version tag that already exists locally are
+refused by every run, `--dry-run` included, before any write. A real run also refuses any
+local v tag reachable from HEAD that origin does not carry at the same commit, a local tag
+whose name origin carries at another commit, and a next-version tag that already exists on
+origin; `--dry-run` skips those origin checks and the writes and prints the range,
 classification, version and tag.
 
 Where: `scripts/release.py`
