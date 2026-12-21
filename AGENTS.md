@@ -39,6 +39,10 @@ The shared coding standards are the default; this section records only what is t
   exceptions.
 - Python 3.14 syntax: `list[str]`, `X | None`, no `from __future__ import annotations`.
 - No coverage gate and no test-count target.
+- Documentation is not tested. `README.md`, `AGENTS.md`, `GLOSSARY.md`, `CONTRIBUTING.md`,
+  `.github/release-notes/` and `docs/` are read by humans and agents; this file and review
+  are their contract. Do not add a test that reads a document, greps headings, banned words
+  or pinned phrases, or asserts a file is absent. A stale document is fixed by editing it.
 
 ## Glossary
 
