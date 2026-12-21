@@ -1209,6 +1209,39 @@ def test_a_release_commit_landed_by_merge_is_settled_once_its_tag_exists(tmp_pat
     assert "no commit in v0.1.0..HEAD bumps the version" in lines[0]
 
 
+def test_a_release_commit_tagged_below_a_merge_commit_is_settled(tmp_path: Path) -> None:
+    repo = init_repo(tmp_path, "0.0.0")
+    commit(repo, "feat(cli): add a status verb")
+    push_main(repo)
+    git(repo.path, "checkout", "-q", "-b", "chore/release-0.1.0", env=repo.env)
+    write_version(repo.path, "0.1.0")
+    git(repo.path, "add", VERSION_FILE, env=repo.env)
+    git(repo.path, "commit", "-q", "-m", "chore(release): 0.1.0", env=repo.env)
+    release_commit = rev(repo, "HEAD")
+    commit(repo, "docs(glossary): describe the release guard")
+    git(repo.path, "checkout", "-q", "main", env=repo.env)
+    git(
+        repo.path,
+        "merge",
+        "-q",
+        "--no-ff",
+        "-m",
+        "Merge pull request #67 from example/chore/release-0.1.0",
+        "chore/release-0.1.0",
+        env=repo.env,
+    )
+    git(repo.path, "tag", "-a", "v0.1.0", "-m", "release 0.1.0", release_commit, env=repo.env)
+    git(repo.path, "push", "-q", "origin", "refs/tags/v0.1.0", env=repo.env)
+
+    result = run_release(repo, "--dry-run")
+
+    assert result.returncode != 0
+    lines = result.stderr.strip().splitlines()
+    assert len(lines) == 1, result.stderr
+    assert "unfinished release" not in lines[0]
+    assert "no commit in v0.1.0..HEAD bumps the version" in lines[0]
+
+
 def test_a_version_ahead_of_the_last_tag_is_refused_as_unfinished(tmp_path: Path) -> None:
     repo = init_repo(tmp_path, "0.1.0")
     git(repo.path, "tag", "v0.1.0", env=repo.env)
