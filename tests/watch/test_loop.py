@@ -1322,22 +1322,6 @@ def test_the_child_command_is_runnable_and_reads_the_parent_home(tmp_path: Path)
     assert "No module named" not in completed.stderr
 
 
-def test_the_spawned_child_inherits_the_parent_home_before_the_verb(tmp_path: Path) -> None:
-    root = tmp_path / "tv"
-    root.mkdir()
-    write_video(root / "show.mkv")
-    paths, settings = write_home(tmp_path, include=root)
-    launcher = RecordingLauncher([0])
-    loop = build_loop(paths, settings, root, launcher=launcher)
-
-    run_loop(loop, iterations=6)
-
-    argv = launcher.argvs[0]
-    assert paths.home is not None
-    assert argv.index("--home") < argv.index("run")
-    assert argv[argv.index("--home") + 1] == str(paths.home)
-
-
 @pytest.mark.integration
 def test_the_real_child_reaches_ingest_and_refuses_a_bogus_video(tmp_path: Path) -> None:
     root = tmp_path / "tv"

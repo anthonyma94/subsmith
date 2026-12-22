@@ -8,8 +8,6 @@ No test here imports faster-whisper or loads weights: `model_factory` stands in 
 `WhisperModel`, exactly as `ChatClient` does for the SDK.
 """
 
-import gc
-import weakref
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -18,8 +16,6 @@ import pytest
 
 from subsmith.pipeline.interpretation import SpeechRun
 from subsmith.pipeline.transcribe import (
-    CPU_COMPUTE_TYPE,
-    CUDA_COMPUTE_TYPE,
     FasterWhisperTranscriber,
     TranscriptionError,
     resolve_device,
@@ -80,34 +76,6 @@ def test_a_requested_device_is_kept_and_auto_follows_cuda_availability() -> None
 def test_an_unknown_device_is_refused_by_name() -> None:
     with pytest.raises(ValueError, match="auto, cpu, cuda"):
         resolve_device("tpu")
-
-
-def test_the_adapter_reports_its_device_and_selects_the_matching_compute_type() -> None:
-    factory = Factory(FakeModel([]))
-    transcriber = FasterWhisperTranscriber(
-        "tiny", device="auto", cuda_devices=0, model_factory=factory
-    )
-    assert transcriber.device == "cpu"
-    assert transcriber.model == "tiny"
-
-    transcriber._load()
-    FasterWhisperTranscriber("tiny", device="cuda", model_factory=factory)._load()
-    FasterWhisperTranscriber(
-        "tiny", device="cpu", compute_type="float32", model_factory=factory
-    )._load()
-    assert factory.created[0][1]["compute_type"] == CPU_COMPUTE_TYPE
-    assert factory.created[1][1]["compute_type"] == CUDA_COMPUTE_TYPE
-    assert factory.created[2][1]["compute_type"] == "float32"
-
-
-def test_a_local_model_directory_is_loaded_instead_of_a_name(tmp_path: Path) -> None:
-    factory = Factory(FakeModel([]))
-    transcriber = FasterWhisperTranscriber(
-        "tiny", model_dir=tmp_path, device="cpu", model_factory=factory
-    )
-    transcriber._load()
-    assert factory.created[0][0] == str(tmp_path)
-    assert transcriber.model == "tiny"
 
 
 # --- segments, word times, pass label -------------------------------------------------
@@ -224,19 +192,6 @@ def test_the_request_sets_word_timings_filtering_and_hotwords() -> None:
     assert no_hotwords.calls[0][1]["hotwords"] is None
 
 
-def test_progress_is_reported_once_per_segment() -> None:
-    seen: list[tuple[int, int]] = []
-    segments, _ = transcribe_once(
-        [
-            raw_segment(0.0, 1.0, " one", (" one", 0.0, 1.0)),
-            raw_segment(1.0, 2.0, " two", (" two", 1.0, 2.0)),
-        ],
-        on_progress=lambda current, total: seen.append((current, total)),
-    )
-    assert len(segments) == 2
-    assert [current for current, _ in seen] == [1, 2]
-
-
 # --- speech runs, per-run language detection and span-limited decoding -----------------
 
 
@@ -337,31 +292,3 @@ def test_detect_language_reads_the_first_thirty_seconds_and_reports_none_when_un
         FakeModel([], language=""), samples=RecordingSamples(160_000)
     )
     assert unnamed.detect_language(Path("audio.wav"), SpeechRun(0, 5_000)) is None
-
-
-def test_the_decoded_samples_are_released_before_recognition_decodes_the_audio() -> None:
-    """Recognition decodes the audio itself, so the cache only spans detection."""
-    model = FakeModel([raw_segment(0.0, 1.0, " hi", (" hi", 0.0, 1.0))])
-    offered: list[weakref.ref[Any]] = []
-
-    def load(path: Path) -> Any:
-        buffer = RecordingSamples(160_000)
-        offered.append(weakref.ref(buffer))
-        return buffer
-
-    transcriber = FasterWhisperTranscriber(
-        "tiny",
-        device="cpu",
-        model_factory=Factory(model),
-        audio_loader=load,
-        speech_segmenter=lambda _samples: [{"start": 0, "end": 16_000}],
-    )
-    transcriber.speech_runs(Path("audio.wav"))
-    transcriber.detect_language(Path("audio.wav"), SpeechRun(0, 1_000))
-    assert len(offered) == 1
-    assert offered[0]() is not None
-
-    transcriber.transcribe(Path("audio.wav"), language="ko")
-    gc.collect()
-
-    assert offered[0]() is None

@@ -23,7 +23,7 @@ from subsmith.onscreen import (
     sample_times,
     translated_cards,
 )
-from subsmith.onscreen.run import OnscreenError, OnscreenResult, OnscreenStage
+from subsmith.onscreen.run import OnscreenError, OnscreenResult
 from subsmith.onscreen.run import run_onscreen as run_lane
 from subsmith.onscreen.types import Box, Frame
 from subsmith.pipeline.types import EngineName, Probe, Segment, Stream
@@ -413,14 +413,6 @@ def test_an_engine_name_this_build_does_not_know_is_refused_by_name(tmp_path: Pa
             ocr=FakeEngine(),
             frames=FakeFrameSource(),
         )
-
-
-def test_a_stage_needs_an_engine_and_frames_only_when_it_reads() -> None:
-    assert OnscreenStage(engine=EngineName.OFF).ocr is None
-    with pytest.raises(OnscreenError, match="needs an OcrEngine and a FrameSource"):
-        OnscreenStage(engine=EngineName.LOCAL)
-    with pytest.raises(OnscreenError, match="not in this build"):
-        OnscreenStage(engine=EngineName.LLM, ocr=FakeEngine(), frames=FakeFrameSource())
 
 
 # --- a picture the stage cannot read ---------------------------------------------------

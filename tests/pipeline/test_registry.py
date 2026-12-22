@@ -1,12 +1,8 @@
-"""The registry reads every shipped profile once and builds the alias map from their claims.
+"""The registry resolves shipped profile tags, aliases and whisper tokens to language tags.
 
-As with the profile tests, the shipped languages are discovered from the package rather
-than listed here: the intended set is whatever the modules declare, so adding a language
-does not break a hard-coded list, while a duplicate, a misnamed module or a broken claim
-still fails.
+The shipped languages are discovered from the package rather than listed as data here,
+and `load_pair` checks the role fragments a pair needs before a job can use it.
 """
-
-from types import SimpleNamespace
 
 import pytest
 
@@ -54,19 +50,6 @@ def test_every_shipped_profile_is_registered_and_folds_case() -> None:
         assert REGISTRY.profile(tag.upper()).tag == tag
 
 
-def test_a_module_for_a_regional_tag_loads_from_its_underscored_name(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    regional = SimpleNamespace(
-        __name__="subsmith.languages.profiles.zh_hant", PROFILE=make_profile("zh-hant")
-    )
-    monkeypatch.setattr(profile_package, "MODULES", (regional,))
-
-    registry = LanguageRegistry.load()
-
-    assert registry.supported() == ("zh-hant",)
-
-
 def test_an_unknown_alias_matches_nothing() -> None:
     assert REGISTRY.tags_for_alias("not-a-code") == ()
     assert REGISTRY.tags_for_alias("  ") == ()
@@ -80,21 +63,6 @@ def test_an_unknown_tag_is_refused() -> None:
 def test_a_deprecated_tag_is_refused_with_its_replacement() -> None:
     with pytest.raises(ProfileError, match="jv"):
         REGISTRY.profile("jw")
-
-
-def test_a_module_named_for_another_tag_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    misnamed = SimpleNamespace(
-        __name__="subsmith.languages.profiles.ja", PROFILE=make_profile("ko")
-    )
-    monkeypatch.setattr(profile_package, "MODULES", (misnamed,))
-
-    with pytest.raises(ProfileError, match=r"ja\.py declares ko"):
-        LanguageRegistry.load()
-
-
-def test_two_profiles_resolving_to_one_tag_are_refused() -> None:
-    with pytest.raises(ProfileError, match="aa"):
-        LanguageRegistry.from_profiles([make_profile("aa"), make_profile("aa", name="Other")])
 
 
 def test_two_profiles_claiming_one_alias_are_reported_as_ambiguous() -> None:

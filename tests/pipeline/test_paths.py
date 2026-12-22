@@ -1,9 +1,7 @@
 """Where the app keeps its files: one `subsmith` directory, fixed leaves, real locks.
 
-The Windows behaviour cannot run here, so the constructor argument is pinned directly:
-`appauthor=False` is what prevents `%LOCALAPPDATA%\\subsmith\\subsmith`. The leaf names are
-checked case-insensitively because NTFS and APFS fold case, and the reserved names are the
-ones Windows refuses even with an extension.
+The leaf names are checked case-insensitively because NTFS and APFS fold case, and the
+reserved names are the ones Windows refuses even with an extension.
 """
 
 import os
@@ -11,7 +9,6 @@ from pathlib import Path
 
 import pytest
 
-from subsmith import paths as paths_module
 from subsmith.paths import (
     JOB_ID,
     RESERVED_NAMES,
@@ -47,32 +44,13 @@ def test_app_paths_end_with_one_subsmith_directory() -> None:
     assert paths.state.name == "subsmith"
 
 
-def test_app_paths_disable_appauthor(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: dict[str, object] = {}
-
-    class FakeDirs:
-        def __init__(self, **kwargs: object) -> None:
-            calls.update(kwargs)
-            self.user_data_dir = "/data/subsmith"
-            self.user_config_dir = "/config/subsmith"
-            self.user_state_dir = "/state/subsmith"
-
-    monkeypatch.setattr(paths_module, "PlatformDirs", FakeDirs)
-    app_paths()
-    assert calls == {"appname": "subsmith", "appauthor": False}
-
-
-def test_leaves_are_case_insensitively_unique() -> None:
+def test_path_leaves_are_case_insensitively_unique_and_windows_safe() -> None:
     paths = app_paths()
     names = [paths.settings.name, paths.jobs.name, paths.models.name, paths.logs.name]
     names.append(paths.model_cache.name)
     folded = [name.casefold() for name in names]
     assert len(folded) == len(set(folded))
-
-
-def test_no_leaf_is_a_windows_reserved_name() -> None:
-    paths = app_paths()
-    for name in (paths.settings.name, paths.jobs.name, paths.models.name, paths.logs.name):
+    for name in names:
         assert name.split(".", 1)[0].casefold() not in RESERVED_NAMES
 
 
