@@ -586,14 +586,18 @@ An unfinished earlier release is refused before a new version is computed: a lan
 `chore(release):` commit without its `v<version>` tag at HEAD, a version literal that
 differs from the version at the last tag in either direction, a local v tag merged into HEAD
 that origin lacks at the same commit, and a local tag whose name origin carries at another
-commit (the last two only in a real run). `--dry-run` prints the range, classification,
+commit (the last two only in a real run). A release commit whose version was reverted before
+it was tagged is abandoned rather than unfinished, so the next prepare proposes the version
+again. `--dry-run` prints the range, classification,
 version, tag and branch without writing anything or contacting origin. After the merge,
 `--tag-release` recognises the landed release under every landing shape, squash, rebase and
 merge commit included: the release is the `chore(release): <version>` commit landed since
 the previous v tag, whether on HEAD itself (a squash merge, or a rebase merge ending at the
 release commit), anywhere on the merged side (a merge commit, including a release branch
 with follow-up commits or a merge of main into it) or on the history since the previous tag
-(a rebase landing whose release commit is not the tip). Tags are compared as the commits
+(a rebase landing whose release commit is not the tip). A v tag already at HEAD is looked
+past, so a re-run of the workflow reports the same release, and a release commit whose
+version was reverted before it was tagged is skipped. Tags are compared as the commits
 they peel to on both sides, so an annotated tag is accepted when it names HEAD. It checks
 the literal at HEAD against the version, tags HEAD `v<version>` and pushes the tag when
 origin lacks it, accepting an origin tag already at HEAD, and prints nothing when no release

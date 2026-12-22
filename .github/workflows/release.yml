@@ -6,8 +6,10 @@ name: release
 # a merge commit, including a release branch with later commits or a merge of main), this
 # workflow tags that commit, runs the shared check on both runners, builds the Windows and Linux
 # archives, builds and publishes the CPU and CUDA container images, and creates the GitHub
-# release with the notes rendered from the commits since the previous v tag. Every other
-# push to main exits without tagging or publishing anything.
+# release with the notes rendered from the commits since the previous v tag. Re-running the
+# workflow on the same head reports the same tag, and a release landing that is reverted
+# before it was tagged is abandoned. Every other push to main exits without tagging or
+# publishing anything.
 on:
   push:
     branches: [main]

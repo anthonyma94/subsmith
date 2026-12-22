@@ -15,7 +15,9 @@ maintainer's act. After the merge, `--tag-release` recognises the landed release
 under every landing shape a merge produces: a squash merge (HEAD's subject carries the
 version and the pull request number), a rebase merge or a merge commit, including a release
 branch that carries commits after the release commit or a merge of main; the release is the
-newest `chore(release): <version>` subject between the previous v tag and HEAD. It checks
+newest `chore(release): <version>` subject between the previous v tag and HEAD, looking past
+a v tag already at HEAD so a re-run of the workflow reports the same release. A release
+commit whose version was reverted before it was tagged is abandoned and skipped. It checks
 that the literal at HEAD agrees with the version, tags HEAD v<version> and pushes the tag
 when origin lacks it; the release workflow runs the check, builds the archives and the
 container images and publishes the release with the notes. `--dry-run` previews the
@@ -143,12 +145,15 @@ def rev_parse(root: Path, ref: str) -> str | None:
     return completed.stdout.strip() or None
 
 
-def previous_tag(root: Path, rev: str, *, exclude: str | None = None) -> str | None:
+def merged_tags(root: Path, rev: str) -> list[str]:
+    """Every v tag merged into rev, newest version first."""
     completed = _git(root, ["tag", "--list", "v*", "--merged", rev, "--sort=-v:refname"])
-    for line in completed.stdout.splitlines():
-        tag = line.strip()
-        if not TAG_RE.match(tag):
-            continue
+    names = (line.strip() for line in completed.stdout.splitlines())
+    return [tag for tag in names if TAG_RE.match(tag)]
+
+
+def previous_tag(root: Path, rev: str, *, exclude: str | None = None) -> str | None:
+    for tag in merged_tags(root, rev):
         if exclude is not None and tag == exclude:
             continue
         return tag
@@ -723,19 +728,37 @@ def _release_version(root: Path, head: str) -> str | None:
     covers a merge commit whose merged side carries the release commit (including a release
     branch with follow-up commits or a merge of main into it), a rebase landing whose release
     commit is not the tip, and a release whose tag step was missed picked up on the next push
-    to main. A release commit that already has its v tag sits at or before the previous tag
-    and is never seen here.
+    to main. A tag at HEAD is looked past when the scan range is chosen, so a second
+    `--tag-release` (a workflow re-run, or a local tag origin lacks) still finds the release
+    commit that landed with it. A release commit whose version no longer matches the literal
+    at HEAD is an abandoned landing (a reverted release) and is skipped.
     """
     subject = _git(root, ["log", "-1", "--format=%s", head]).stdout.strip()
     match = RELEASE_SUBJECT_RE.match(subject)
     if match is not None:
         return match.group("version")
-    prev = previous_tag(root, head)
-    listed = _git(root, ["log", "--format=%s", f"{prev}..{head}" if prev else head]).stdout
+    prev = None
+    for tag in merged_tags(root, head):
+        if rev_parse(root, f"refs/tags/{tag}^{{commit}}") != head:
+            prev = tag
+            break
+    literal = read_version_at(root, head)
+    spec = f"{prev}..{head}" if prev else head
+    listed = _git(root, ["log", "--format=%H %s", spec]).stdout
     for line in listed.splitlines():
-        match = RELEASE_SUBJECT_RE.match(line.strip())
-        if match is not None:
-            return match.group("version")
+        sha, _, text = line.partition(" ")
+        match = RELEASE_SUBJECT_RE.match(text.strip())
+        if match is None:
+            continue
+        version = match.group("version")
+        if (
+            literal is not None
+            and literal != version
+            and read_version_at(root, sha) == version
+            and read_version_at(root, f"{sha}^") == literal
+        ):
+            continue
+        return version
     return None
 
 
