@@ -1,21 +1,50 @@
 name: release
 
-# A tag builds both desktop archives and attaches them to a GitHub release. The same
-# check workflow that gates pull requests runs first, on both runners, so a tag cannot
-# publish an archive whose make check did not pass.
+# A merged release pull request is the release. The pull request carries the next version in
+# the one __version__ literal and the title `chore(release): <version>`; once it is merged
+# (squash merged, so the landed subject is `chore(release): <version> (#N)`), this workflow
+# tags that commit, runs the shared check on both runners, builds the Windows and Linux
+# archives, builds and publishes the CPU and CUDA container images, and creates the GitHub
+# release with the notes rendered from the commits since the previous v tag. Every other
+# push to main exits without tagging or publishing anything.
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
 
 permissions:
   contents: write
+  packages: write
 
 jobs:
+  tag:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: tag the landed release commit
+        id: release
+        run: |
+          tag="$(python3 scripts/release.py --tag-release)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [ -n "$tag" ]; then
+            echo "releasing $tag at $GITHUB_SHA"
+          else
+            echo "push $(git rev-parse --short HEAD) is not a release; nothing to publish"
+          fi
+
   ci:
+    needs: tag
+    if: needs.tag.outputs.tag != ''
     uses: ./.github/workflows/check.yml
 
   archives:
-    needs: ci
+    needs: [tag, ci]
+    if: needs.tag.outputs.tag != ''
     strategy:
       fail-fast: false
       matrix:
@@ -76,8 +105,34 @@ jobs:
             dist/subsmith-linux-x64.tar.gz
           if-no-files-found: error
 
+  images:
+    needs: [tag, ci]
+    if: needs.tag.outputs.tag != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: log in to the GitHub container registry
+        run: |
+          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: build and push the CPU and CUDA images
+        env:
+          TAG: ${{ needs.tag.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          owner="$(echo "$REPO" | tr '[:upper:]' '[:lower:]')"
+          for variant in cpu cuda; do
+            image="ghcr.io/$owner:$TAG-$variant"
+            docker build -f "Dockerfile.$variant" -t "$image" .
+            docker push "$image"
+            docker tag "$image" "ghcr.io/$owner:$variant"
+            docker push "ghcr.io/$owner:$variant"
+          done
+
   publish:
-    needs: archives
+    needs: [tag, archives, images]
+    if: needs.tag.outputs.tag != ''
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -89,12 +144,15 @@ jobs:
           path: release
           merge-multiple: true
       - name: write the release notes for the tag
-        run: python3 scripts/release.py --notes "$GITHUB_REF_NAME" > release-notes.md
+        env:
+          TAG: ${{ needs.tag.outputs.tag }}
+        run: python3 scripts/release.py --notes "$TAG" > release-notes.md
       - name: attach both archives to the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.tag.outputs.tag }}
         run: |
-          gh release create "$GITHUB_REF_NAME" \
+          gh release create "$TAG" \
             release/subsmith-windows-x64.zip release/subsmith-linux-x64.tar.gz \
-            --title "$GITHUB_REF_NAME" --notes-file release-notes.md
+            --title "$TAG" --notes-file release-notes.md

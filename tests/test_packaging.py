@@ -1039,8 +1039,8 @@ def test_ci_builds_both_archives_from_a_tag_and_attaches_them_to_the_release() -
     assert (ROOT / ".github" / "workflows" / "release.yml").is_file()
     workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
 
-    assert "\n  push:\n    tags:" in workflow
-    assert '"v*"' in workflow or "'v*'" in workflow
+    assert "\n  push:\n    branches: [main]" in workflow
+    assert "scripts/release.py --tag-release" in workflow
     assert "uses: ./.github/workflows/check.yml" in workflow
     assert "packaging/build.py" in workflow
     assert "ubuntu-latest" in workflow
@@ -1049,6 +1049,7 @@ def test_ci_builds_both_archives_from_a_tag_and_attaches_them_to_the_release() -
     assert "subsmith-windows-x64.zip" in workflow
     assert "subsmith-linux-x64.tar.gz" in workflow
     assert "contents: write" in workflow
+    assert "packages: write" in workflow
     assert "secrets." not in workflow
     assert "environment:" not in workflow
 

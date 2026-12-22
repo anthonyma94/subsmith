@@ -57,8 +57,10 @@ does not match the format. Hooks are per clone, so run it once.
 Version policy: the version lives in the package as `__version__` in
 `src/subsmith/__init__.py` and is tagged `vX.Y.Z`. Before 1.0,
 a breaking change moves the minor version, because the public surface is not promised yet.
-Every release note is generated from the commits between tags; the release process lands
-with packaging (milestone M4).
+A release is a pull request: `scripts/release.py` writes the next version on a branch, the
+maintainer merges it, and the release workflow tags the merged commit, builds the archives
+and the container images and publishes the release with notes generated from the commits
+between tags.
 
 ## Reporting a bad subtitle file
 
