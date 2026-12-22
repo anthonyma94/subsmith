@@ -9,13 +9,17 @@ cancels an in-range commit or follows the class of the older commit it reverts.
 
 The default run is the bump: it writes the next SemVer into the one __version__ literal in
 the package, commits chore(release): <version> on a new branch chore/release-<version> and
-pushes that branch, printing the pull-request URL. Merging the pull request is the
+pushes that branch, printing the pull-request URL; a failed push returns the checkout to
+main and deletes the new local branch so a retry can run. Merging the pull request is the
 maintainer's act. After the merge, `--tag-release` recognises the landed release commit
-(its subject is chore(release): <version>, with the pull request number a squash merge
-appends), checks that the literal at HEAD agrees with it, and tags that commit v<version>;
-the release workflow runs the check, builds the archives and the container images and
-publishes the release with the notes. `--dry-run` previews the classification and writes
-nothing. `--notes <tag>` prints the markdown notes for the range ending at that tag.
+under every landing shape a merge produces: a squash merge (HEAD's subject carries the
+version and the pull request number), a rebase merge (HEAD's subject carries the version)
+or a merge commit (HEAD's second parent carries the release subject). It checks that the
+literal at HEAD agrees with the version, tags HEAD v<version> and pushes the tag when
+origin lacks it; the release workflow runs the check, builds the archives and the
+container images and publishes the release with the notes. `--dry-run` previews the
+classification and writes nothing. `--notes <tag>` prints the markdown notes for the range
+ending at that tag.
 """
 
 import argparse
@@ -101,6 +105,7 @@ class Entry:
     is_merge: bool
     cancelled: bool = False
     bump: Bump = Bump.NONE
+    reverted_section: str | None = None
 
 
 def _git(root: Path, args: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -218,6 +223,18 @@ def _target_class(root: Path, sha: str) -> Bump:
     return Bump.NONE
 
 
+def _commit_section(root: Path, sha: str) -> str:
+    """The notes section the single message of a commit belongs to."""
+    raw = _git(root, ["show", "-s", "--format=%B", sha]).stdout
+    subject, _body, _parsed_type, bang, footer, _target = parse_message(raw)
+    if bang or footer is not None:
+        return "Breaking Changes"
+    parsed = SUBJECT_RE.match(subject)
+    if parsed is None:
+        return "Other"
+    return SECTION_FOR_TYPE.get(parsed.group("type"), "Other")
+
+
 def classify(root: Path, entries: list[Entry]) -> None:
     by_sha = {entry.sha: entry for entry in entries}
     resolved: dict[str, str | None] = {}
@@ -263,6 +280,7 @@ def classify(root: Path, entries: list[Entry]) -> None:
             target_sha = resolved.get(entry.revert_target)
             if target_sha is not None and target_sha not in by_sha:
                 entry.bump = _target_class(root, target_sha)
+                entry.reverted_section = _commit_section(root, target_sha)
                 continue
         if entry.parsed_type == "feat":
             entry.bump = Bump.MINOR
@@ -334,16 +352,14 @@ def write_version(root: Path, new_version: str) -> None:
 def unfinished_release(root: Path, prev: str | None, current: str) -> str | None:
     """Refuse when an earlier release is half done.
 
-    A landed chore(release): <version> commit on HEAD without its v<version> tag means the
-    tag step after the merge never finished; a version literal that differs from the one the
-    last tag carries means the two disagree.
+    A landed release commit on HEAD without its v<version> tag means the tag step after the
+    merge never finished; a version literal that differs from the one the last tag carries
+    means the two disagree.
     """
     head = rev_parse(root, "HEAD")
     if head is not None:
-        subject = _git(root, ["log", "-1", "--format=%s", head]).stdout.strip()
-        match = RELEASE_SUBJECT_RE.match(subject)
-        if match is not None:
-            version = match.group("version")
+        version = _release_version(root, head)
+        if version is not None:
             tag = f"v{version}"
             if SEMVER_RE.match(version) is not None and rev_parse(root, f"refs/tags/{tag}") != head:
                 return (
@@ -455,13 +471,20 @@ def _note_section(text: str, breaking: bool) -> str:
 
 def render_notes(root: Path, entries: list[Entry], prev: str | None, tag: str) -> str:
     grouped: dict[str, list[str]] = {name: [] for name in SECTIONS}
+    seen: set[str] = set()
     for entry in entries:
         if entry.is_merge or entry.cancelled:
             continue
         for text, breaking in _note_messages(entry):
             if RELEASE_SUBJECT_RE.match(text):
                 continue
-            section = _note_section(text, breaking)
+            if text in seen:
+                continue
+            seen.add(text)
+            if entry.reverted_section is not None and not breaking:
+                section = entry.reverted_section
+            else:
+                section = _note_section(text, breaking)
             grouped[section].append(f"- {text}")
     blocks = [f"## {name}\n\n" + "\n".join(lines) for name, lines in grouped.items() if lines]
     link = f"**Full changelog**: {compare_url(root, prev, tag)}"
@@ -636,7 +659,10 @@ def prepare_release(root: Path, *, dry_run: bool) -> None:
     if remote_branch.returncode != 0:
         raise ReleaseError("git ls-remote origin failed")
     if remote_branch.stdout.strip():
-        raise ReleaseError(f"branch {release_branch} already exists on origin")
+        raise ReleaseError(
+            f"branch {release_branch} already exists on origin; delete it with "
+            f"'git push origin --delete {release_branch}' if its pull request was closed"
+        )
 
     write_version(root, next_version)
     switched = _git(root, ["switch", "--quiet", "-c", release_branch], check=False)
@@ -653,29 +679,53 @@ def prepare_release(root: Path, *, dry_run: bool) -> None:
         raise ReleaseError("git commit produced no HEAD")
     refspec = f"refs/heads/{release_branch}:refs/heads/{release_branch}"
     pushed = _git(root, ["push", "--quiet", "origin", refspec], check=False)
-    if pushed.returncode != 0:
-        raise ReleaseError(f"push to refs/heads/{release_branch} failed")
-    if read_remote_ref(root, f"refs/heads/{release_branch}") != new_commit:
+    landed = pushed.returncode == 0 and (
+        read_remote_ref(root, f"refs/heads/{release_branch}") == new_commit
+    )
+    if not landed:
+        # A half-done prepare would leave the checkout on the release branch with a commit
+        # the maintainer cannot rerun past, so the failed attempt is rolled back to main.
+        _git(root, ["switch", "--quiet", "main"], check=False)
+        _git(root, ["branch", "-D", release_branch], check=False)
+        if pushed.returncode != 0:
+            raise ReleaseError(f"push to refs/heads/{release_branch} failed")
         raise ReleaseError(f"refs/heads/{release_branch} did not land on origin")
     print(f"prepared {tag} on {release_branch}")
     with contextlib.suppress(ReleaseError):
         print(f"{repository_url(root)}/pull/new/{release_branch}")
 
 
+def _release_version(root: Path, head: str) -> str | None:
+    """The version a landed commit releases, or None when it is not a release.
+
+    A squash merge puts the release subject on HEAD with the pull request number appended; a
+    rebase merge leaves the release commit's own subject on HEAD; a merge commit puts the
+    release subject on HEAD's second parent, the release branch's own commit.
+    """
+    subject = _git(root, ["log", "-1", "--format=%s", head]).stdout.strip()
+    match = RELEASE_SUBJECT_RE.match(subject)
+    if match is not None:
+        return match.group("version")
+    parents = _git(root, ["rev-list", "--parents", "-n", "1", head]).stdout.split()[1:]
+    if len(parents) < 2:
+        return None
+    second_subject = _git(root, ["log", "-1", "--format=%s", parents[1]]).stdout.strip()
+    match = RELEASE_SUBJECT_RE.match(second_subject)
+    return match.group("version") if match is not None else None
+
+
 def tag_release(root: Path) -> str:
     """Tag a landed release commit on main, or return an empty string when HEAD is not one.
 
-    The release pull request is squash merged, so the landed commit's subject is the pull
-    request title with the pull request number appended: `chore(release): <version> (#N)`.
+    Every landing shape a merge produces is recognised: a squash merge, a rebase merge and a
+    merge commit. The tag always points at HEAD, the commit that landed on main.
     """
     head = rev_parse(root, "HEAD")
     if head is None:
         raise ReleaseError("no HEAD to tag")
-    subject = _git(root, ["log", "-1", "--format=%s", head]).stdout.strip()
-    match = RELEASE_SUBJECT_RE.match(subject)
-    if match is None:
+    version = _release_version(root, head)
+    if version is None:
         return ""
-    version = match.group("version")
     if SEMVER_RE.match(version) is None:
         raise ReleaseError(f"release subject names {version!r}, which is not SemVer")
     tag = f"v{version}"
@@ -685,18 +735,14 @@ def tag_release(root: Path) -> str:
             f"HEAD {head[:7]} names {version} but {VERSION_FILE} has __version__ {current}"
         )
     local = rev_parse(root, f"refs/tags/{tag}")
-    if local is not None:
-        if rev_parse(root, f"refs/tags/{tag}^{{commit}}") == head:
-            return tag
+    if local is not None and rev_parse(root, f"refs/tags/{tag}^{{commit}}") != head:
         raise ReleaseError(f"tag {tag} already exists at {local[:7]}, not at HEAD {head[:7]}")
-    remote = _git(root, ["ls-remote", "origin", f"refs/tags/{tag}"], check=False)
-    if remote.returncode != 0:
-        raise ReleaseError("git ls-remote origin failed")
-    if remote.stdout.strip():
-        if read_remote_ref(root, f"refs/tags/{tag}") == head:
-            return tag
-        raise ReleaseError(f"tag {tag} already exists on origin")
-    _git(root, ["tag", tag, head])
+    plain, peeled = origin_tags(root)
+    carried = peeled.get(tag, plain.get(tag))
+    if carried is not None and carried != head:
+        raise ReleaseError(f"tag {tag} already exists on origin at {carried[:7]}, not at HEAD")
+    if local is None:
+        _git(root, ["tag", tag, head])
     pushed = _git(root, ["push", "--quiet", "origin", f"refs/tags/{tag}"], check=False)
     if pushed.returncode != 0:
         raise ReleaseError(f"push to refs/tags/{tag} failed")

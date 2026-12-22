@@ -579,14 +579,19 @@ One deliberate act by the maintainer: opening and merging a release pull request
 `chore/release-<version>` and pushes that branch, printing the pull-request URL. A dirty
 tree, a branch other than main, `HEAD` unequal to `origin/main`, a tag or branch that
 already exists, a version literal that is not SemVer and a range with no bumping commit are
-refused before anything is written, and an unfinished earlier release (an untagged release
-commit on HEAD, a version ahead of the last tag, or a local v tag at HEAD that origin does
-not carry at the same commit) is refused before a new version is computed. `--dry-run`
-prints the range, classification, version, tag and branch without writing or contacting
-origin. After the merge, `--tag-release` recognises the landed release commit (squash
-merged, so the subject is `chore(release): <version> (#N)`), checks the literal at HEAD
-against it and tags that commit `v<version>` and pushes the tag, or prints nothing when
-HEAD is not a landed release.
+refused before anything is written. When the branch push fails or does not land on origin,
+the checkout returns to main and the local release branch is deleted, so a retry can run.
+An unfinished earlier release is refused before a new version is computed: an untagged
+release commit on HEAD, a version literal that differs from the version at the last tag in
+either direction, a local v tag merged into HEAD that origin lacks at the same commit, and
+a local tag whose name origin carries at another commit (the last two only in a real run).
+`--dry-run` prints the range, classification, version, tag and branch without writing
+anything or contacting origin. After the merge, `--tag-release` recognises the landed
+release under every landing shape: a squash merge (`chore(release): <version> (#N)` on
+HEAD), a rebase merge (the release subject on HEAD) or a merge commit (the release subject
+on HEAD's second parent). It checks the literal at HEAD against the version, tags HEAD
+`v<version>` and pushes the tag, pushing again when a local tag at HEAD reached origin on
+neither run, and prints nothing when HEAD carries no release subject.
 
 Where: `scripts/release.py`, `.github/workflows/release.yml`
 
@@ -599,12 +604,13 @@ Build System, Continuous Integration, Chores and Other, ending with a changelog 
 a compare URL from the second tag onward and the commits URL for the first tag. A
 squash-merged pull request keeps its title as the commit subject and its own commits as
 `* type(scope): description` bullets in the body: the bullets are the listed messages when
-present and the subject is listed otherwise, so every conventional commit message of the
-release appears, and a commit without a conventional message lands under Other. Cancelled
-revert pairs are dropped except that a revert of an older release commit follows the class
-of what it reverted, and the landed `chore(release):` commit is left out. The release
-workflow writes the output to a file and passes `--notes-file` when it creates the GitHub
-release.
+present and the subject is listed otherwise, each message listed once at its first
+appearance even when stacked branches repeat a bullet, and a commit without a conventional
+message lands under Other. Cancelled revert pairs are dropped except that a revert of an
+older release commit is listed under the reverted commit's section (Breaking Changes,
+Features, Bug Fixes, Performance Improvements, Documentation or Other as its class
+dictates), and the landed `chore(release):` commit is left out. The release workflow writes
+the output to a file and passes `--notes-file` when it creates the GitHub release.
 
 Where: `scripts/release.py`
 

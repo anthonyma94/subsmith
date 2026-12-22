@@ -395,8 +395,36 @@ def test_a_failed_branch_push_names_the_ref_and_leaves_no_remote_branch(tmp_path
     assert result.returncode != 0
     assert "refs/heads/chore/release-0.1.0" in result.stderr
     assert remote_ref(repo, "refs/heads/chore/release-0.1.0") is None
-    assert remote_ref(repo, "refs/heads/main") == rev(repo, "HEAD^")
+    assert remote_ref(repo, "refs/heads/main") == rev(repo, "HEAD")
     assert git(repo.path, "tag", "--list", env=repo.env).stdout.strip() == ""
+
+
+def test_a_failed_branch_push_returns_to_main_and_a_retry_prepares_the_release(
+    tmp_path: Path,
+) -> None:
+    repo = init_repo(tmp_path, "0.0.0")
+    assert repo.remote is not None
+    commit(repo, "feat(cli): add a status verb")
+    push_main(repo)
+    git(repo.remote, "config", "receive.hideRefs", "refs/heads/chore", env=repo.env)
+
+    failed = run_release(repo)
+
+    assert failed.returncode != 0
+    assert "refs/heads/chore/release-0.1.0" in failed.stderr
+    branch = git(repo.path, "symbolic-ref", "--short", "HEAD", env=repo.env).stdout.strip()
+    assert branch == "main"
+    local_branches = git(repo.path, "branch", "--list", "chore/release-0.1.0", env=repo.env).stdout
+    assert local_branches.strip() == ""
+    assert git(repo.path, "status", "--porcelain", env=repo.env).stdout == ""
+    assert '__version__ = "0.0.0"' in (repo.path / VERSION_FILE).read_text(encoding="utf-8")
+
+    git(repo.remote, "config", "--unset", "receive.hideRefs", env=repo.env)
+    retried = run_release(repo)
+
+    assert retried.returncode == 0, retried.stderr
+    assert "prepared v0.1.0 on chore/release-0.1.0" in retried.stdout
+    assert remote_ref(repo, "refs/heads/chore/release-0.1.0") == rev(repo, "HEAD")
 
 
 # --- refusals name the condition and change nothing --------------------------------------
@@ -518,6 +546,7 @@ def test_a_remote_release_branch_without_a_local_one_is_refused(tmp_path: Path) 
     assert result.returncode != 0
     assert "chore/release-0.1.0" in result.stderr
     assert "already exists on origin" in result.stderr
+    assert "git push origin --delete chore/release-0.1.0" in result.stderr
     assert snapshot(repo) == before
 
 
@@ -762,6 +791,138 @@ def test_tag_release_refuses_a_release_subject_that_is_not_semver(tmp_path: Path
     assert git(repo.path, "tag", "--list", env=repo.env).stdout.strip() == ""
 
 
+def _merge_land(repo: Repo, version: str, *, subject: str | None = None) -> str:
+    """Mimic a merge-commit landing: a release branch merged into main with --no-ff."""
+    branch = f"chore/release-{version}"
+    git(repo.path, "switch", "-q", "-c", branch, env=repo.env)
+    write_version(repo.path, version)
+    git(repo.path, "add", VERSION_FILE, env=repo.env)
+    git(repo.path, "commit", "-q", "-m", subject or f"chore(release): {version}", env=repo.env)
+    git(repo.path, "switch", "-q", "main", env=repo.env)
+    git(
+        repo.path,
+        "merge",
+        "-q",
+        "--no-ff",
+        "-m",
+        f"Merge pull request #67 from example/{branch}",
+        branch,
+        env=repo.env,
+    )
+    head = rev(repo, "HEAD")
+    push_main(repo)
+    return head
+
+
+def test_tag_release_tags_a_merge_commit_that_lands_a_release_commit(tmp_path: Path) -> None:
+    repo = init_repo(tmp_path, "0.0.0")
+    commit(repo, "feat(cli): add a status verb")
+    push_main(repo)
+    head = _merge_land(repo, "0.1.0")
+
+    result = run_release(repo, "--tag-release")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "v0.1.0"
+    assert rev(repo, "refs/tags/v0.1.0") == head
+    assert remote_ref(repo, "refs/tags/v0.1.0") == head
+
+
+def test_tag_release_refuses_a_merge_commit_whose_release_version_disagrees_with_the_literal(
+    tmp_path: Path,
+) -> None:
+    repo = init_repo(tmp_path, "0.0.0")
+    commit(repo, "feat(cli): add a status verb")
+    push_main(repo)
+    _merge_land(repo, "0.2.0", subject="chore(release): 0.1.0")
+    before = snapshot(repo)
+
+    result = run_release(repo, "--tag-release")
+
+    assert result.returncode != 0
+    assert "0.1.0" in result.stderr
+    assert "0.2.0" in result.stderr
+    assert snapshot(repo) == before
+
+
+def test_tag_release_tags_nothing_for_a_merge_commit_that_lands_no_release(tmp_path: Path) -> None:
+    repo = init_repo(tmp_path, "0.0.0")
+    commit(repo, "feat(cli): add a status verb")
+    push_main(repo)
+    git(repo.path, "switch", "-q", "-c", "feature/status", env=repo.env)
+    commit(repo, "feat(cli): add a second verb")
+    git(repo.path, "switch", "-q", "main", env=repo.env)
+    git(
+        repo.path,
+        "merge",
+        "-q",
+        "--no-ff",
+        "-m",
+        "Merge pull request #68 from example/feature/status",
+        "feature/status",
+        env=repo.env,
+    )
+    push_main(repo)
+    before = snapshot(repo)
+
+    result = run_release(repo, "--tag-release")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == ""
+    assert snapshot(repo) == before
+
+
+def test_tag_release_pushes_a_local_tag_at_head_that_origin_lacks(tmp_path: Path) -> None:
+    repo = init_repo(tmp_path, "0.0.0")
+    commit(repo, "feat(cli): add a status verb")
+    push_main(repo)
+    head = _squash_land(repo, "chore(release): 0.1.0 (#67)", "0.1.0")
+    git(repo.path, "tag", "v0.1.0", head, env=repo.env)
+    assert remote_ref(repo, "refs/tags/v0.1.0") is None
+
+    result = run_release(repo, "--tag-release")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "v0.1.0"
+    assert remote_ref(repo, "refs/tags/v0.1.0") == head
+
+
+def test_tag_release_refuses_a_local_tag_at_head_that_origin_carries_at_another_commit(
+    tmp_path: Path,
+) -> None:
+    repo = init_repo(tmp_path, "0.0.0")
+    earlier = rev(repo, "HEAD")
+    commit(repo, "feat(cli): add a status verb")
+    push_main(repo)
+    git(repo.path, "tag", "v0.1.0", earlier, env=repo.env)
+    git(repo.path, "push", "-q", "origin", "refs/tags/v0.1.0", env=repo.env)
+    head = _squash_land(repo, "chore(release): 0.1.0 (#67)", "0.1.0")
+    git(repo.path, "tag", "-f", "v0.1.0", head, env=repo.env)
+
+    result = run_release(repo, "--tag-release")
+
+    assert result.returncode != 0
+    assert "v0.1.0" in result.stderr
+    assert "origin" in result.stderr
+
+
+def test_a_merge_commit_landing_an_untagged_release_blocks_the_next_prepare(tmp_path: Path) -> None:
+    repo = init_repo(tmp_path, "0.0.0")
+    commit(repo, "feat(cli): add a status verb")
+    push_main(repo)
+    _merge_land(repo, "0.1.0")
+    before = snapshot(repo)
+
+    result = run_release(repo, "--dry-run")
+
+    assert result.returncode != 0
+    lines = result.stderr.strip().splitlines()
+    assert len(lines) == 1, result.stderr
+    assert "unfinished release" in lines[0]
+    assert "v0.1.0" in lines[0]
+    assert snapshot(repo) == before
+
+
 # --- release notes from the same classifier ----------------------------------------------
 
 
@@ -933,6 +1094,63 @@ def test_notes_do_not_list_a_mid_body_breaking_quotation(tmp_path: Path) -> None
     assert result.returncode == 0, result.stderr
     assert "## Breaking Changes" not in result.stdout
     assert "- fix(cli): tiny fix" in sections_of(result.stdout)["Bug Fixes"]
+
+
+@pytest.mark.parametrize(
+    ("old_subject", "section"),
+    [
+        ("feat(cli): add a status verb", "Features"),
+        ("feat(api)!: drop the v1 endpoint", "Breaking Changes"),
+        ("fix(cli): keep the existing verb", "Bug Fixes"),
+        ("perf(transcribe): skip silent chunks", "Performance Improvements"),
+        ("docs: describe the setup", "Documentation"),
+        ("Update the docs by hand", "Other"),
+    ],
+)
+def test_notes_file_a_revert_of_an_older_commit_under_the_reverted_commits_section(
+    tmp_path: Path, old_subject: str, section: str
+) -> None:
+    repo = init_repo(tmp_path, "0.1.0", with_remote=False)
+    old = commit(repo, old_subject)
+    git(repo.path, "tag", "v0.1.0", env=repo.env)
+    commit(repo, "fix(cli): keep the existing verb")
+    git(repo.path, "revert", "--no-edit", old, env=repo.env)
+    git(repo.path, "tag", "v0.2.0", env=repo.env)
+    add_github_origin(repo)
+
+    result = run_release(repo, "--notes", "v0.2.0")
+
+    assert result.returncode == 0, result.stderr
+    sections = sections_of(result.stdout)
+    assert f'- Revert "{old_subject}"' in sections[section]
+
+
+def test_notes_list_a_message_repeated_across_stacked_squash_bodies_once(tmp_path: Path) -> None:
+    repo = init_repo(tmp_path, "0.1.0", with_remote=False)
+    git(repo.path, "tag", "v0.1.0", env=repo.env)
+    commit(
+        repo,
+        "feat(cli): add a status verb (#65)",
+        body="* feat(cli): add a status verb\n",
+    )
+    commit(
+        repo,
+        "feat(cli): add a second verb (#66)",
+        body=(
+            "* feat(cli): add a second verb\n\n"
+            "* feat(cli): add a status verb\n\n"
+            "Prose explaining the stacked branch.\n"
+        ),
+    )
+    git(repo.path, "tag", "v0.2.0", env=repo.env)
+    add_github_origin(repo)
+
+    result = run_release(repo, "--notes", "v0.2.0")
+
+    assert result.returncode == 0, result.stderr
+    sections = sections_of(result.stdout)
+    assert sections["Features"].count("- feat(cli): add a status verb") == 1
+    assert sections["Features"].count("- feat(cli): add a second verb") == 1
 
 
 # --- a revert of a revert restores the commit it cancelled -------------------------------
