@@ -2,8 +2,8 @@ name: release
 
 # A merged release pull request is the release. The pull request carries the next version in
 # the one __version__ literal and the title `chore(release): <version>`; once it is merged
-# (squash merged, so the landed subject is `chore(release): <version> (#N)`; a rebase merge
-# leaves the release subject on HEAD and a merge commit puts it on HEAD's second parent), this
+# (squash merged, so the landed subject is `chore(release): <version> (#N)`; a rebase merge or
+# a merge commit, including a release branch with later commits or a merge of main), this
 # workflow tags that commit, runs the shared check on both runners, builds the Windows and Linux
 # archives, builds and publishes the CPU and CUDA container images, and creates the GitHub
 # release with the notes rendered from the commits since the previous v tag. Every other

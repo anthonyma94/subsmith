@@ -13,10 +13,11 @@ pushes that branch, printing the pull-request URL; a failed push returns the che
 main and deletes the new local branch so a retry can run. Merging the pull request is the
 maintainer's act. After the merge, `--tag-release` recognises the landed release commit
 under every landing shape a merge produces: a squash merge (HEAD's subject carries the
-version and the pull request number), a rebase merge (HEAD's subject carries the version)
-or a merge commit (HEAD's second parent carries the release subject). It checks that the
-literal at HEAD agrees with the version, tags HEAD v<version> and pushes the tag when
-origin lacks it; the release workflow runs the check, builds the archives and the
+version and the pull request number), a rebase merge or a merge commit, including a release
+branch that carries commits after the release commit or a merge of main; the release is the
+newest `chore(release): <version>` subject between the previous v tag and HEAD. It checks
+that the literal at HEAD agrees with the version, tags HEAD v<version> and pushes the tag
+when origin lacks it; the release workflow runs the check, builds the archives and the
 container images and publishes the release with the notes. `--dry-run` previews the
 classification and writes nothing. `--notes <tag>` prints the markdown notes for the range
 ending at that tag.
@@ -352,19 +353,20 @@ def write_version(root: Path, new_version: str) -> None:
 def unfinished_release(root: Path, prev: str | None, current: str) -> str | None:
     """Refuse when an earlier release is half done.
 
-    A landed release commit on HEAD without its v<version> tag means the tag step after the
-    merge never finished; a version literal that differs from the one the last tag carries
-    means the two disagree.
+    A release commit landed since the last v tag whose v<version> tag is missing or points
+    elsewhere means the tag step after the merge never finished; a version literal that differs
+    from the one the last tag carries means the two disagree.
     """
     head = rev_parse(root, "HEAD")
     if head is not None:
         version = _release_version(root, head)
         if version is not None:
             tag = f"v{version}"
-            if SEMVER_RE.match(version) is not None and rev_parse(root, f"refs/tags/{tag}") != head:
+            tagged = rev_parse(root, f"refs/tags/{tag}^{{commit}}")
+            if SEMVER_RE.match(version) is not None and tagged != head:
                 return (
-                    f"unfinished release: HEAD {head[:7]} commits chore(release): {version} "
-                    f"without tag {tag}; tag it and push refs/tags/{tag}, or discard the commit"
+                    f"unfinished release: chore(release): {version} landed without tag {tag}; "
+                    f"tag the landing commit and push refs/tags/{tag}, or discard the commit"
                 )
     if prev is not None:
         tagged = read_version_at(root, prev)
@@ -673,7 +675,17 @@ def prepare_release(root: Path, *, dry_run: bool) -> None:
         root, ["commit", "--quiet", "-m", f"chore(release): {next_version}"], check=False
     )
     if committed.returncode != 0:
-        raise ReleaseError("git commit failed")
+        # A commit that fails (no git identity, a refusing hook) would leave the checkout on
+        # the release branch with the version literal rewritten and staged, so the failed
+        # attempt is rolled back to main with the literal restored and the branch deleted.
+        _git(root, ["switch", "--quiet", "main"], check=False)
+        _git(
+            root,
+            ["restore", "--quiet", "--source=HEAD", "--staged", "--worktree", "--", VERSION_FILE],
+            check=False,
+        )
+        _git(root, ["branch", "-D", release_branch], check=False)
+        raise ReleaseError(f"git commit failed: {_error_text(committed, 'git commit refused')}")
     new_commit = rev_parse(root, "HEAD")
     if new_commit is None:
         raise ReleaseError("git commit produced no HEAD")
@@ -695,30 +707,44 @@ def prepare_release(root: Path, *, dry_run: bool) -> None:
         print(f"{repository_url(root)}/pull/new/{release_branch}")
 
 
+def _error_text(completed: subprocess.CompletedProcess[str], fallback: str) -> str:
+    """The first non-empty line of git's stderr, which is where a refusal states its cause."""
+    for line in completed.stderr.splitlines():
+        if line.strip():
+            return " ".join(line.split())
+    return fallback
+
+
 def _release_version(root: Path, head: str) -> str | None:
     """The version a landed commit releases, or None when it is not a release.
 
-    A squash merge puts the release subject on HEAD with the pull request number appended; a
-    rebase merge leaves the release commit's own subject on HEAD; a merge commit puts the
-    release subject on HEAD's second parent, the release branch's own commit.
+    A squash or rebase merge leaves the release subject on HEAD itself. Otherwise the release
+    is the newest `chore(release): <version>` subject landed since the previous v tag: that
+    covers a merge commit whose merged side carries the release commit (including a release
+    branch with follow-up commits or a merge of main into it), a rebase landing whose release
+    commit is not the tip, and a release whose tag step was missed picked up on the next push
+    to main. A release commit that already has its v tag sits at or before the previous tag
+    and is never seen here.
     """
     subject = _git(root, ["log", "-1", "--format=%s", head]).stdout.strip()
     match = RELEASE_SUBJECT_RE.match(subject)
     if match is not None:
         return match.group("version")
-    parents = _git(root, ["rev-list", "--parents", "-n", "1", head]).stdout.split()[1:]
-    if len(parents) < 2:
-        return None
-    second_subject = _git(root, ["log", "-1", "--format=%s", parents[1]]).stdout.strip()
-    match = RELEASE_SUBJECT_RE.match(second_subject)
-    return match.group("version") if match is not None else None
+    prev = previous_tag(root, head)
+    listed = _git(root, ["log", "--format=%s", f"{prev}..{head}" if prev else head]).stdout
+    for line in listed.splitlines():
+        match = RELEASE_SUBJECT_RE.match(line.strip())
+        if match is not None:
+            return match.group("version")
+    return None
 
 
 def tag_release(root: Path) -> str:
     """Tag a landed release commit on main, or return an empty string when HEAD is not one.
 
     Every landing shape a merge produces is recognised: a squash merge, a rebase merge and a
-    merge commit. The tag always points at HEAD, the commit that landed on main.
+    merge commit, including a release branch that carries later commits or a merge of main.
+    The tag always points at HEAD, the commit that landed on main.
     """
     head = rev_parse(root, "HEAD")
     if head is None:
@@ -734,20 +760,25 @@ def tag_release(root: Path) -> str:
         raise ReleaseError(
             f"HEAD {head[:7]} names {version} but {VERSION_FILE} has __version__ {current}"
         )
-    local = rev_parse(root, f"refs/tags/{tag}")
-    if local is not None and rev_parse(root, f"refs/tags/{tag}^{{commit}}") != head:
-        raise ReleaseError(f"tag {tag} already exists at {local[:7]}, not at HEAD {head[:7]}")
+    # Both sides are compared as commits: an annotated tag has its own object id, so the ref
+    # itself says nothing about which commit the tag names.
+    local_commit = rev_parse(root, f"refs/tags/{tag}^{{commit}}")
+    if local_commit is not None and local_commit != head:
+        raise ReleaseError(f"tag {tag} already exists at {local_commit[:7]}, not at HEAD {head[:7]}")
     plain, peeled = origin_tags(root)
     carried = peeled.get(tag, plain.get(tag))
     if carried is not None and carried != head:
         raise ReleaseError(f"tag {tag} already exists on origin at {carried[:7]}, not at HEAD")
-    if local is None:
+    if carried == head:
+        return tag
+    if rev_parse(root, f"refs/tags/{tag}") is None:
         _git(root, ["tag", tag, head])
     pushed = _git(root, ["push", "--quiet", "origin", f"refs/tags/{tag}"], check=False)
     if pushed.returncode != 0:
         raise ReleaseError(f"push to refs/tags/{tag} failed")
-    if read_remote_ref(root, f"refs/tags/{tag}") != head:
-        raise ReleaseError(f"refs/tags/{tag} did not land on origin")
+    plain, peeled = origin_tags(root)
+    if peeled.get(tag, plain.get(tag)) != head:
+        raise ReleaseError(f"refs/tags/{tag} did not land on origin at {head[:7]}")
     return tag
 
 
@@ -773,7 +804,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help=(
             "on main after a release pull request merged: tag the commit and print the tag, "
-            "or print nothing when HEAD is not a landed release"
+            "or print nothing when no release commit landed since the last tag"
         ),
     )
     arguments = parser.parse_args(argv)
