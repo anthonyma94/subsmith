@@ -4,8 +4,10 @@
 
 | command | meaning |
 |---|---|
-| `make check` | ruff format check, ruff lint, mypy, pytest. Exit 0 pass, 1 the work is wrong, 3 the check could not run. |
-| `make test` | pytest only |
+| `make check` | ruff format check, ruff lint, mypy, test hygiene, fast pytest. Exit 0 pass, 1 the work is wrong, 3 the check could not run. |
+| `make test` | fast pytest only |
+| `make test-integration` | pytest marked integration: real subprocesses, generated repositories and external tools |
+| `make test-slow` | pytest marked slow: real ffmpeg and model runs |
 | `make fmt` | rewrite formatting in place |
 
 `make check` is the contract. A change is done when it exits 0 and the acceptance command
@@ -15,13 +17,12 @@ Tooling lives in a venv or a nix shell. If `ruff`, `mypy` or `pytest` is absent,
 `make check` exits 3 and no one should treat that as a pass.
 
 ```bash
-uv venv --python 3.14 .venv
-VIRTUAL_ENV=.venv uv pip install ruff mypy pytest
+uv sync --frozen --python 3.14 --extra dev
 PATH="$PWD/.venv/bin:$PATH" make check
-
-# once src/subsmith exists, the project itself installs too:
-VIRTUAL_ENV=.venv uv pip install -e '.[dev]'
 ```
+
+`uv.lock` is the lockfile for both the uv venv and the Nix flake, which derives its
+Python environment from `pyproject.toml` and `uv.lock` rather than repeating dependencies.
 
 ## Code and tests
 
@@ -33,10 +34,33 @@ The shared coding standards are the default; this section records only what is t
   `RUF100` (unused noqa) are candidates once the suite is clean under them; enabling a
   rule is its own change.
 - A test is named after the behaviour it protects, not the function under test. A
-  changed function is not a test obligation; a behaviour a user can see is.
+  changed function is not a test obligation; a behaviour a user can see is. A new test
+  states the behaviour or acceptance id it protects in its name or docstring.
+- A test protects observable behaviour or a failure contract, not an implementation
+  detail. Before adding one, ask: would a user or caller notice the change, would a
+  behaviour-preserving refactor fail the test, and does it prove the contract or merely
+  restate the implementation? If it would fail only because internals moved, rewrite
+  or delete it.
+- Test success, failure and what the failure leaves behind: no partial files,
+  resumable jobs, preserved backups, masked secrets, compatibility with older artifacts,
+  and deterministic ordering or output. A failure test that checks only the exception
+  and not the resulting state is incomplete.
+- Do not over-specify. Private helpers, mock call order, incidental wording and every
+  equivalent input spelling make tests fragile. Assert exact values only where they are
+  part of the contract: timing, file formats, exit codes, error keys and lines, and
+  documented CLI output.
+- Static source, repository-layout or config assertions are guards, not behaviour
+  coverage. State the failure they prevent and prefer a lint, CI check, build check or
+  runtime smoke test. Do not assert workflow YAML, Dockerfile or flake text when the CI
+  job or smoke script runs it. Keep a static test only when no runtime check catches
+  the failure, and keep one assertion per guard rather than a matrix of text matches.
+- Extend or merge an existing test before adding a new file; do not add a second test
+  that repeats a behaviour already covered. `python scripts/test_hygiene.py` reports
+  duplicate bodies, duplicate names and unmarked heavy tests.
 - Speech and translation stay behind the protocols with the fakes in `tests/fakes.py`:
-  no network, no API key and no GPU in the default suite. `slow` and `gpu` mark the
-  exceptions.
+  no network, no API key, no real subprocess and no GPU in the default suite. `slow`
+  marks real ffmpeg/model runs, `integration` marks subprocess or repository-tool runs,
+  and `gpu` marks CUDA runs.
 - Python 3.14 syntax: `list[str]`, `X | None`, no `from __future__ import annotations`.
 - No coverage gate and no test-count target.
 
@@ -59,7 +83,7 @@ It is the only place a term is defined.
 
 | area | paths | notes |
 |---|---|---|
-| contract | `AGENTS.md`, `GLOSSARY.md`, `Makefile`, `scripts/check.sh` | an entry in `GLOSSARY.md` is updated by the change that makes it true; an acceptance assertion lives outside this repo and changing one needs maintainer agreement |
+| contract | `AGENTS.md`, `GLOSSARY.md`, `Makefile`, `scripts/check.sh`, `scripts/test_hygiene.py` | an entry in `GLOSSARY.md` is updated by the change that makes it true; an acceptance assertion lives outside this repo and changing one needs maintainer agreement |
 | pipeline | `src/subsmith/pipeline/`, `tests/pipeline/` | pure functions, no Qt imports |
 | onscreen | `src/subsmith/onscreen/`, `tests/onscreen/` | OCR adapters behind a protocol; models are fetched, never committed |
 | languages | `src/subsmith/languages/` | one module per language under `profiles/`, named by its tag; data and per-language rules live there |

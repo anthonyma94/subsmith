@@ -6,8 +6,6 @@ claim about what it did. `qa.json` also carries the device and model that ran
 and the glossary audit.
 """
 
-from __future__ import annotations
-
 import json
 import math
 import wave
@@ -85,8 +83,8 @@ def test_average_characters_per_second_is_the_mean_over_cues() -> None:
     assert qa["average_cps"] == pytest.approx((5.0 + 2.0) / 2)
 
 
-def test_an_overlapping_pair_is_counted() -> None:
-    qa = measure_qa(
+def test_overlap_count_counts_a_positive_overlap_but_not_a_shared_edge() -> None:
+    overlapping = measure_qa(
         [cue(1, 0, 2000, "a"), cue(2, 1500, 3000, "b")],
         (),
         source_tag="ko",
@@ -94,11 +92,7 @@ def test_an_overlapping_pair_is_counted() -> None:
         device="cpu",
         model="x",
     )
-    assert qa["overlap_count"] == 1
-
-
-def test_a_cue_edge_at_the_previous_end_is_not_an_overlap() -> None:
-    qa = measure_qa(
+    adjacent = measure_qa(
         [cue(1, 0, 2000, "a"), cue(2, 2000, 3000, "b")],
         (),
         source_tag="ko",
@@ -106,7 +100,7 @@ def test_a_cue_edge_at_the_previous_end_is_not_an_overlap() -> None:
         device="cpu",
         model="x",
     )
-    assert qa["overlap_count"] == 0
+    assert (overlapping["overlap_count"], adjacent["overlap_count"]) == (1, 0)
 
 
 def test_the_cue_to_word_delta_measures_the_furthest_edge() -> None:

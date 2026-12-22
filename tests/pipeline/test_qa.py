@@ -121,7 +121,7 @@ def test_the_schema_refuses_a_report_that_does_not_match_it() -> None:
         QaReport.from_dict({**report, "onscreen": block})
 
 
-REPORT_TYPE_CASES = (
+NUMERIC_TYPE_CASES: list[tuple[str, object, str]] = [
     ("cue_count", "3", "cue_count"),
     ("cue_count", True, "cue_count"),
     ("cue_count", -1, "cue_count"),
@@ -137,26 +137,44 @@ REPORT_TYPE_CASES = (
     ("offset_ms", True, "offset_ms"),
     ("first_speech_onset_ms", -5, "first_speech_onset_ms"),
     ("first_cue_start_ms", "5", "first_cue_start_ms"),
+]
+
+STRING_TYPE_CASES: list[tuple[str, object, str]] = [
     ("device", 5, "device"),
     ("device", "   ", "device"),
     ("model", "", "model"),
     ("source_tag", " ", "source_tag"),
     ("target_tag", None, "target_tag"),
     ("glossary_warning", 1, "glossary_warning"),
+]
+
+LIST_TYPE_CASES: list[tuple[str, object, str]] = [
     ("glossary_warnings", "not a list", "glossary_warnings"),
     ("glossary_warnings", [1], "glossary_warnings"),
     ("pass_disagreements", "not a list", "pass_disagreements"),
     ("pass_disagreements", [True], "pass_disagreements"),
-)
+]
 
 
-@pytest.mark.parametrize(("field", "value", "expected"), REPORT_TYPE_CASES)
-def test_the_schema_refuses_a_field_of_the_wrong_type(
-    field: str, value: object, expected: str
-) -> None:
+def assert_report_field_refused(field: str, value: object, expected: str) -> None:
     report = measure_qa([], (), device="cpu", model="tiny", source_tag="ko", target_tag="en")
     with pytest.raises(FieldError, match=expected):
         QaReport.from_dict({**report, field: value})
+
+
+def test_the_schema_refuses_a_nonnegative_numeric_field_of_the_wrong_type() -> None:
+    for field, value, expected in NUMERIC_TYPE_CASES:
+        assert_report_field_refused(field, value, expected)
+
+
+def test_the_schema_refuses_a_string_field_of_the_wrong_type() -> None:
+    for field, value, expected in STRING_TYPE_CASES:
+        assert_report_field_refused(field, value, expected)
+
+
+def test_the_schema_refuses_a_list_field_of_the_wrong_type() -> None:
+    for field, value, expected in LIST_TYPE_CASES:
+        assert_report_field_refused(field, value, expected)
 
 
 VALID_ONSCREEN_BLOCK = {
@@ -171,37 +189,42 @@ VALID_ONSCREEN_BLOCK = {
     "notes": [],
 }
 
-ONSCREEN_TYPE_CASES = (
+ONSCREEN_SCALAR_TYPE_CASES: list[tuple[str, object, str]] = [
     ("engine", " ", "onscreen.engine"),
     ("provider", 1, "onscreen.provider"),
     ("frames_sampled", "1", "onscreen.frames_sampled"),
     ("cards", True, "onscreen.cards"),
     ("dialogue_discarded", -1, "onscreen.dialogue_discarded"),
+]
+
+ONSCREEN_LIST_TYPE_CASES: list[tuple[str, object, str]] = [
     ("attribution", "not a list", "onscreen.attribution"),
     ("attribution", [1], "onscreen.attribution"),
     ("notes", 5, "onscreen.notes"),
     ("notes", [None], "onscreen.notes"),
-)
+]
 
 
-@pytest.mark.parametrize(("field", "value", "expected"), ONSCREEN_TYPE_CASES)
-def test_the_schema_refuses_a_malformed_onscreen_field(
-    field: str, value: object, expected: str
-) -> None:
+def test_the_schema_refuses_a_malformed_onscreen_scalar_field() -> None:
     report = measure_qa([], (), device="cpu", model="tiny", source_tag="ko", target_tag="en")
-    block = {**VALID_ONSCREEN_BLOCK, field: value}
-    with pytest.raises(FieldError, match=expected):
-        QaReport.from_dict({**report, "onscreen": block})
+    for field, value, expected in ONSCREEN_SCALAR_TYPE_CASES:
+        with pytest.raises(FieldError, match=expected):
+            QaReport.from_dict({**report, "onscreen": {**VALID_ONSCREEN_BLOCK, field: value}})
 
 
-@pytest.mark.parametrize("block", [5, [], None, "onscreen"])
-def test_the_schema_refuses_an_onscreen_block_that_is_not_an_object(block: object) -> None:
+def test_the_schema_refuses_a_malformed_onscreen_list_field() -> None:
     report = measure_qa([], (), device="cpu", model="tiny", source_tag="ko", target_tag="en")
-    with pytest.raises(FieldError, match=r"qa\.onscreen must be an object"):
-        QaReport.from_dict({**report, "onscreen": block})
+    for field, value, expected in ONSCREEN_LIST_TYPE_CASES:
+        with pytest.raises(FieldError, match=expected):
+            QaReport.from_dict({**report, "onscreen": {**VALID_ONSCREEN_BLOCK, field: value}})
 
 
-def test_onscreen_from_dict_refuses_a_non_mapping() -> None:
+def test_the_schema_refuses_an_onscreen_block_that_is_not_an_object() -> None:
+    report = measure_qa([], (), device="cpu", model="tiny", source_tag="ko", target_tag="en")
+    for block in [5, [], None, "onscreen"]:
+        with pytest.raises(FieldError, match=r"qa\.onscreen must be an object"):
+            QaReport.from_dict({**report, "onscreen": block})
+
     with pytest.raises(FieldError, match=r"onscreen must be an object"):
         OnscreenReport.from_dict(5)  # type: ignore[arg-type]
 
@@ -221,9 +244,9 @@ def test_qa_json_reports_each_dropped_span_under_dropped_and_round_trips() -> No
     assert QaReport.from_dict(report).to_dict() == report
 
 
-@pytest.mark.parametrize(
-    ("value", "expected"),
-    [
+def test_the_schema_refuses_a_malformed_dropped_span() -> None:
+    report = measure_qa([], (), device="cpu", model="tiny", source_tag="ko", target_tag="en")
+    cases: list[tuple[object, str]] = [
         ("not a list", "qa.dropped"),
         ([None], "qa.dropped"),
         ([{"start_ms": 0, "end_ms": 10, "language": "ja"}], "reason"),
@@ -233,9 +256,7 @@ def test_qa_json_reports_each_dropped_span_under_dropped_and_round_trips() -> No
         ),
         ([{"start_ms": 10, "end_ms": 10, "language": "ja", "reason": "x"}], "dropped"),
         ([{"start_ms": 0, "end_ms": 10, "language": "", "reason": "x"}], "dropped.language"),
-    ],
-)
-def test_the_schema_refuses_a_malformed_dropped_span(value: object, expected: str) -> None:
-    report = measure_qa([], (), device="cpu", model="tiny", source_tag="ko", target_tag="en")
-    with pytest.raises(FieldError, match=expected):
-        QaReport.from_dict({**report, "dropped": value})
+    ]
+    for value, expected in cases:
+        with pytest.raises(FieldError, match=expected):
+            QaReport.from_dict({**report, "dropped": value})

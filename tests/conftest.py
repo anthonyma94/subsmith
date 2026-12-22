@@ -4,8 +4,6 @@
 package is not installed and `src` has to reach `sys.path` from here.
 """
 
-from __future__ import annotations
-
 import sys
 from pathlib import Path
 

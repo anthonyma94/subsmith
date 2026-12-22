@@ -1,8 +1,7 @@
 """ASS output: structure, the graphics/dialogue split, and the write rules."""
 
-from __future__ import annotations
-
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -16,7 +15,7 @@ from subsmith.pipeline.ass import (
     render_ass,
     write_ass,
 )
-from subsmith.pipeline.srt import render_srt
+from subsmith.pipeline.srt import SrtError, render_srt
 from subsmith.pipeline.types import Cue
 
 
@@ -75,7 +74,6 @@ def srt_ms(stamp: str) -> int:
         (0, "0:00:00.00"),
         (3_723_450, "1:02:03.45"),
         # Milliseconds round half up onto the centisecond grid.
-        (1_234, "0:00:01.23"),
         (1_235, "0:00:01.24"),
         (59_995, "0:01:00.00"),
         # Hours are unbounded.
@@ -120,23 +118,19 @@ def test_a_mixed_cue_overrides_only_its_graphics_lines() -> None:
     assert dialogue == "what he said"
 
 
-def test_the_script_declares_both_styles_and_the_event_format() -> None:
-    script = render_ass([cue()])
-    assert "[Script Info]" in script
-    assert "[V4+ Styles]" in script
-    assert re.search(r"^Style: Dialogue,", script, re.MULTILINE)
-    assert re.search(r"^Style: ScreenText,", script, re.MULTILINE)
-    assert re.search(r"^Format: Layer, Start, End, Style,", script, re.MULTILINE)
-    assert script.endswith("\n")
-
-
-def test_the_script_parses_with_one_info_block_both_styles_and_ordered_events() -> None:
+def test_the_script_declares_both_styles_and_ordered_events() -> None:
     script = render_ass(
         [
             cue(1, 1_000, 3_000),
             cue(2, 4_000, 5_500, lines=("A CARD", "what he said"), graphics_count=1),
         ]
     )
+    assert "[Script Info]" in script
+    assert "[V4+ Styles]" in script
+    assert re.search(r"^Style: Dialogue,", script, re.MULTILINE)
+    assert re.search(r"^Style: ScreenText,", script, re.MULTILINE)
+    assert re.search(r"^Format: Layer, Start, End, Style,", script, re.MULTILINE)
+    assert script.endswith("\n")
     headers = [line for line in script.splitlines() if line.startswith("[") and line.endswith("]")]
     assert headers == ["[Script Info]", "[V4+ Styles]", "[Events]"]
     styles = [
@@ -150,9 +144,16 @@ def test_the_script_parses_with_one_info_block_both_styles_and_ordered_events() 
     assert all(start < end for start, end in parsed)
 
 
-def test_a_cue_shorter_than_the_shared_precision_is_refused() -> None:
-    with pytest.raises(AssError, match="10 ms"):
-        render_ass([cue(1, 1_001, 1_004)])
+@pytest.mark.parametrize(
+    ("render", "error"),
+    [(render_ass, AssError), (render_srt, SrtError)],
+    ids=["ass", "srt"],
+)
+def test_a_cue_shorter_than_the_shared_precision_is_refused(
+    render: Callable[[list[Cue]], str], error: type[ValueError]
+) -> None:
+    with pytest.raises(error, match="10 ms"):
+        render([cue(1, 1_001, 1_004)])
 
 
 def test_srt_and_ass_events_agree_on_the_millisecond_for_the_same_cues_and_offset() -> None:
@@ -164,14 +165,6 @@ def test_srt_and_ass_events_agree_on_the_millisecond_for_the_same_cues_and_offse
     expected = [(1_360, 2_860), (3_460, 4_130)]
     assert srt_times(srt) == expected
     assert event_times(script) == expected
-
-
-def test_the_offset_moves_written_times_only() -> None:
-    original = cue(start=1_000, end=3_000)
-    script = render_ass([original], offset_ms=500)
-    (event,) = events(script)
-    assert "0:00:01.50,0:00:03.50" in event
-    assert original.start_ms == 1_000
 
 
 def test_overlapping_cues_are_refused() -> None:

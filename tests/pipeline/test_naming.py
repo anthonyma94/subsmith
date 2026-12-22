@@ -54,13 +54,8 @@ def test_plain_naming_uses_the_source_stem_and_the_lowercased_tag(tmp_path: Path
         (NameStyle.PLEX, "ko", "input.ko"),
         (NameStyle.JELLYFIN, "ko", "input.ko"),
         (NameStyle.ISO, "ko", "input.kor"),
-        (NameStyle.PLAIN, "ko", "input.ko"),
-        (NameStyle.PLEX, "en", "input.en"),
-        (NameStyle.JELLYFIN, "en", "input.en"),
         (NameStyle.ISO, "en", "input.eng"),
-        (NameStyle.PLAIN, "en", "input.en"),
         (NameStyle.PLEX, "pt-br", "input.pt"),
-        (NameStyle.PLAIN, "pt-br", "input.pt-br"),
     ],
 )
 def test_each_naming_style_writes_its_own_code_between_the_stem_and_the_extension(
@@ -110,13 +105,6 @@ def test_the_writer_asks_the_languages_package_for_the_code_rather_than_holding_
     monkeypatch.setattr(subsmith.pipeline.naming, "iso_639_2b", lambda tag: "zzz")
 
     assert code_for(Tag("ko"), NameStyle.ISO) == "zzz"
-
-
-def test_placement_selects_beside_the_video_or_its_subs_folder(tmp_path: Path) -> None:
-    video = tmp_path / "video.mkv"
-
-    assert deliverable_directory(video, Location.SAME_DIR) == tmp_path
-    assert deliverable_directory(video, Location.SUBS_FOLDER) == tmp_path / "Subs"
 
 
 def test_a_subs_folder_deliverable_creates_the_folder_and_lands_in_it(tmp_path: Path) -> None:

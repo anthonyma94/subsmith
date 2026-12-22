@@ -6,8 +6,6 @@ answers from a script keyed by sample time and records every frame it read, so a
 assert what the stage asked the engine, not only what came back.
 """
 
-from __future__ import annotations
-
 from collections.abc import Iterable, Mapping, Sequence
 
 from subsmith.onscreen.frames import FrameError

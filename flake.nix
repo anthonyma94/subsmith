@@ -3,105 +3,129 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    pyproject-nix = {
+      url = "github:pyproject-nix/pyproject.nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    uv2nix = {
+      url = "github:pyproject-nix/uv2nix";
+      inputs.pyproject-nix.follows = "pyproject-nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    pyproject-build-systems = {
+      url = "github:pyproject-nix/build-system-pkgs";
+      inputs.pyproject-nix.follows = "pyproject-nix";
+      inputs.uv2nix.follows = "uv2nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
-  outputs = { self, nixpkgs }:
+  outputs =
+    {
+      self,
+      nixpkgs,
+      pyproject-nix,
+      uv2nix,
+      pyproject-build-systems,
+    }:
     let
+      inherit (nixpkgs) lib;
       systems = [ "x86_64-linux" ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
-      packageFor = pkgs:
+
+      workspace = uv2nix.lib.workspace.loadWorkspace { workspaceRoot = ./.; };
+
+      pythonSetFor =
+        pkgs:
         let
           python = pkgs.python314;
-          # The package literal `__version__` is the one project version; read it from the
-          # source file rather than restating it in the derivation.
-          projectVersion = builtins.head (
-            builtins.match ".*__version__ = \"([^\"]+)\".*"
-              (builtins.readFile ./src/subsmith/__init__.py)
-          );
-          # nixpkgs av is 19, which pyproject forbids because faster-whisper 1.2.1
-          # passes metadata_errors, an argument av 19 removed; pin the last compatible release.
-          av = python.pkgs.av.overridePythonAttrs (old: {
-            version = "18.1.1";
-            src = pkgs.fetchurl {
-              url = "https://github.com/PyAV-Org/PyAV/archive/refs/tags/v18.1.1.tar.gz";
-              hash = "sha256-e325lMRHniQfYA7kPqYk2R9md9k4DfeCRvF6rpqcBoA=";
-            };
-          });
-          # faster-whisper propagates its own av; point it at the pinned release too.
-          faster-whisper = python.pkgs.faster-whisper.override { av = av; };
-          subsmith = python.pkgs.buildPythonApplication {
-            pname = "subsmith";
-            version = projectVersion;
-            pyproject = true;
-            src = ./.;
+          pythonBase = pkgs.callPackage pyproject-nix.build.packages { inherit python; };
+          hacks = pkgs.callPackage pyproject-nix.build.hacks { };
+        in
+        pythonBase.overrideScope (
+          lib.composeManyExtensions [
+            pyproject-build-systems.overlays.wheel
+            (workspace.mkPyprojectOverlay { sourcePreference = "wheel"; })
+            (
+              final: prev:
+              {
+                # hatchling's editable backend imports editables, which uv does not lock
+                # because it is a build-system dependency.
+                editables = (hacks.nixpkgsPrebuilt {
+                  from = pkgs.python314.pkgs.editables;
+                  prev = {
+                    nativeBuildInputs = [ final.pyprojectHook ];
+                    passthru = { };
+                  };
+                }).overrideAttrs (old: {
+                  installPhase = (old.installPhase or "") + ''
+                    mkdir -p $out/nix-support
+                    echo "addToSearchPath NIX_PYPROJECT_PYTHONPATH \"$out/${python.sitePackages}\"" >> $out/nix-support/setup-hook
+                  '';
+                });
+                hatchling = prev.hatchling.overrideAttrs (old: {
+                  passthru = (old.passthru or { }) // {
+                    dependencies = (old.passthru.dependencies or { }) // {
+                      editables = [ ];
+                    };
+                  };
+                });
+                # PySide6's split PyPI wheels link against sibling wheels whose
+                # libraries autoPatchelf cannot see; use the nixpkgs package instead.
+                pyside6 = (hacks.nixpkgsPrebuilt {
+                  from = pkgs.python314.pkgs.pyside6;
+                  prev = prev.pyside6;
+                }).overrideAttrs (old: {
+                  passthru = (old.passthru or { }) // {
+                    dependencies = { shiboken6 = [ ]; };
+                  };
+                });
+                shiboken6 = (hacks.nixpkgsPrebuilt {
+                  from = pkgs.python314.pkgs.shiboken6;
+                  prev = prev.shiboken6;
+                }).overrideAttrs (old: {
+                  passthru = (old.passthru or { }) // {
+                    dependencies = { };
+                  };
+                });
+              }
+            )
+          ]
+        );
 
-            build-system = [ python.pkgs.hatchling ];
-
-            dependencies = [
-              python.pkgs.pyside6
-              faster-whisper
-              av
-              python.pkgs.numpy
-              python.pkgs.onnxruntime
-              python.pkgs.openai
-              python.pkgs.pydantic
-              python.pkgs.pydantic-settings
-              python.pkgs.platformdirs
-              python.pkgs.tomlkit
-              python.pkgs.watchdog
-            ];
-
-            nativeBuildInputs = [ pkgs.makeWrapper ];
-
+      packageFor =
+        pkgs:
+        let
+          pythonSet = pythonSetFor pkgs;
+          venv = pythonSet.mkVirtualEnv "subsmith-env" workspace.deps.default;
+          subsmith = ((pkgs.callPackage pyproject-nix.build.util { }).mkApplication {
+            inherit venv;
+            package = pythonSet.subsmith;
+          }).overrideAttrs (old: {
+            nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.makeWrapper ];
             postInstall = ''
               wrapProgram $out/bin/subsmith-cli \
                 --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.ffmpeg ]}
             '';
-
-            pythonImportsCheck = [ "subsmith" ];
-          };
-        in {
+          });
+        in
+        {
           default = subsmith;
           subsmith = subsmith;
         };
-      devShellFor = pkgs:
+
+      devShellFor =
+        pkgs:
         let
-          python = pkgs.python314;
-          # Same av pin as the package derivation above.
-          av = python.pkgs.av.overridePythonAttrs (old: {
-            version = "18.1.1";
-            src = pkgs.fetchurl {
-              url = "https://github.com/PyAV-Org/PyAV/archive/refs/tags/v18.1.1.tar.gz";
-              hash = "sha256-e325lMRHniQfYA7kPqYk2R9md9k4DfeCRvF6rpqcBoA=";
-            };
-          });
-          faster-whisper = python.pkgs.faster-whisper.override { av = av; };
-          pythonEnv = python.withPackages (ps: [
-            ps.pyside6
-            faster-whisper
-            av
-            ps.numpy
-            ps.onnxruntime
-            ps.openai
-            ps.pydantic
-            ps.pydantic-settings
-            ps.platformdirs
-            ps.tomlkit
-            ps.watchdog
-            ps.pytest
-            ps.pytest-qt
-            ps.hatchling
-            ps.pyinstaller
-          ]);
-          # Run the working tree, not the store copy of the package.
-          subsmith-cli = pkgs.writeShellScriptBin "subsmith-cli" ''
-            exec ${pythonEnv}/bin/python -m subsmith.cli "$@"
-          '';
-        in pkgs.mkShell {
+          pythonSet = (pythonSetFor pkgs).overrideScope (
+            workspace.mkEditablePyprojectOverlay { root = "$REPO_ROOT"; }
+          );
+          virtualenv = pythonSet.mkVirtualEnv "subsmith-dev-env" workspace.deps.all;
+        in
+        pkgs.mkShell {
           packages = [
-            pythonEnv
-            pkgs.ruff
-            pkgs.mypy
+            virtualenv
+            pkgs.uv
             pkgs.gnumake
             pkgs.ffmpeg
             pkgs.espeak-ng
@@ -109,10 +133,15 @@
             pkgs.libGL
             pkgs.libxkbcommon
             pkgs.libglvnd
-            subsmith-cli
           ];
+          env = {
+            UV_NO_SYNC = "1";
+            UV_PYTHON = pythonSet.python.interpreter;
+            UV_PYTHON_DOWNLOADS = "never";
+          };
           shellHook = ''
-            export PYTHONPATH="$PWD/src''${PYTHONPATH:+:$PYTHONPATH}"
+            unset PYTHONPATH
+            export REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
             if [ -z "''${DISPLAY:-}" ] && [ -z "''${WAYLAND_DISPLAY:-}" ]; then
               export QT_QPA_PLATFORM=offscreen
             fi

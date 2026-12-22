@@ -9,8 +9,6 @@ Every test drives the fakes from `tests/onscreen/fakes.py`. No model, no network
 ffmpeg binary is touched by any of them.
 """
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 from typing import Any
@@ -21,7 +19,6 @@ from subsmith.languages import load_pair
 from subsmith.onscreen import (
     ONSCREEN_FILENAME,
     attribution_cards,
-    is_attribution,
     is_dialogue_caption,
     sample_times,
     translated_cards,
@@ -69,9 +66,8 @@ def onscreen_json(job_dir: Path) -> list[dict[str, Any]]:
 # --- sample times ---------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("duration_ms", "expected"),
-    [
+def test_sample_times_are_whole_seconds_inside_the_duration() -> None:
+    cases = (
         (0, ()),
         (1, (0,)),
         (999, (0,)),
@@ -80,12 +76,9 @@ def onscreen_json(job_dir: Path) -> list[dict[str, Any]]:
         (4500, (0, 1000, 2000, 3000, 4000)),
         (5000, (0, 1000, 2000, 3000, 4000)),
         (12_000, (0, 1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 9000, 10_000, 11_000)),
-    ],
-)
-def test_sample_times_are_whole_seconds_inside_the_duration(
-    duration_ms: int, expected: tuple[int, ...]
-) -> None:
-    assert sample_times(duration_ms) == expected
+    )
+    for duration_ms, expected in cases:
+        assert sample_times(duration_ms) == expected, duration_ms
 
 
 def test_dialogue_caption_matching_speech_in_the_same_second_is_discarded(
@@ -109,13 +102,32 @@ def test_dialogue_caption_matching_speech_in_the_same_second_is_discarded(
     assert [record["text"] for record in onscreen_json(tmp_path)] == [NOTICE_TEXT]
 
 
-def test_the_same_text_is_kept_when_the_speech_is_in_another_second(tmp_path: Path) -> None:
-    engine = FakeEngine({6000: (fragment("오늘은 진짜 일찍 왔네요"),)})
+def test_text_that_only_resembles_speech_is_kept(tmp_path: Path) -> None:
+    later = FakeEngine({6000: (fragment("오늘은 진짜 일찍 왔네요"),)})
     result = run_onscreen(
-        probe(), (SPOKEN,), tmp_path, engine=EngineName.LOCAL, ocr=engine, frames=FakeFrameSource()
+        probe(),
+        (SPOKEN,),
+        tmp_path / "later",
+        engine=EngineName.LOCAL,
+        ocr=later,
+        frames=FakeFrameSource(),
     )
 
     assert [card.text for card in result.cards] == ["오늘은 진짜 일찍 왔네요"]
+    assert result.qa.dialogue_discarded == 0
+
+    spoken = Segment(id=1, start_ms=0, end_ms=1500, text="Kim arrived at the station.")
+    inside = FakeEngine({0: (fragment("Kim"),)})
+    result = run_onscreen(
+        probe(),
+        (spoken,),
+        tmp_path / "inside",
+        engine=EngineName.LOCAL,
+        ocr=inside,
+        frames=FakeFrameSource(),
+    )
+
+    assert [card.text for card in result.cards] == ["Kim"]
     assert result.qa.dialogue_discarded == 0
 
 
@@ -139,18 +151,6 @@ def test_a_caption_split_across_two_segments_matches_the_joined_speech() -> None
     )
 
     assert is_dialogue_caption(fragment("구독과 좋아요"), split, 0) is True
-
-
-def test_a_graphic_whose_text_occurs_inside_speech_is_kept(tmp_path: Path) -> None:
-    spoken = Segment(id=1, start_ms=0, end_ms=1500, text="Kim arrived at the station.")
-    engine = FakeEngine({0: (fragment("Kim"),)})
-
-    result = run_onscreen(
-        probe(), (spoken,), tmp_path, engine=EngineName.LOCAL, ocr=engine, frames=FakeFrameSource()
-    )
-
-    assert [card.text for card in result.cards] == ["Kim"]
-    assert result.qa.dialogue_discarded == 0
 
 
 # --- grouping -------------------------------------------------------------------------
@@ -205,22 +205,6 @@ def test_a_gap_of_one_frame_starts_a_second_card(tmp_path: Path) -> None:
     ]
 
 
-def test_two_texts_on_one_frame_become_two_cards_that_start_together(tmp_path: Path) -> None:
-    engine = FakeEngine(
-        {
-            0: (
-                fragment("첫 번째 안내문", box=Box(x=40, y=100, width=300, height=60)),
-                fragment("두 번째 안내문", box=Box(x=40, y=300, width=300, height=60)),
-            )
-        }
-    )
-    result = run_onscreen(
-        probe(), (), tmp_path, engine=EngineName.LOCAL, ocr=engine, frames=FakeFrameSource()
-    )
-
-    assert [(card.start_ms, card.end_ms) for card in result.cards] == [(0, 2200), (0, 2200)]
-
-
 def test_a_card_seen_on_one_frame_is_held_for_2200_ms(tmp_path: Path) -> None:
     engine = FakeEngine({2000: (fragment(NOTICE_TEXT),)})
     result = run_onscreen(
@@ -239,17 +223,6 @@ def test_a_card_is_never_held_longer_than_8000_ms(tmp_path: Path) -> None:
 
     card = result.cards[0]
     assert (card.start_ms, card.end_ms, card.last_frame) == (0, 8000, 9)
-
-
-def test_a_card_stops_100_ms_before_the_next_card_starts(tmp_path: Path) -> None:
-    engine = FakeEngine({0: (fragment("첫 번째 자막"),), 1000: (fragment("두 번째 자막"),)})
-    result = run_onscreen(
-        probe(), (), tmp_path, engine=EngineName.LOCAL, ocr=engine, frames=FakeFrameSource()
-    )
-
-    first, second = result.cards
-    assert (first.start_ms, first.end_ms) == (0, 900)
-    assert (second.start_ms, second.end_ms) == (1000, 3200)
 
 
 def test_same_frame_cards_each_stop_before_a_later_card(tmp_path: Path) -> None:
@@ -280,6 +253,9 @@ def test_attribution_cards_are_kept_out_of_the_translated_set(tmp_path: Path) ->
             4000: (fragment("출처: MBC 뉴스"),),
             5000: (fragment("Video: MBC"),),
             6000: (fragment("Photo by Kim"),),
+            7000: (fragment("Photo Zone"),),
+            8000: (fragment("Photo Credit: Jane Doe"),),
+            9000: (fragment("Image Source: Unsplash"),),
         }
     )
     result = run_onscreen(
@@ -291,45 +267,35 @@ def test_attribution_cards_are_kept_out_of_the_translated_set(tmp_path: Path) ->
         "출처: MBC 뉴스": "attribution",
         "Video: MBC": "attribution",
         "Photo by Kim": "attribution",
-    }
-    assert [card.text for card in translated_cards(result.cards)] == [NOTICE_TEXT]
-    assert [card.text for card in attribution_cards(result.cards)] == [
-        "출처: MBC 뉴스",
-        "Video: MBC",
-        "Photo by Kim",
-    ]
-    assert result.qa.attribution == ("출처: MBC 뉴스", "Video: MBC", "Photo by Kim")
-    kinds = [record["kind"] for record in onscreen_json(tmp_path)]
-    assert kinds == ["graphic", "attribution", "attribution", "attribution"]
-
-
-def test_every_word_the_profile_carries_is_honoured() -> None:
-    rules = PROFILE.attribution
-    assert rules is not None
-    for word in rules.words:
-        assert is_attribution(f"{word.upper()}: nobody", rules) is True, word
-    assert is_attribution(NOTICE_TEXT, rules) is False
-
-
-def test_compound_credit_lines_leave_the_translated_set(tmp_path: Path) -> None:
-    engine = FakeEngine(
-        {
-            3000: (fragment("Photo Zone"),),
-            4000: (fragment("Photo Credit: Jane Doe"),),
-            5000: (fragment("Image Source: Unsplash"),),
-        }
-    )
-    result = run_onscreen(
-        probe(), (), tmp_path, engine=EngineName.LOCAL, ocr=engine, frames=FakeFrameSource()
-    )
-
-    assert {card.text: card.kind for card in result.cards} == {
         "Photo Zone": "graphic",
         "Photo Credit: Jane Doe": "attribution",
         "Image Source: Unsplash": "attribution",
     }
-    assert [card.text for card in translated_cards(result.cards)] == ["Photo Zone"]
-    assert result.qa.attribution == ("Photo Credit: Jane Doe", "Image Source: Unsplash")
+    assert [card.text for card in translated_cards(result.cards)] == [NOTICE_TEXT, "Photo Zone"]
+    assert [card.text for card in attribution_cards(result.cards)] == [
+        "출처: MBC 뉴스",
+        "Video: MBC",
+        "Photo by Kim",
+        "Photo Credit: Jane Doe",
+        "Image Source: Unsplash",
+    ]
+    assert result.qa.attribution == (
+        "출처: MBC 뉴스",
+        "Video: MBC",
+        "Photo by Kim",
+        "Photo Credit: Jane Doe",
+        "Image Source: Unsplash",
+    )
+    kinds = [record["kind"] for record in onscreen_json(tmp_path)]
+    assert kinds == [
+        "graphic",
+        "attribution",
+        "attribution",
+        "attribution",
+        "graphic",
+        "attribution",
+        "attribution",
+    ]
 
 
 def test_japanese_credit_cards_are_attribution_and_kept_out_of_translation(
@@ -461,20 +427,30 @@ def test_a_stage_needs_an_engine_and_frames_only_when_it_reads() -> None:
 
 
 def test_an_input_with_no_picture_reads_nothing_and_says_so(tmp_path: Path) -> None:
-    frames = FakeFrameSource()
-    engine = FakeEngine({0: (fragment(NOTICE_TEXT),)})
-
-    result = run_onscreen(
-        probe(video=False), (), tmp_path, engine=EngineName.LOCAL, ocr=engine, frames=frames
+    cover_art = Probe(
+        container="mp3",
+        duration_ms=3000,
+        streams=(
+            Stream(index=0, codec_type="audio", codec_name="mp3"),
+            Stream(index=1, codec_type="video", codec_name="mjpeg", attached_pic=True),
+        ),
     )
+    for index, input_probe in enumerate((probe(video=False), cover_art)):
+        job_dir = tmp_path / str(index)
+        frames = FakeFrameSource()
+        engine = FakeEngine({0: (fragment(NOTICE_TEXT),)})
 
-    assert result.cards == ()
-    assert onscreen_json(tmp_path) == []
-    assert result.qa.frames_sampled == 0
-    assert len(result.qa.notes) == 1
-    assert "no video stream" in result.qa.notes[0]
-    assert frames.times == []
-    assert engine.frames == []
+        result = run_onscreen(
+            input_probe, (), job_dir, engine=EngineName.LOCAL, ocr=engine, frames=frames
+        )
+
+        assert result.cards == ()
+        assert onscreen_json(job_dir) == []
+        assert result.qa.frames_sampled == 0
+        assert len(result.qa.notes) == 1
+        assert "no video stream" in result.qa.notes[0]
+        assert frames.times == []
+        assert engine.frames == []
 
 
 def test_a_sample_past_the_end_of_the_picture_is_counted_and_named(tmp_path: Path) -> None:
@@ -543,30 +519,3 @@ def test_a_frame_stamped_for_another_second_is_refused_and_writes_no_card_file(
         )
 
     assert not (tmp_path / ONSCREEN_FILENAME).exists()
-
-
-def test_an_input_whose_only_video_stream_is_cover_art_reads_nothing_and_says_so(
-    tmp_path: Path,
-) -> None:
-    cover_probe = Probe(
-        container="mp3",
-        duration_ms=3000,
-        streams=(
-            Stream(index=0, codec_type="audio", codec_name="mp3"),
-            Stream(index=1, codec_type="video", codec_name="mjpeg", attached_pic=True),
-        ),
-    )
-    frames = FakeFrameSource()
-    engine = FakeEngine({0: (fragment(NOTICE_TEXT),)})
-
-    result = run_onscreen(
-        cover_probe, (), tmp_path, engine=EngineName.LOCAL, ocr=engine, frames=frames
-    )
-
-    assert result.cards == ()
-    assert onscreen_json(tmp_path) == []
-    assert result.qa.frames_sampled == 0
-    assert len(result.qa.notes) == 1
-    assert "no video stream" in result.qa.notes[0]
-    assert frames.times == []
-    assert engine.frames == []

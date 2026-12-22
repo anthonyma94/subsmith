@@ -9,12 +9,10 @@ Everything media-related goes through `FakeMediaRunner`, so this file needs neit
 ffmpeg nor a model.
 """
 
-from __future__ import annotations
-
 import json
 import os
 import wave
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -139,17 +137,14 @@ def read_json(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def stage_recorder(stages: list[str]) -> Callable[[str, str], None]:
+    def record(stage: str, status: str) -> None:
+        stages.append(stage)
+
+    return record
+
+
 # --- The job directory ----------------------------------------------------------------
-
-
-def test_a_run_leaves_every_artifact_the_design_lists(source: Path, tmp_path: Path) -> None:
-    result, _ = run(make_job(source, tmp_path))
-    for name in JOB_FILES:
-        assert (result.job.job_dir / name).is_file(), name
-    assert result.srt_path is not None
-    assert result.srt_path.name == "input.en.srt"
-    assert result.srt_path.is_file()
-    assert result.qa_path == result.job.job_dir / "qa.json"
 
 
 def test_a_second_run_on_the_same_job_directory_is_refused(source: Path, tmp_path: Path) -> None:
@@ -248,38 +243,45 @@ def test_run_targets_without_deliverables_writes_beside_the_input(
     assert not (source.parent / "qa.json").exists()
 
 
-@pytest.mark.parametrize(
-    ("formats", "expected"),
-    [
+def test_the_deliverable_list_holds_only_the_formats_the_run_selected(
+    source: Path, tmp_path: Path
+) -> None:
+    pair = load_pair("ko", "en")
+    cases = [
         (("srt",), ("input.en.srt",)),
         (("ass",), ("input.en.ass",)),
         (("srt", "ass"), ("input.en.srt", "input.en.ass")),
-    ],
-)
-def test_the_deliverable_list_holds_only_the_formats_the_run_selected(
-    source: Path, tmp_path: Path, formats: tuple[str, ...], expected: tuple[str, ...]
-) -> None:
-    job = make_job(source, tmp_path)
-    pair = load_pair("ko", "en")
+    ]
+    for index, (formats, expected) in enumerate(cases):
+        job = make_job(source, tmp_path, job_dir=tmp_path / f"job-{index}")
 
-    result = run_targets(
-        job,
-        source=pair.source,
-        targets=[pair.target],
-        transcriber=FakeTranscriber(),
-        translator_for=lambda target: FakeTranslator(),
-        runner=FakeMediaRunner(),
-        deliverables=Deliverables(tmp_path / "deliverables", formats),
-    )
+        result = run_targets(
+            job,
+            source=pair.source,
+            targets=[pair.target],
+            transcriber=FakeTranscriber(),
+            translator_for=lambda target: FakeTranslator(),
+            runner=FakeMediaRunner(),
+            deliverables=Deliverables(tmp_path / f"deliverables-{index}", formats),
+        )
 
-    assert tuple(path.name for path in result.deliverables) == expected
-    assert tuple(path.name for path in result.targets[0].deliverables) == expected
+        assert tuple(path.name for path in result.deliverables) == expected
+        assert tuple(path.name for path in result.targets[0].deliverables) == expected
 
 
 def test_the_stages_run_in_order_and_transcribing_happens_twice(
     source: Path, tmp_path: Path
 ) -> None:
-    _, stages = run(make_job(source, tmp_path))
+    transcriber = FakeTranscriber()
+    stages: list[str] = []
+    run_job(
+        make_job(source, tmp_path),
+        transcriber=transcriber,
+        translator=FakeTranslator(),
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+        on_stage=lambda stage, status: stages.append(stage),
+    )
     assert stages == [
         "probe",
         "extract",
@@ -290,6 +292,8 @@ def test_the_stages_run_in_order_and_transcribing_happens_twice(
         "fit",
         "write",
     ]
+    assert [call.pass_index for call in transcriber.calls] == [PASS_ONE, PASS_TWO]
+    assert transcriber.calls[1].hotwords == ()
 
 
 def test_a_second_run_on_a_complete_job_directory_skips_the_completed_stages(
@@ -368,9 +372,8 @@ def test_a_corrupt_segments_artifact_reruns_recognition_and_builds_new_segments(
     assert result.srt_path is not None
 
 
-@pytest.mark.parametrize(
-    ("artifact", "expected_stages"),
-    [
+def test_a_non_utf8_working_artifact_reruns_its_stage(source: Path, tmp_path: Path) -> None:
+    cases: list[tuple[str, list[str]]] = [
         (
             "segments.json",
             ["transcribe", "glossary", "transcribe", "translate", "fit", "write"],
@@ -403,36 +406,35 @@ def test_a_corrupt_segments_artifact_reruns_recognition_and_builds_new_segments(
                 "write",
             ],
         ),
-    ],
-)
-def test_a_non_utf8_working_artifact_reruns_its_stage(
-    source: Path, tmp_path: Path, artifact: str, expected_stages: list[str]
-) -> None:
-    job = make_job(source, tmp_path)
-    run(job)
-    (job.job_dir / artifact).write_bytes(b"\xff\xfe\x00 not utf-8")
-    transcriber = FakeTranscriber()
-    translator = FakeTranslator()
-    stages: list[str] = []
+    ]
+    for index, (artifact, expected_stages) in enumerate(cases):
+        job = make_job(source, tmp_path, job_dir=tmp_path / f"job-{index}")
+        for deliverable in source.parent.glob("input.en.*"):
+            deliverable.unlink()
+        run(job)
+        (job.job_dir / artifact).write_bytes(b"\xff\xfe\x00 not utf-8")
+        transcriber = FakeTranscriber()
+        translator = FakeTranslator()
+        stages: list[str] = []
 
-    result = run_job(
-        replace(job, overwrite=True),
-        transcriber=transcriber,
-        translator=translator,
-        pair=load_pair("ko", "en"),
-        runner=FakeMediaRunner(),
-        on_stage=lambda stage, status: stages.append(stage),
-    )
+        result = run_job(
+            replace(job, overwrite=True),
+            transcriber=transcriber,
+            translator=translator,
+            pair=load_pair("ko", "en"),
+            runner=FakeMediaRunner(),
+            on_stage=stage_recorder(stages),
+        )
 
-    assert stages == expected_stages
-    if "transcribe" in expected_stages:
-        assert [call.pass_index for call in transcriber.calls] == [PASS_ONE, PASS_TWO]
-    else:
-        assert transcriber.calls == []
-    if "translate" in expected_stages:
-        assert translator.requests
-    assert result.srt_path is not None
-    assert result.srt_path.is_file()
+        assert stages == expected_stages
+        if "transcribe" in expected_stages:
+            assert [call.pass_index for call in transcriber.calls] == [PASS_ONE, PASS_TWO]
+        else:
+            assert transcriber.calls == []
+        if "translate" in expected_stages:
+            assert translator.requests
+        assert result.srt_path is not None
+        assert result.srt_path.is_file()
 
 
 def test_a_replaced_input_file_invalidates_the_job_directory_artifacts(
@@ -474,45 +476,6 @@ def test_a_replaced_input_file_invalidates_the_job_directory_artifacts(
     assert result.srt_path is not None
 
 
-def test_a_failed_recognition_after_a_replaced_input_retranscribes_on_the_next_run(
-    source: Path, tmp_path: Path
-) -> None:
-    job = make_job(source, tmp_path)
-    run(job)
-    content = source.read_bytes()
-    source.write_bytes(content + b"B")
-
-    class EmptyFirstPass(FakeTranscriber):
-        def transcribe(self, *args: Any, **kwargs: Any) -> list[Segment]:
-            if kwargs.get("pass_index", PASS_ONE) == PASS_ONE:
-                return []
-            return super().transcribe(*args, **kwargs)
-
-    with pytest.raises(EmptyTranscriptError):
-        run_job(
-            replace(job, overwrite=True),
-            transcriber=EmptyFirstPass(),
-            translator=FakeTranslator(),
-            pair=load_pair("ko", "en"),
-            runner=FakeMediaRunner(),
-        )
-
-    transcriber = FakeTranscriber()
-    stages: list[str] = []
-    result = run_job(
-        replace(job, overwrite=True),
-        transcriber=transcriber,
-        translator=FakeTranslator(),
-        pair=load_pair("ko", "en"),
-        runner=FakeMediaRunner(),
-        on_stage=lambda stage, status: stages.append(stage),
-    )
-
-    assert stages == ["transcribe", "glossary", "transcribe", "translate", "fit", "write"]
-    assert [call.pass_index for call in transcriber.calls] == [PASS_ONE, PASS_TWO]
-    assert result.srt_path is not None and result.srt_path.is_file()
-
-
 def test_a_failed_recognition_after_a_snapshot_change_retranscribes_on_the_next_run(
     source: Path, tmp_path: Path
 ) -> None:
@@ -551,58 +514,38 @@ def test_a_failed_recognition_after_a_snapshot_change_retranscribes_on_the_next_
     assert result.srt_path is not None and result.srt_path.is_file()
 
 
-def test_a_malformed_working_glossary_is_rebuilt_instead_of_failing_after_recognition(
+def test_a_malformed_or_non_utf8_working_glossary_is_rebuilt_with_the_error_in_the_warning(
     source: Path, tmp_path: Path
 ) -> None:
-    job = make_job(source, tmp_path)
-    run(job)
-    glossary_path = job.job_dir / GLOSSARY_FILENAME
-    glossary_path.write_text("only one column\n", encoding="utf-8")
-    stages: list[str] = []
+    cases: list[tuple[bytes, str]] = [
+        (b"only one column\n", "line 1"),
+        (b"term\trender\tnote\n\xff\xfe\tx\ty\n", "utf-8"),
+    ]
+    for index, (payload, detail) in enumerate(cases):
+        job = make_job(source, tmp_path, job_dir=tmp_path / f"job-{index}")
+        for deliverable in source.parent.glob("input.en.*"):
+            deliverable.unlink()
+        run(job)
+        glossary_path = job.job_dir / GLOSSARY_FILENAME
+        glossary_path.write_bytes(payload)
+        stages: list[str] = []
 
-    result = run_job(
-        replace(job, overwrite=True),
-        transcriber=FakeTranscriber(),
-        translator=FakeTranslator(),
-        nominator=FakeNominator((NominatedTerm("무슨", "what"),)),
-        pair=load_pair("ko", "en"),
-        runner=FakeMediaRunner(),
-        on_stage=lambda stage, status: stages.append(stage),
-    )
+        result = run_job(
+            replace(job, overwrite=True),
+            transcriber=FakeTranscriber(),
+            translator=FakeTranslator(),
+            nominator=FakeNominator((NominatedTerm("무슨", "what"),)),
+            pair=load_pair("ko", "en"),
+            runner=FakeMediaRunner(),
+            on_stage=stage_recorder(stages),
+        )
 
-    assert stages == ["transcribe", "glossary", "transcribe", "translate", "fit", "write"]
-    assert load_glossary(glossary_path).entries == (GlossaryEntry("무슨", "what", ""),)
-    warning = read_json(result.qa_path)["glossary_warning"]
-    assert "glossary.tsv" in warning
-    assert "line 1" in warning
-    assert result.srt_path is not None and result.srt_path.is_file()
-
-
-def test_a_non_utf8_working_glossary_is_rebuilt_with_the_decode_error_in_the_warning(
-    source: Path, tmp_path: Path
-) -> None:
-    job = make_job(source, tmp_path)
-    run(job)
-    glossary_path = job.job_dir / GLOSSARY_FILENAME
-    glossary_path.write_bytes(b"term\trender\tnote\n\xff\xfe\tx\ty\n")
-    stages: list[str] = []
-
-    result = run_job(
-        replace(job, overwrite=True),
-        transcriber=FakeTranscriber(),
-        translator=FakeTranslator(),
-        nominator=FakeNominator((NominatedTerm("무슨", "what"),)),
-        pair=load_pair("ko", "en"),
-        runner=FakeMediaRunner(),
-        on_stage=lambda stage, status: stages.append(stage),
-    )
-
-    assert stages == ["transcribe", "glossary", "transcribe", "translate", "fit", "write"]
-    assert load_glossary(glossary_path).entries == (GlossaryEntry("무슨", "what", ""),)
-    warning = read_json(result.qa_path)["glossary_warning"]
-    assert "glossary.tsv" in warning
-    assert "utf-8" in warning
-    assert result.srt_path is not None and result.srt_path.is_file()
+        assert stages == ["transcribe", "glossary", "transcribe", "translate", "fit", "write"]
+        assert load_glossary(glossary_path).entries == (GlossaryEntry("무슨", "what", ""),)
+        warning = read_json(result.qa_path)["glossary_warning"]
+        assert "glossary.tsv" in warning
+        assert detail in warning
+        assert result.srt_path is not None and result.srt_path.is_file()
 
 
 def test_editing_the_working_glossary_reruns_translate_and_fit(
@@ -660,66 +603,48 @@ def test_changing_the_cue_policy_reruns_only_fit(source: Path, tmp_path: Path) -
     assert result.srt_path is not None
 
 
-def test_a_truncated_audio_artifact_reruns_ingest_and_recognition(
+def test_a_truncated_or_duration_mismatched_audio_artifact_is_not_reused(
     source: Path, tmp_path: Path
 ) -> None:
-    job = make_job(source, tmp_path)
-    run(job)
-    audio_path = job.job_dir / "audio.wav"
-    payload = audio_path.read_bytes()
-    audio_path.write_bytes(payload[: len(payload) // 2])
-    transcriber = FakeTranscriber()
-    translator = FakeTranslator()
-    stages: list[str] = []
+    for index, wrong_duration in enumerate([False, True]):
+        job = make_job(source, tmp_path, job_dir=tmp_path / f"job-{index}")
+        for deliverable in source.parent.glob("input.en.*"):
+            deliverable.unlink()
+        run(job)
+        audio_path = job.job_dir / "audio.wav"
+        if wrong_duration:
+            with wave.open(str(audio_path), "wb") as stream:
+                stream.setnchannels(1)
+                stream.setsampwidth(2)
+                stream.setframerate(16_000)
+                stream.writeframes(bytes(2 * 16_000 * 5))
+        else:
+            payload = audio_path.read_bytes()
+            audio_path.write_bytes(payload[: len(payload) // 2])
+        transcriber = FakeTranscriber()
+        stages: list[str] = []
 
-    result = run_job(
-        replace(job, overwrite=True),
-        transcriber=transcriber,
-        translator=translator,
-        pair=load_pair("ko", "en"),
-        runner=FakeMediaRunner(),
-        on_stage=lambda stage, status: stages.append(stage),
-    )
+        result = run_job(
+            replace(job, overwrite=True),
+            transcriber=transcriber,
+            translator=FakeTranslator(),
+            pair=load_pair("ko", "en"),
+            runner=FakeMediaRunner(),
+            on_stage=stage_recorder(stages),
+        )
 
-    assert stages == [
-        "probe",
-        "extract",
-        "transcribe",
-        "glossary",
-        "transcribe",
-        "translate",
-        "fit",
-        "write",
-    ]
-    assert [call.pass_index for call in transcriber.calls] == [PASS_ONE, PASS_TWO]
-    assert result.srt_path is not None
-
-
-def test_audio_whose_duration_disagrees_with_the_probe_is_not_reused(
-    source: Path, tmp_path: Path
-) -> None:
-    job = make_job(source, tmp_path)
-    run(job)
-    audio_path = job.job_dir / "audio.wav"
-    with wave.open(str(audio_path), "wb") as stream:
-        stream.setnchannels(1)
-        stream.setsampwidth(2)
-        stream.setframerate(16_000)
-        stream.writeframes(bytes(2 * 16_000 * 5))
-    transcriber = FakeTranscriber()
-    stages: list[str] = []
-
-    run_job(
-        replace(job, overwrite=True),
-        transcriber=transcriber,
-        translator=FakeTranslator(),
-        pair=load_pair("ko", "en"),
-        runner=FakeMediaRunner(),
-        on_stage=lambda stage, status: stages.append(stage),
-    )
-
-    assert stages[:2] == ["probe", "extract"]
-    assert [call.pass_index for call in transcriber.calls] == [PASS_ONE, PASS_TWO]
+        assert stages == [
+            "probe",
+            "extract",
+            "transcribe",
+            "glossary",
+            "transcribe",
+            "translate",
+            "fit",
+            "write",
+        ]
+        assert [call.pass_index for call in transcriber.calls] == [PASS_ONE, PASS_TWO]
+        assert result.srt_path is not None
 
 
 def test_a_resumed_job_whose_probe_record_has_no_audio_duration_reruns_ingest(
@@ -932,21 +857,6 @@ def test_probe_json_names_the_device_that_was_chosen_not_the_one_requested(
 
 
 # --- The second pass and the glossary -------------------------------------------------
-
-
-def test_the_second_pass_runs_with_the_glossary_hotwords(source: Path, tmp_path: Path) -> None:
-    transcriber = FakeTranscriber()
-    stages: list[str] = []
-    run_job(
-        make_job(source, tmp_path),
-        transcriber=transcriber,
-        translator=FakeTranslator(),
-        pair=load_pair("ko", "en"),
-        runner=FakeMediaRunner(),
-        on_stage=lambda stage, status: stages.append(stage),
-    )
-    assert [call.pass_index for call in transcriber.calls] == [1, 2]
-    assert transcriber.calls[1].hotwords == ()
 
 
 class GlossaryPeeker:

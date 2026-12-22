@@ -5,8 +5,6 @@ what `Frame.pixels` wants. Committing pixels rather than a codec means the slow 
 needs no Pillow and no codec to load the picture a model is asked to read.
 """
 
-from __future__ import annotations
-
 from pathlib import Path
 
 from subsmith.onscreen.types import Frame

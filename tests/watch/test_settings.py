@@ -5,8 +5,6 @@ settings file. No pattern and no argument exits 2 naming `watch.include`, and a 
 with no static root is refused naming the pattern.
 """
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 
@@ -52,31 +50,31 @@ def test_no_pattern_and_no_argument_exits_two_naming_watch_include(
     assert "Traceback" not in captured.err
 
 
-@pytest.mark.parametrize("pattern", ["**/*.mkv", "*.mkv"])
 def test_a_pattern_with_no_static_root_is_refused_at_load_naming_the_pattern(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], pattern: str
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    home = tmp_path / "home"
-    write_settings(home, f"[watch]\ninclude = [{json.dumps(pattern)}]\n")
-    code = main([], paths=app_paths(home=home))
-    captured = capsys.readouterr()
-    assert code == 2
-    assert pattern in captured.err
-    assert "static root" in captured.err
+    for index, pattern in enumerate(("**/*.mkv", "*.mkv")):
+        home = tmp_path / f"home{index}"
+        write_settings(home, f"[watch]\ninclude = [{json.dumps(pattern)}]\n")
+        code = main([], paths=app_paths(home=home))
+        captured = capsys.readouterr()
+        assert code == 2
+        assert pattern in captured.err
+        assert "static root" in captured.err
 
 
-@pytest.mark.parametrize("pattern", ["media/tv/**", "tv", "./tv", ".", "./"])
 def test_a_relative_include_is_refused_as_not_absolute(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], pattern: str
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    home = tmp_path / "home"
-    write_settings(home, f"[watch]\ninclude = [{json.dumps(pattern)}]\n")
-    code = main([], paths=app_paths(home=home))
-    captured = capsys.readouterr()
-    assert code == 2
-    assert pattern in captured.err
-    assert "absolute" in captured.err
-    assert "wildcard" not in captured.err
+    for index, pattern in enumerate(("media/tv/**", "tv", "./tv", ".", "./")):
+        home = tmp_path / f"home{index}"
+        write_settings(home, f"[watch]\ninclude = [{json.dumps(pattern)}]\n")
+        code = main([], paths=app_paths(home=home))
+        captured = capsys.readouterr()
+        assert code == 2
+        assert pattern in captured.err
+        assert "absolute" in captured.err
+        assert "wildcard" not in captured.err
 
 
 def test_an_unusable_exclude_exits_two_naming_watch_exclude(

@@ -124,12 +124,12 @@ Python 3.14 and ffmpeg on `PATH` are required:
 ```bash
 git clone https://github.com/anthonyma94/subsmith
 cd subsmith
-uv venv --python 3.14 .venv
-VIRTUAL_ENV=.venv uv pip install .
+uv sync --frozen --python 3.14 --no-editable
 .venv/bin/subsmith-cli --version
 ```
 
-On Windows, the installed executable is `.venv\Scripts\subsmith-cli.exe`.
+On Windows, the installed executable is `.venv\Scripts\subsmith-cli.exe`. `uv.lock` is
+the lockfile for the Python environment, used by CI, contributors and the Nix flake.
 
 ### Development shell (Nix)
 
@@ -140,10 +140,14 @@ libraries, the runtime dependencies and the test tools (`ruff`, `mypy`, `pytest`
 ```bash
 nix develop
 make check
+make test-integration
 ```
 
-Inside the shell `subsmith-cli` runs the working tree, `PYTHONPATH` includes `src`, and
-Qt falls back to the offscreen platform when no display is present.
+The shell's Python environment is derived from `pyproject.toml` and `uv.lock` by
+uv2nix, with `subsmith-cli` installed editable from the working tree. Qt falls back to
+the offscreen platform when no display is present. `make check` runs the fast in-process
+suite; `make test-integration` needs real subprocesses and repository tools, and
+`make test-slow` needs ffmpeg, espeak-ng and the cached speech models.
 
 For editors, the repository carries an `.envrc` with `use flake`; with direnv and
 nix-direnv installed, entering the directory loads the same shell automatically, which

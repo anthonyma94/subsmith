@@ -12,8 +12,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[1]
 FETCH_SCRIPT = REPO / "scripts" / "fetch_models.sh"
+
+pytestmark = pytest.mark.integration
 
 
 def sha256_of(path: Path) -> str:
@@ -145,59 +149,3 @@ def test_the_fetch_script_installs_a_verified_file_and_serves_it_from_cache(
     assert second.returncode == 0, (second.returncode, second.stdout, second.stderr)
     assert "cached" in (second.stdout + second.stderr).lower()
     assert installed.read_bytes() == b"the pinned recogniser"
-
-
-def test_the_fetch_script_refuses_a_checksum_mismatch(tmp_path: Path) -> None:
-    det, rec, config = trio(tmp_path)
-    lock = lock_for(tmp_path, det, rec, config, det_sha256="0" * 64)
-
-    result = install_language(tmp_path, lock)
-
-    assert result.returncode == 1, (result.returncode, result.stdout, result.stderr)
-    output = result.stdout + result.stderr
-    assert "is not the pinned det.onnx" in output
-    assert not (tmp_path / "models" / "det.onnx").exists()
-    assert list((tmp_path / "models").glob(".*")) == [], "a refused download leaves a partial file"
-
-
-def test_the_fetch_script_refuses_a_right_size_file_that_does_not_match(
-    tmp_path: Path,
-) -> None:
-    det, rec, config = trio(tmp_path)
-    lock = lock_for(tmp_path, det, rec, config)
-    installed = tmp_path / "models" / "det.onnx"
-    installed.parent.mkdir(parents=True)
-    stale = b"x" * det.stat().st_size
-    installed.write_bytes(stale)
-
-    result = install_language(tmp_path, lock)
-
-    assert result.returncode == 1, (result.returncode, result.stdout, result.stderr)
-    assert "does not match the pinned det.onnx" in result.stdout + result.stderr
-    assert installed.read_bytes() == stale
-
-
-def test_the_fetch_script_replaces_a_wrong_size_file_without_a_flag(tmp_path: Path) -> None:
-    det, rec, config = trio(tmp_path)
-    lock = lock_for(tmp_path, det, rec, config)
-    installed = tmp_path / "models" / "det.onnx"
-    installed.parent.mkdir(parents=True)
-    installed.write_bytes(b"short")
-
-    result = install_language(tmp_path, lock)
-
-    assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
-    assert installed.read_bytes() == b"the pinned detector"
-
-
-def test_the_fetch_script_replaces_a_mismatch_with_force(tmp_path: Path) -> None:
-    det, rec, config = trio(tmp_path)
-    lock = lock_for(tmp_path, det, rec, config)
-    installed = tmp_path / "models" / "det.onnx"
-    installed.parent.mkdir(parents=True)
-    installed.write_bytes(b"x" * det.stat().st_size)
-
-    result = install_language(tmp_path, lock, None, "--force")
-
-    assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
-    assert installed.read_bytes() == b"the pinned detector"

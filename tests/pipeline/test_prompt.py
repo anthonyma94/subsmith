@@ -5,8 +5,6 @@ not the wording of a shipped language file. A profile may be rewritten without t
 this file; a change to the order, the optional sections or the refusal rules still fails.
 """
 
-from __future__ import annotations
-
 import pytest
 
 from subsmith.languages.profile import Codes, CueSettings, LanguageProfile, OnscreenOcr, PromptRules
@@ -96,19 +94,16 @@ def test_the_prompt_asks_for_one_json_object_keyed_by_the_segment_ids() -> None:
     assert "id" in prompt
 
 
-@pytest.mark.parametrize(
-    "previous_lines",
-    [("one", "two", "three", "four"), ("one", "  ")],
-)
-def test_invalid_previous_lines_are_refused(previous_lines: tuple[str, ...]) -> None:
-    with pytest.raises(PromptError):
-        compose_prompt(source(), target(), previous_lines=previous_lines)
+def test_invalid_previous_lines_are_refused() -> None:
+    for previous_lines in [("one", "two", "three", "four"), ("one", "  ")]:
+        with pytest.raises(PromptError):
+            compose_prompt(source(), target(), previous_lines=previous_lines)
 
 
-@pytest.mark.parametrize("role", ["source", "target"])
-def test_a_profile_without_the_fragment_for_its_role_is_refused(role: str) -> None:
-    with pytest.raises(PromptError, match=f"{role}_rules"):
-        if role == "source":
-            compose_prompt(source(source_rules=""), target())
-        else:
-            compose_prompt(source(), target(target_rules=""))
+def test_a_profile_without_the_fragment_for_its_role_is_refused() -> None:
+    for role, section_source, section_target in [
+        ("source", source(source_rules=""), target()),
+        ("target", source(), target(target_rules="")),
+    ]:
+        with pytest.raises(PromptError, match=f"{role}_rules"):
+            compose_prompt(section_source, section_target)

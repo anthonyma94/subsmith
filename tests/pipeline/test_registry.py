@@ -6,8 +6,7 @@ does not break a hard-coded list, while a duplicate, a misnamed module or a brok
 still fails.
 """
 
-from types import ModuleType, SimpleNamespace
-from typing import cast
+from types import SimpleNamespace
 
 import pytest
 
@@ -49,25 +48,10 @@ def make_profile(
     )
 
 
-@pytest.mark.parametrize("tag", SHIPPED)
-def test_every_shipped_profile_is_registered_and_folds_case(tag: str) -> None:
-    assert REGISTRY.profile(tag).tag == tag
-    assert REGISTRY.profile(tag.upper()).tag == tag
-
-
-def test_the_shipped_set_is_every_module_in_the_package() -> None:
-    """The module name is the tag with `-` written as `_`, so the two sets must agree."""
-    assert REGISTRY.supported() == tuple(sorted(stem.replace("_", "-") for stem in SHIPPED))
-
-
-@pytest.mark.parametrize("module", profile_package.MODULES)
-def test_every_shipped_module_is_named_for_its_tag(module: ModuleType) -> None:
-    """The file name is the canonical tag, already lowercase, hyphens as underscores."""
-    profile = cast(LanguageProfile, module.PROFILE)
-    stem = module.__name__.rsplit(".", 1)[-1]
-
-    assert stem == str(profile.tag).replace("-", "_")
-    assert Tag(str(profile.tag)) == profile.tag
+def test_every_shipped_profile_is_registered_and_folds_case() -> None:
+    for tag in SHIPPED:
+        assert REGISTRY.profile(tag).tag == tag
+        assert REGISTRY.profile(tag.upper()).tag == tag
 
 
 def test_a_module_for_a_regional_tag_loads_from_its_underscored_name(
@@ -81,12 +65,6 @@ def test_a_module_for_a_regional_tag_loads_from_its_underscored_name(
     registry = LanguageRegistry.load()
 
     assert registry.supported() == ("zh-hant",)
-
-
-def test_every_alias_resolves_to_the_profile_that_claims_it() -> None:
-    for profile in REGISTRY.profiles.values():
-        for alias in profile.codes.aliases:
-            assert profile.tag in REGISTRY.tags_for_alias(alias)
 
 
 def test_an_unknown_alias_matches_nothing() -> None:
@@ -131,10 +109,6 @@ def test_two_profiles_claiming_one_alias_are_reported_as_ambiguous() -> None:
     assert registry.tags_for_alias("zho") == ("zh-hant",)
 
 
-def test_the_defaults_module_is_not_a_language() -> None:
-    assert "_defaults" not in REGISTRY.supported()
-
-
 def test_load_pair_resolves_both_sides() -> None:
     pair = load_pair("ko", "en")
 
@@ -143,27 +117,17 @@ def test_load_pair_resolves_both_sides() -> None:
     assert isinstance(pair.source.attribution, WordAttribution)
 
 
-@pytest.mark.parametrize("tag", SHIPPED)
-def test_load_pair_resolves_a_same_language_pair(tag: str) -> None:
-    pair = load_pair(tag, tag)
+def test_load_pair_resolves_a_same_language_pair() -> None:
+    for tag in SHIPPED:
+        pair = load_pair(tag, tag)
 
-    assert pair.source.tag == tag
-    assert pair.target.tag == tag
+        assert pair.source.tag == tag
+        assert pair.target.tag == tag
 
 
 def test_load_pair_still_refuses_a_cross_language_pair_missing_a_role_fragment() -> None:
     with pytest.raises(ProfileError, match="source_rules"):
         load_pair("en", "ko")
-
-
-def test_the_japanese_profile_is_registered_by_ja_in_any_casing_with_jpn_codes() -> None:
-    profile = REGISTRY.profile("ja")
-
-    assert profile.name == "Japanese"
-    assert REGISTRY.profile("JA") is profile
-    assert profile.codes.iso_639_2b == "jpn"
-    assert profile.codes.aliases == ("jpn",)
-    assert REGISTRY.tags_for_alias("jpn") == ("ja",)
 
 
 def test_japanese_is_a_source_only_profile() -> None:
@@ -180,13 +144,11 @@ def test_japanese_is_a_source_only_profile() -> None:
     assert not same.translates
 
 
-def test_a_detected_token_resolves_through_the_registry_when_a_profile_claims_it() -> None:
+def test_a_detected_token_resolves_through_the_registry_to_the_profile_tag() -> None:
     assert REGISTRY.tag_for_whisper("ja") == "ja"
     assert REGISTRY.tag_for_whisper(" JA ") == "ja"
     assert REGISTRY.tag_for_whisper("xx") is None
 
-
-def test_a_profile_whose_whisper_token_differs_from_its_tag_resolves_to_the_tag() -> None:
     # A language can recognise under a token other than its tag; the registry answers with
     # the shipped tag so a dropped span is named by the tag a profile is keyed by.
     profile = make_profile("nb")

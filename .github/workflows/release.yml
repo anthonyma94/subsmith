@@ -13,6 +13,8 @@ permissions:
 jobs:
   ci:
     uses: ./.github/workflows/check.yml
+    with:
+      full: true
 
   archives:
     needs: ci
@@ -57,9 +59,7 @@ jobs:
 
       - name: install the project and PyInstaller
         shell: bash
-        run: |
-          uv venv --python 3.14
-          VIRTUAL_ENV=.venv uv pip install -e '.[dev]' pyinstaller
+        run: uv sync --frozen --python 3.14 --extra dev
 
       - name: build the tagged archive
         shell: bash

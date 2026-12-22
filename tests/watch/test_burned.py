@@ -8,8 +8,6 @@ watch loop adds that verdict after the cheap skip checks: a file whose coverage 
 generates, and repeated OCR failures report `burned_in_unavailable` and generate.
 """
 
-from __future__ import annotations
-
 import json
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -140,18 +138,16 @@ def test_burned_in_skips_only_with_target_script_dominance_at_or_above_min_cover
 
 
 def test_a_same_script_pair_reports_burned_in_ambiguous_and_generates() -> None:
-    """Latin captions cannot be attributed to English over a Latin source; the job runs."""
-    frames = FakeFrameSource()
-    result = checker(
-        frames,
-        FakeEngine(),
-        source=LanguageProfile.model_validate({**EN.model_dump(), "tag": "fr"}),
-    ).check("Movie.mkv", probe(), EN)
+    """Latin or Japanese captions cannot be attributed when source and target share script."""
+    french = LanguageProfile.model_validate({**EN.model_dump(), "tag": "fr"})
+    for source, target in ((french, EN), (JA, JA)):
+        frames = FakeFrameSource()
+        result = checker(frames, FakeEngine(), source=source).check("Movie.mkv", probe(), target)
 
-    assert not result.skip
-    assert result.verdict == BURNED_IN_AMBIGUOUS
-    assert BURNED_IN_AMBIGUOUS in result.lines()[0]
-    assert frames.times == []
+        assert not result.skip
+        assert result.verdict == BURNED_IN_AMBIGUOUS
+        assert BURNED_IN_AMBIGUOUS in result.lines()[0]
+        assert frames.times == []
 
 
 def test_a_japanese_source_against_an_english_target_runs_the_burned_in_check() -> None:
@@ -162,16 +158,6 @@ def test_a_japanese_source_against_an_english_target_runs_the_burned_in_check() 
     assert result.verdict == BURNED_IN
     assert result.skip
     assert engine.frames, "the check must sample frames instead of reporting the pair ambiguous"
-
-
-def test_a_japanese_same_language_pair_reports_burned_in_ambiguous() -> None:
-    frames = FakeFrameSource()
-
-    result = checker(frames, FakeEngine(), source=JA).check("Movie.mkv", probe(), JA)
-
-    assert not result.skip
-    assert result.verdict == BURNED_IN_AMBIGUOUS
-    assert frames.times == []
 
 
 def test_detect_false_never_skips_and_the_line_says_the_check_was_off() -> None:
@@ -219,13 +205,19 @@ def test_a_single_ocr_failure_is_tolerated_and_the_check_continues() -> None:
     assert result.coverage == 0.5
 
 
-def test_only_the_lower_band_of_each_frame_reaches_the_engine() -> None:
-    """Signage in the middle of the picture does not reach the detector."""
+def test_only_the_cropped_lower_band_of_each_frame_reaches_the_engine() -> None:
+    """Only the bottom fraction is sent, so signage in the middle does not reach the detector."""
     engine = FakeEngine()
 
     checker(FakeFrameSource(), engine).check("Movie.mkv", probe(10_000), EN)
 
     assert [frame.height for frame in engine.frames] == [round(FRAME_HEIGHT * 0.4)]
+
+    full = Frame(time_ms=0, width=2, height=4, pixels=bytes(range(24)))
+    cropped = lower_band(full, 0.5)
+    assert cropped.height == 2
+    assert cropped.width == 2
+    assert cropped.pixels == full.pixels[12:]
 
 
 def test_sampling_is_sparse_capped_and_spread_from_start_to_end() -> None:
@@ -235,17 +227,6 @@ def test_sampling_is_sparse_capped_and_spread_from_start_to_end() -> None:
     capped = sample_times(1_000_000, interval_s=1, max_samples=4)
     assert capped == (0, 250_000, 500_000, 750_000)
     assert sample_times(0, interval_s=10, max_samples=400) == ()
-
-
-def test_lower_band_crops_the_bottom_fraction_of_the_frame() -> None:
-    """The band is the bottom `band` share of the frame's height."""
-    full = Frame(time_ms=0, width=2, height=4, pixels=bytes(range(24)))
-
-    cropped = lower_band(full, 0.5)
-
-    assert cropped.height == 2
-    assert cropped.width == 2
-    assert cropped.pixels == full.pixels[12:]
 
 
 # --- through the watch loop: skip, off switch and generated subtitle ----------------------
