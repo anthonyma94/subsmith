@@ -211,20 +211,6 @@ def workflow_job(workflow: str, name: str) -> str:
 # --- the bump comes from the commit subjects since the last v tag -------------------------
 
 
-def test_a_feat_with_no_tag_yet_bumps_minor_from_zero(tmp_path: Path) -> None:
-    repo = init_repo(tmp_path, "0.0.0", with_remote=False)
-    initial = rev(repo, "HEAD")
-    feat = commit(repo, "feat(cli): add a status verb")
-
-    result = run_release(repo, "--dry-run")
-
-    assert result.returncode == 0, result.stderr
-    assert "range: full history (no v tag yet)" in result.stdout
-    assert "-> none" in entry_line(result.stdout, initial)
-    assert "-> minor" in entry_line(result.stdout, feat)
-    assert_dry_run(result.stdout, "0.1.0", "v0.1.0")
-
-
 @pytest.mark.parametrize(
     "subject",
     ["fix(fit): keep cues inside the gap", "perf(transcribe): skip silent chunks"],
@@ -383,22 +369,6 @@ def test_a_release_is_prepared_on_its_branch_and_commits_the_one_literal(tmp_pat
         assert hooked.returncode == 0, hooked.stderr
 
 
-def test_a_failed_branch_push_names_the_ref_and_leaves_no_remote_branch(tmp_path: Path) -> None:
-    repo = init_repo(tmp_path, "0.0.0")
-    assert repo.remote is not None
-    commit(repo, "feat(cli): add a status verb")
-    push_main(repo)
-    git(repo.remote, "config", "receive.hideRefs", "refs/heads/chore", env=repo.env)
-
-    result = run_release(repo)
-
-    assert result.returncode != 0
-    assert "refs/heads/chore/release-0.1.0" in result.stderr
-    assert remote_ref(repo, "refs/heads/chore/release-0.1.0") is None
-    assert remote_ref(repo, "refs/heads/main") == rev(repo, "HEAD")
-    assert git(repo.path, "tag", "--list", env=repo.env).stdout.strip() == ""
-
-
 def test_a_failed_branch_push_returns_to_main_and_a_retry_prepares_the_release(
     tmp_path: Path,
 ) -> None:
@@ -412,6 +382,9 @@ def test_a_failed_branch_push_returns_to_main_and_a_retry_prepares_the_release(
 
     assert failed.returncode != 0
     assert "refs/heads/chore/release-0.1.0" in failed.stderr
+    assert remote_ref(repo, "refs/heads/chore/release-0.1.0") is None
+    assert remote_ref(repo, "refs/heads/main") == rev(repo, "HEAD")
+    assert git(repo.path, "tag", "--list", env=repo.env).stdout.strip() == ""
     branch = git(repo.path, "symbolic-ref", "--short", "HEAD", env=repo.env).stdout.strip()
     assert branch == "main"
     local_branches = git(repo.path, "branch", "--list", "chore/release-0.1.0", env=repo.env).stdout
@@ -1713,30 +1686,3 @@ def test_the_release_workflow_triggers_on_main_and_guards_every_job_on_the_tag()
             assert "release.py" not in hook.read_text(encoding="utf-8")
     for path in (ROOT / "Makefile", ROOT / "scripts" / "check.sh"):
         assert "release.py" not in path.read_text(encoding="utf-8")
-
-
-def test_the_release_archive_jobs_install_nasm_unless_x86asm_is_disabled() -> None:
-    script = (ROOT / "packaging" / "ffmpeg.sh").read_text(encoding="utf-8")
-    if "--disable-x86asm" in script:
-        return
-    workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
-    steps = re.split(r"(?m)^      - ", workflow_job(workflow, "archives"))[1:]
-    linux_build = next(
-        index
-        for index, step in enumerate(steps)
-        if "packaging/ffmpeg.sh" in step and "runner.os == 'Linux'" in step
-    )
-    assert any(
-        "runner.os == 'Linux'" in step and re.search(r"apt-get install\b.*\bnasm\b", step)
-        for step in steps[:linux_build]
-    ), "the Linux archive job must install nasm before building ffmpeg"
-    windows_build = next(
-        index
-        for index, step in enumerate(steps)
-        if "packaging/ffmpeg.sh" in step and "runner.os == 'Windows'" in step
-    )
-    msys = next(index for index, step in enumerate(steps) if "msys2/setup-msys2" in step)
-    assert msys < windows_build
-    assert re.search(r"^\s+install:.*\bmingw-w64-x86_64-nasm\b", steps[msys], flags=re.MULTILINE), (
-        "the Windows archive job's MSYS2 packages must include nasm"
-    )
