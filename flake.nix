@@ -64,9 +64,65 @@
           default = subsmith;
           subsmith = subsmith;
         };
+      devShellFor = pkgs:
+        let
+          python = pkgs.python314;
+          # Same av pin as the package derivation above.
+          av = python.pkgs.av.overridePythonAttrs (old: {
+            version = "18.1.1";
+            src = pkgs.fetchurl {
+              url = "https://github.com/PyAV-Org/PyAV/archive/refs/tags/v18.1.1.tar.gz";
+              hash = "sha256-e325lMRHniQfYA7kPqYk2R9md9k4DfeCRvF6rpqcBoA=";
+            };
+          });
+          faster-whisper = python.pkgs.faster-whisper.override { av = av; };
+          pythonEnv = python.withPackages (ps: [
+            ps.pyside6
+            faster-whisper
+            av
+            ps.numpy
+            ps.onnxruntime
+            ps.openai
+            ps.pydantic
+            ps.pydantic-settings
+            ps.platformdirs
+            ps.tomlkit
+            ps.watchdog
+            ps.pytest
+            ps.pytest-qt
+            ps.hatchling
+            ps.pyinstaller
+          ]);
+          # Run the working tree, not the store copy of the package.
+          subsmith-cli = pkgs.writeShellScriptBin "subsmith-cli" ''
+            exec ${pythonEnv}/bin/python -m subsmith.cli "$@"
+          '';
+        in pkgs.mkShell {
+          packages = [
+            pythonEnv
+            pkgs.ruff
+            pkgs.mypy
+            pkgs.gnumake
+            pkgs.ffmpeg
+            pkgs.espeak-ng
+            pkgs.git
+            pkgs.libGL
+            pkgs.libxkbcommon
+            pkgs.libglvnd
+            subsmith-cli
+          ];
+          shellHook = ''
+            export PYTHONPATH="$PWD/src''${PYTHONPATH:+:$PYTHONPATH}"
+            if [ -z "''${DISPLAY:-}" ] && [ -z "''${WAYLAND_DISPLAY:-}" ]; then
+              export QT_QPA_PLATFORM=offscreen
+            fi
+          '';
+        };
     in
     {
       packages = forAllSystems packageFor;
+
+      devShells = forAllSystems (pkgs: { default = devShellFor pkgs; });
 
       nixosModules.default = { config, lib, pkgs, ... }:
         let
