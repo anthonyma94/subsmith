@@ -131,6 +131,24 @@ VIRTUAL_ENV=.venv uv pip install .
 
 On Windows, the installed executable is `.venv\Scripts\subsmith-cli.exe`.
 
+### Development shell (Nix)
+
+The flake also exposes a development shell with Python 3.14, ffmpeg, espeak-ng, the Qt
+libraries, the runtime dependencies and the test tools (`ruff`, `mypy`, `pytest`,
+`pytest-qt`, `hatchling`, `pyinstaller`):
+
+```bash
+nix develop
+make check
+```
+
+Inside the shell `subsmith-cli` runs the working tree, `PYTHONPATH` includes `src`, and
+Qt falls back to the offscreen platform when no display is present.
+
+For editors, the repository carries an `.envrc` with `use flake`; with direnv and
+nix-direnv installed, entering the directory loads the same shell automatically, which
+is what the VS Code direnv extension uses to find the interpreter and tools.
+
 ## Usage
 
 Every command is a verb after `subsmith-cli`. `--home <dir>` before the verb moves
