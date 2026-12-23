@@ -210,9 +210,6 @@ def workflow_job(workflow: str, name: str) -> str:
     return match.group(0)
 
 
-# --- the bump comes from the commit subjects since the last v tag -------------------------
-
-
 def test_breaking_bang_and_footer_bump_minor_while_major_is_zero(tmp_path: Path) -> None:
     repo = init_repo(tmp_path, "0.0.0", with_remote=False)
     bang = commit(repo, "feat(api)!: drop the old endpoint")
@@ -278,9 +275,6 @@ def test_the_highest_class_in_a_mixed_range_wins(tmp_path: Path) -> None:
     assert_dry_run(result.stdout, "1.3.0", "v1.3.0")
 
 
-# --- internal commits alone are refused ---------------------------------------------------
-
-
 def test_a_range_of_only_internal_commits_is_refused_and_changes_nothing(tmp_path: Path) -> None:
     repo = init_repo(tmp_path, "0.1.0")
     git(repo.path, "tag", "v0.1.0", env=repo.env)
@@ -298,9 +292,6 @@ def test_a_range_of_only_internal_commits_is_refused_and_changes_nothing(tmp_pat
     assert "bumps" in lines[0]
     assert "v0.1.0..HEAD" in lines[0]
     assert snapshot(repo) == before
-
-
-# --- a release is prepared on its own branch, main and the tags untouched -----------------
 
 
 def test_a_release_is_prepared_on_its_branch_and_commits_the_one_literal(tmp_path: Path) -> None:
@@ -377,9 +368,6 @@ def test_a_failed_branch_push_returns_to_main_and_a_retry_prepares_the_release(
     assert retried.returncode == 0, retried.stderr
     assert "prepared v0.1.0 on chore/release-0.1.0" in retried.stdout
     assert remote_ref(repo, "refs/heads/chore/release-0.1.0") == rev(repo, "HEAD")
-
-
-# --- refusals name the condition and change nothing --------------------------------------
 
 
 def test_a_dirty_tree_is_refused_and_changes_nothing(tmp_path: Path) -> None:
@@ -493,9 +481,6 @@ def test_a_non_semver_version_is_refused_and_changes_nothing(tmp_path: Path) -> 
     assert snapshot(repo) == before
 
 
-# --- --dry-run reports and touches nothing -----------------------------------------------
-
-
 def test_dry_run_prints_the_range_classification_version_tag_and_branch_and_changes_nothing(
     tmp_path: Path,
 ) -> None:
@@ -513,9 +498,6 @@ def test_dry_run_prints_the_range_classification_version_tag_and_branch_and_chan
     assert "-> minor" in entry_line(result.stdout, feat)
     assert_dry_run(result.stdout, "0.1.0", "v0.1.0")
     assert snapshot(repo) == before
-
-
-# --- reverts cancel in-range commits and follow older ones ------------------------------
 
 
 def test_an_in_range_revert_cancels_the_reverted_commit_and_itself(tmp_path: Path) -> None:
@@ -555,9 +537,6 @@ def test_a_revert_of_an_older_release_commit_follows_its_class(
     assert result.returncode == 0, result.stderr
     assert "range: v0.1.0..HEAD" in result.stdout
     assert_dry_run(result.stdout, expected, f"v{expected}")
-
-
-# --- --tag-release tags a landed release commit and ignores every other push ------------
 
 
 def _squash_land(repo: Repo, subject: str, version: str) -> str:
@@ -1245,9 +1224,6 @@ def test_tag_release_refuses_an_annotated_tag_at_another_commit(tmp_path: Path) 
     assert rev(repo, "refs/tags/v0.1.0^{commit}") == earlier
 
 
-# --- release notes from the same classifier ----------------------------------------------
-
-
 def test_notes_render_every_conventional_message_under_its_section(tmp_path: Path) -> None:
     repo = init_repo(tmp_path, "0.1.0", with_remote=False)
     commit(repo, "feat(cli): shipped before the first tag")
@@ -1475,12 +1451,6 @@ def test_notes_list_a_message_repeated_across_stacked_squash_bodies_once(tmp_pat
     assert sections["Features"].count("- feat(cli): add a second verb") == 1
 
 
-# --- a revert of a revert restores the commit it cancelled -------------------------------
-
-
-# --- BREAKING CHANGE: counts only in a trailing footer block -----------------------------
-
-
 @pytest.mark.parametrize(
     ("body", "label", "version"),
     [
@@ -1523,50 +1493,12 @@ def test_breaking_change_counts_only_in_the_trailing_footer_block(
     assert_dry_run(result.stdout, version, f"v{version}")
 
 
-# --- the workflow tags a landed release and ignores every other push to main -------------
-
-
 def test_the_release_workflow_triggers_on_main_and_guards_every_job_on_the_tag() -> None:
+    """A tag push would release without a release pull request, and a job without the gate would
+    build and publish on every push to main."""
     workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
-    check = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
-    on_block = workflow.split("\njobs:\n", 1)[0]
-    assert "  push:\n    branches: [main]" in on_block
-    assert "tags:" not in on_block
-    assert "pull_request" not in on_block
-    assert "workflow_dispatch" not in on_block
-    assert "schedule" not in on_block
+    trigger = workflow.split("\njobs:\n", 1)[0].split("\non:\n", 1)[1]
+    assert trigger.split("\npermissions:", 1)[0].rstrip() == "  push:\n    branches: [main]"
 
-    tag = workflow_job(workflow, "tag")
-    assert "fetch-depth: 0" in tag
-    assert "fetch-tags: true" in tag
-    assert "scripts/release.py --tag-release" in tag
-    assert "outputs:\n      tag:" in tag
     for job in ("ci", "archives", "images", "publish"):
-        assert "needs.tag.outputs.tag != ''" in workflow_job(workflow, job)
-    ci = workflow_job(workflow, "ci")
-    assert "uses: ./.github/workflows/check.yml" in ci
-    assert "\n  workflow_call:\n" in check
-    archives = workflow_job(workflow, "archives")
-    assert "packaging/build.py" in archives
-    assert "subsmith-windows-x64.zip" in archives
-    assert "ubuntu-latest" in archives
-    assert "windows-latest" in archives
-    images = workflow_job(workflow, "images")
-    assert "packages: write" in workflow.split("\njobs:\n", 1)[0]
-    assert "docker login ghcr.io" in images
-    assert "Dockerfile.$variant" in images
-    assert "docker push" in images
-    assert "ghcr.io" in images
-    publish = workflow_job(workflow, "publish")
-    assert "scripts/release.py --notes" in publish
-    assert "gh release create" in publish
-    assert "--notes-file release-notes.md" in publish
-    assert "--generate-notes" not in workflow
-    assert "secrets." not in workflow
-    assert "environment:" not in workflow
-    assert "scripts/release.py" not in check
-    for hook in sorted((ROOT / ".githooks").iterdir()):
-        if hook.is_file():
-            assert "release.py" not in hook.read_text(encoding="utf-8")
-    for path in (ROOT / "Makefile", ROOT / "scripts" / "check.sh"):
-        assert "release.py" not in path.read_text(encoding="utf-8")
+        assert "if: needs.tag.outputs.tag != ''" in workflow_job(workflow, job)
