@@ -56,13 +56,22 @@ Expand-Archive subsmith-windows-x64.zip -DestinationPath .
 
 ### Container images
 
-The repository carries two images that share one base stage: `Dockerfile.cpu` installs
-the project and ffmpeg, and `Dockerfile.cuda` adds the cuBLAS and cuDNN libraries. Both
-run `subsmith-cli --home /app`, keep runtime state under `/app/config`, `/app/data` and
-`/app/state`, and keep the installed code read-only under `/opt/app`. The default command
-is `watch`.
+Each tagged release publishes two images to the GitHub container registry,
+`ghcr.io/anthonyma94/subsmith:vX.Y.Z-cpu` and `ghcr.io/anthonyma94/subsmith:vX.Y.Z-cuda`,
+and `ghcr.io/anthonyma94/subsmith:cpu` / `:cuda` for the latest release. Both images share
+one base stage: `Dockerfile.cpu` installs the project and ffmpeg, and `Dockerfile.cuda`
+adds the cuBLAS and cuDNN libraries. Both run `subsmith-cli --home /app`, keep runtime
+state under `/app/config`, `/app/data` and `/app/state`, and keep the installed code
+read-only under `/opt/app`. The default command is `watch`.
 
-Build either image from the repository root:
+Pull either image:
+
+```bash
+docker pull ghcr.io/anthonyma94/subsmith:cpu
+docker pull ghcr.io/anthonyma94/subsmith:cuda
+```
+
+To build them yourself from the repository root instead:
 
 ```bash
 docker build -f Dockerfile.cpu -t subsmith:cpu .

@@ -572,29 +572,55 @@ Where: `src/subsmith/settings.py` (`resolve_references`)
 
 ## release
 
-One deliberate act by the maintainer: `scripts/release.py` classifies the commits since the
-last v tag from each subject, any `BREAKING CHANGE:` footer and any revert target, writes
-the next SemVer into the one `__version__` literal in `src/subsmith/__init__.py`, commits
-`chore(release): <version>`, tags that commit and pushes main before the tag, reading both
-refs back. An unfinished earlier release (an untagged release commit, a version ahead of
-the last tag, or any local v tag reachable from HEAD that origin does not carry at the same
-commit), a local tag whose name origin carries at another commit, and a range with no
-bumping commit are refused by a real run before a new version is computed, and `--dry-run`
-prints the range, classification, version and tag without writing or contacting origin.
+One deliberate act by the maintainer: opening and merging a release pull request.
+`scripts/release.py` classifies the commits since the last v tag from each subject, any
+`BREAKING CHANGE:` footer and any revert target, writes the next SemVer into the one
+`__version__` literal in `src/subsmith/__init__.py`, commits `chore(release): <version>` on
+`chore/release-<version>` and pushes that branch, printing the pull-request URL. A dirty
+tree, a branch other than main, `HEAD` unequal to `origin/main`, a tag or branch that
+already exists, a version literal that is not SemVer and a range with no bumping commit are
+refused before anything is written. When the branch push fails or does not land on origin,
+or the release commit cannot be made, the checkout returns to main and the local release
+branch is deleted, with the version literal restored on a failed commit, so a retry can run.
+An unfinished earlier release is refused before a new version is computed: a landed
+`chore(release):` commit without its `v<version>` tag at HEAD, a version literal that
+differs from the version at the last tag in either direction, a local v tag merged into HEAD
+that origin lacks at the same commit, and a local tag whose name origin carries at another
+commit (the last two only in a real run). A release commit whose version was reverted before
+it was tagged is abandoned rather than unfinished, so the next prepare proposes the version
+again. `--dry-run` prints the range, classification,
+version, tag and branch without writing anything or contacting origin. After the merge,
+`--tag-release` recognises the landed release under every landing shape, squash, rebase and
+merge commit included: the release is the `chore(release): <version>` commit landed since
+the previous v tag, whether on HEAD itself (a squash merge, or a rebase merge ending at the
+release commit), anywhere on the merged side (a merge commit, including a release branch
+with follow-up commits or a merge of main into it) or on the history since the previous tag
+(a rebase landing whose release commit is not the tip). A v tag already at HEAD is looked
+past, so a re-run of the workflow reports the same release, and a release commit whose
+version was reverted before it was tagged is skipped. Tags are compared as the commits
+they peel to on both sides, so an annotated tag is accepted when it names HEAD. It checks
+the literal at HEAD against the version, tags HEAD `v<version>` and pushes the tag when
+origin lacks it, accepting an origin tag already at HEAD, and prints nothing when no release
+commit landed since the last tag.
 
-Where: `scripts/release.py`
+Where: `scripts/release.py`, `.github/workflows/release.yml`
 
 ## release notes
 
 The markdown `scripts/release.py --notes <tag>` prints for the commits between the previous
-v tag and `<tag>`, or the whole history for the first tag: Breaking changes, Features,
-Fixes, Performance and Other, ending with a changelog link that is a compare URL from the
-second tag onward and the commits URL for the first tag. Internal types and cancelled
-commits are dropped except that a revert of a revert restores the commit it had cancelled,
-a non-conventional subject lands under Other, a curated header at
-`.github/release-notes/v<tag>.md` at the tagged commit is printed verbatim above the body,
-and the release workflow writes the output to a file and passes `--notes-file` when it
-creates the GitHub release.
+v tag and `<tag>`, or the whole history for the first tag: Breaking Changes, Features, Bug
+Fixes, Performance Improvements, Reverts, Documentation, Styles, Code Refactoring, Tests,
+Build System, Continuous Integration, Chores and Other, ending with a changelog link that is
+a compare URL from the second tag onward and the commits URL for the first tag. A
+squash-merged pull request keeps its title as the commit subject and its own commits as
+`* type(scope): description` bullets in the body: the bullets are the listed messages when
+present and the subject is listed otherwise, each message listed once at its first
+appearance even when stacked branches repeat a bullet, and a commit without a conventional
+message lands under Other. Cancelled revert pairs are dropped except that a revert of an
+older release commit is listed under the reverted commit's section (Breaking Changes,
+Features, Bug Fixes, Performance Improvements, Documentation or Other as its class
+dictates), and the landed `chore(release):` commit is left out. The release workflow writes
+the output to a file and passes `--notes-file` when it creates the GitHub release.
 
 Where: `scripts/release.py`
 
