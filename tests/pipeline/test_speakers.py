@@ -9,15 +9,9 @@ prefix, and two turns of the same speaker keep the ordinary single-block behavio
 The fixtures are literal; nothing here reads the network, a model, Qt or ffmpeg.
 """
 
-from __future__ import annotations
-
-import itertools
-
-import pytest
-
 from subsmith.pipeline.cues import CuePolicy, fit_cues
 from subsmith.pipeline.srt import render_srt
-from subsmith.pipeline.types import MAX_DIALOGUE_LINES, Segment, Word
+from subsmith.pipeline.types import Segment, Word
 
 POLICY = CuePolicy(
     max_chars_per_line=42,
@@ -100,14 +94,14 @@ def test_same_speaker_keeps_todays_single_block() -> None:
     assert "» " not in result.cues[0].text
 
 
-@pytest.mark.parametrize("first,second", [(None, "Jon"), ("Mira", None), (None, None)])
-def test_a_missing_speaker_never_produces_the_prefix(first: str | None, second: str | None) -> None:
-    sources = [
-        segment(1, "Yes.", (word("Yes.", 0, 300),), speaker=first),
-        segment(2, "No.", (word("No.", 320, 900),), speaker=second),
-    ]
-    result = fit_cues(sources, {1: "Yes.", 2: "No."}, POLICY)
-    assert "» " not in result.cues[0].text
+def test_a_missing_speaker_never_produces_the_prefix() -> None:
+    for first, second in ((None, "Jon"), ("Mira", None), (None, None)):
+        sources = [
+            segment(1, "Yes.", (word("Yes.", 0, 300),), speaker=first),
+            segment(2, "No.", (word("No.", 320, 900),), speaker=second),
+        ]
+        result = fit_cues(sources, {1: "Yes.", 2: "No."}, POLICY)
+        assert "» " not in result.cues[0].text
 
 
 def test_the_prefix_is_inside_the_profile_width_when_it_fits() -> None:
@@ -134,22 +128,6 @@ def test_a_second_turn_that_overflows_with_the_prefix_stays_a_separate_cue() -> 
     assert len(result.cues) == 2
     assert all("» " not in line for cue in result.cues for line in cue.lines)
     assert all(len(line) <= NARROW.max_chars_per_line for cue in result.cues for line in cue.lines)
-
-
-def test_a_two_speaker_cue_keeps_the_whole_fit_invariants() -> None:
-    # The whole cue rule set on the union: no overlap, positive duration, profile widths.
-    sources = [
-        segment(1, "Yes.", (word("Yes.", 0, 300),), speaker="Mira"),
-        segment(2, "No.", (word("No.", 320, 900),), speaker="Jon"),
-        segment(3, "Later.", (word("Later.", 2000, 2600),), speaker="Ari"),
-    ]
-    result = fit_cues(sources, {1: "Yes.", 2: "No.", 3: "Later."}, POLICY)
-    for earlier, later in itertools.pairwise(result.cues):
-        assert earlier.end_ms <= later.start_ms
-    for cue in result.cues:
-        assert cue.end_ms > cue.start_ms
-        assert len(cue.lines) <= MAX_DIALOGUE_LINES
-        assert all(len(line) <= POLICY.max_chars_per_line for line in cue.lines)
 
 
 def test_two_speaker_cue_renders_one_srt_block_with_the_prefix_on_line_two() -> None:

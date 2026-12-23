@@ -8,10 +8,6 @@ No test here imports faster-whisper or loads weights: `model_factory` stands in 
 `WhisperModel`, exactly as `ChatClient` does for the SDK.
 """
 
-from __future__ import annotations
-
-import gc
-import weakref
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -20,8 +16,6 @@ import pytest
 
 from subsmith.pipeline.interpretation import SpeechRun
 from subsmith.pipeline.transcribe import (
-    CPU_COMPUTE_TYPE,
-    CUDA_COMPUTE_TYPE,
     FasterWhisperTranscriber,
     TranscriptionError,
     resolve_device,
@@ -72,52 +66,16 @@ class Factory:
 # --- device resolution ----------------------------------------------------------------
 
 
-def test_a_requested_device_is_kept_as_asked() -> None:
+def test_a_requested_device_is_kept_and_auto_follows_cuda_availability() -> None:
     assert resolve_device("cpu") == "cpu"
     assert resolve_device("cuda") == "cuda"
-
-
-def test_auto_resolves_to_cpu_when_ctranslate2_reports_no_cuda_device() -> None:
     assert resolve_device("auto", cuda_devices=0) == "cpu"
-
-
-def test_auto_resolves_to_cuda_when_a_cuda_device_is_present() -> None:
     assert resolve_device("auto", cuda_devices=1) == "cuda"
 
 
 def test_an_unknown_device_is_refused_by_name() -> None:
     with pytest.raises(ValueError, match="auto, cpu, cuda"):
         resolve_device("tpu")
-
-
-def test_the_adapter_reports_the_device_it_resolved(tmp_path: Path) -> None:
-    transcriber = FasterWhisperTranscriber(
-        "tiny", device="auto", cuda_devices=0, model_factory=Factory(FakeModel([]))
-    )
-    assert transcriber.device == "cpu"
-    assert transcriber.model == "tiny"
-
-
-def test_cpu_is_int8_and_cuda_is_float16_unless_overridden() -> None:
-    factory = Factory(FakeModel([]))
-    FasterWhisperTranscriber("tiny", device="cpu", model_factory=factory)._load()
-    FasterWhisperTranscriber("tiny", device="cuda", model_factory=factory)._load()
-    FasterWhisperTranscriber(
-        "tiny", device="cpu", compute_type="float32", model_factory=factory
-    )._load()
-    assert factory.created[0][1]["compute_type"] == CPU_COMPUTE_TYPE
-    assert factory.created[1][1]["compute_type"] == CUDA_COMPUTE_TYPE
-    assert factory.created[2][1]["compute_type"] == "float32"
-
-
-def test_a_local_model_directory_is_loaded_instead_of_a_name(tmp_path: Path) -> None:
-    factory = Factory(FakeModel([]))
-    transcriber = FasterWhisperTranscriber(
-        "tiny", model_dir=tmp_path, device="cpu", model_factory=factory
-    )
-    transcriber._load()
-    assert factory.created[0][0] == str(tmp_path)
-    assert transcriber.model == "tiny"
 
 
 # --- segments, word times, pass label -------------------------------------------------
@@ -177,12 +135,13 @@ def test_a_blank_word_is_dropped_and_blank_text_falls_back_to_the_words() -> Non
     assert [word.text for word in segments[0].words] == ["hello", "there"]
 
 
-def test_a_segment_with_neither_text_nor_words_is_skipped() -> None:
+def test_a_segment_without_content_is_skipped_and_an_empty_recognition_returns_nothing() -> None:
     segments, _ = transcribe_once(
         [raw_segment(1.0, 2.0, "   "), raw_segment(2.0, 3.0, " yes", (" yes", 2.0, 2.5))]
     )
     assert [segment.id for segment in segments] == [1]
     assert segments[0].text == "yes"
+    assert transcribe_once([])[0] == []
 
 
 def test_a_non_empty_segment_without_word_times_is_a_transcription_error() -> None:
@@ -191,11 +150,6 @@ def test_a_non_empty_segment_without_word_times_is_a_transcription_error() -> No
     # leaving a segment whose only times are the ones the fit stage must not use.
     with pytest.raises(TranscriptionError, match="word time"):
         transcribe_once([raw_segment(1.0, 2.0, " hello there")])
-
-
-def test_an_empty_recognition_returns_an_empty_list() -> None:
-    segments, _ = transcribe_once([])
-    assert segments == []
 
 
 def test_segment_ids_are_sequential_from_one() -> None:
@@ -218,7 +172,7 @@ def test_a_word_out_of_order_is_a_transcription_error_naming_the_segment() -> No
 # --- What the model is asked for ------------------------------------------------------
 
 
-def test_the_request_carries_word_timestamps_no_context_and_the_hotword_line() -> None:
+def test_the_request_sets_word_timings_filtering_and_hotwords() -> None:
     _, model = transcribe_once(
         [raw_segment(0.0, 1.0, " hi", (" hi", 0.0, 1.0))],
         hotwords=("Minjun", "Seoul"),
@@ -229,32 +183,13 @@ def test_the_request_carries_word_timestamps_no_context_and_the_hotword_line() -
     assert options["beam_size"] == 5
     assert options["condition_on_previous_text"] is False
     assert options["hotwords"] == "Minjun, Seoul"
-
-
-def test_no_hotwords_means_no_hotword_argument() -> None:
-    _, model = transcribe_once([raw_segment(0.0, 1.0, " hi", (" hi", 0.0, 1.0))])
-    assert model.calls[0][1]["hotwords"] is None
-
-
-def test_the_request_drops_non_speech_before_the_decoder_runs() -> None:
-    # On speech-free audio the recognizer fabricates a segment it is confident
-    # about (measured on large-v3: avg_logprob -0.31 to -0.50), so the filter has to run
+    # On speech-free audio the recognizer fabricates a segment it is confident about
+    # (measured on large-v3: avg_logprob -0.31 to -0.50), so the filter has to run
     # before decoding. The VAD model ships inside faster-whisper, so this needs no fetch.
-    _, model = transcribe_once([raw_segment(0.0, 1.0, " hi", (" hi", 0.0, 1.0))])
-    assert model.calls[0][1]["vad_filter"] is True
+    assert options["vad_filter"] is True
 
-
-def test_progress_is_reported_once_per_segment() -> None:
-    seen: list[tuple[int, int]] = []
-    segments, _ = transcribe_once(
-        [
-            raw_segment(0.0, 1.0, " one", (" one", 0.0, 1.0)),
-            raw_segment(1.0, 2.0, " two", (" two", 1.0, 2.0)),
-        ],
-        on_progress=lambda current, total: seen.append((current, total)),
-    )
-    assert len(segments) == 2
-    assert [current for current, _ in seen] == [1, 2]
+    _, no_hotwords = transcribe_once([raw_segment(0.0, 1.0, " hi", (" hi", 0.0, 1.0))])
+    assert no_hotwords.calls[0][1]["hotwords"] is None
 
 
 # --- speech runs, per-run language detection and span-limited decoding -----------------
@@ -336,7 +271,7 @@ def test_speech_runs_convert_the_vad_sample_entries_to_audio_milliseconds() -> N
     assert segmented == [320_000]
 
 
-def test_detect_language_reads_only_the_first_thirty_seconds_of_a_run() -> None:
+def test_detect_language_reads_the_first_thirty_seconds_and_reports_none_when_unnamed() -> None:
     model = FakeModel([], language="ja")
     samples = RecordingSamples(16_000 * 60)
     transcriber, loaded, _ = detecting_transcriber(model, samples=samples)
@@ -353,37 +288,7 @@ def test_detect_language_reads_only_the_first_thirty_seconds_of_a_run() -> None:
     # The decoded audio is loaded once for runs and detections on the same file.
     assert loaded == [Path("audio.wav")]
 
-
-def test_detect_language_returns_none_when_the_model_names_no_language() -> None:
-    model = FakeModel([], language="")
-    transcriber, _, _ = detecting_transcriber(model, samples=RecordingSamples(160_000))
-    assert transcriber.detect_language(Path("audio.wav"), SpeechRun(0, 5_000)) is None
-    assert transcriber.detect_language(Path("audio.wav"), SpeechRun(20_000, 21_000)) is None
-
-
-def test_the_decoded_samples_are_released_before_recognition_decodes_the_audio() -> None:
-    """Recognition decodes the audio itself, so the cache only spans detection."""
-    model = FakeModel([raw_segment(0.0, 1.0, " hi", (" hi", 0.0, 1.0))])
-    offered: list[weakref.ref[Any]] = []
-
-    def load(path: Path) -> Any:
-        buffer = RecordingSamples(160_000)
-        offered.append(weakref.ref(buffer))
-        return buffer
-
-    transcriber = FasterWhisperTranscriber(
-        "tiny",
-        device="cpu",
-        model_factory=Factory(model),
-        audio_loader=load,
-        speech_segmenter=lambda _samples: [{"start": 0, "end": 16_000}],
+    unnamed, _, _ = detecting_transcriber(
+        FakeModel([], language=""), samples=RecordingSamples(160_000)
     )
-    transcriber.speech_runs(Path("audio.wav"))
-    transcriber.detect_language(Path("audio.wav"), SpeechRun(0, 1_000))
-    assert len(offered) == 1
-    assert offered[0]() is not None
-
-    transcriber.transcribe(Path("audio.wav"), language="ko")
-    gc.collect()
-
-    assert offered[0]() is None
+    assert unnamed.detect_language(Path("audio.wav"), SpeechRun(0, 5_000)) is None

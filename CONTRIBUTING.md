@@ -14,11 +14,16 @@ subsmith takes contributions against the repository contract, not against a conv
 
 ## Working rules
 
-- Tests first. The failing test named after the behaviour is the start of the work.
+- Tests first. The failing test named after the behaviour is the start of the work; it
+  states the behaviour or acceptance id it protects. Extend an existing test before
+  adding another test for the same behaviour.
 - `make check` must exit 0. Exit 1 means the change is wrong. Exit 3 means tooling is
-  missing and is not a pass.
-- No network in tests. Speech recognition and translation sit behind protocols with
-  fakes, so the suite runs on a machine with no GPU and no API key.
+  missing and is not a pass. The default suite is in-process: no network, no API key,
+  no GPU, no real subprocess and no ffmpeg. `make test-integration` and `make test-slow`
+  run the marked tiers; real-tool tests carry the matching marker.
+- Do not add tests that assert workflow YAML, Dockerfile or flake text when the CI job or
+  smoke script already exercises it. `python scripts/test_hygiene.py` reports duplication
+  and unmarked heavy tests.
 - Do not edit `LICENSE`, move an acceptance assertion, or touch files outside your area
   without maintainer agreement.
 

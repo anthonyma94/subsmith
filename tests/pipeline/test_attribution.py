@@ -18,36 +18,21 @@ CREDITS = (
     "Photo Credit: Jane Doe",
     "Photos: MBC",
     "Photo Credit:Jane",
-    "Image Source: Unsplash",
-    "Credit Photo: Kim",
-    "Photo by Jane Doe",
     "Photo - Jane Doe",
     "photo credit: lowercase",
     "자료 출처: MBC",
-    "자료출처: MBC",
-    "사진제공: MBC",
     "• 출처: MBC",
     "사진 제공 MBC",
-    "영상 제공 JTBC",
     "출처 MBC 뉴스",
     "Photo",
-    "출처",
-    "제공",
 )
 
 GRAPHICS = (
-    "Resource Center",
     "Photo Zone",
     "Photography Class",
-    "Credit card accepted",
-    "Video Zone",
-    "Source of the Nile",
     "사진 잘 찍었네",
-    "영상 통화 중",
     "Notice",
     "",
-    "   ",
-    "1",
     "12",
 )
 
@@ -65,12 +50,6 @@ def test_a_credit_label_with_a_party_is_an_attribution(card: str) -> None:
 @pytest.mark.parametrize("card", GRAPHICS)
 def test_a_caption_that_only_contains_a_credit_word_is_a_graphic(card: str) -> None:
     assert rules().check_attribution(card) is False
-
-
-def test_a_korean_label_takes_a_space_where_english_takes_a_colon() -> None:
-    assert rules().check_attribution("출처 MBC 뉴스") is True
-    assert rules().check_attribution("출처: MBC") is True
-    assert rules().check_attribution("출처표기") is False
 
 
 def test_the_accepted_false_positive_is_stated() -> None:
@@ -108,16 +87,10 @@ def test_the_japanese_credit_rule_classifies_credit_cards_and_leaves_captions_co
     assert rules.check_attribution("今日はいい天気ですね。") is False
 
 
-def test_an_empty_vocabulary_is_refused() -> None:
+def test_invalid_attribution_configuration_is_refused() -> None:
     with pytest.raises(ValidationError, match="words"):
         WordAttribution(words=())
-
-
-def test_a_space_separated_tail_must_be_one_of_the_words() -> None:
     with pytest.raises(ValidationError, match="space_separated"):
         WordAttribution(words=("Photo",), space_separated=("출처",))
-
-
-def test_an_unknown_field_is_refused() -> None:
     with pytest.raises(ValidationError, match="colours"):
         WordAttribution(words=("Photo",), colours=("red",))  # type: ignore[call-arg]

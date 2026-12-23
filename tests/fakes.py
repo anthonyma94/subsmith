@@ -7,10 +7,8 @@ and ffmpeg so a whole job runs without a media file. Each fake records every cal
 receives, so a test can assert what the pipeline asked for, not only what it got back.
 """
 
-from __future__ import annotations
-
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from pathlib import Path
@@ -18,7 +16,7 @@ from typing import Any, Literal
 
 from subsmith.pipeline.glossary import NominatedTerm, NominatorError
 from subsmith.pipeline.interpretation import SpeechRun
-from subsmith.pipeline.protocols import ProgressCallback, TranslationRequest
+from subsmith.pipeline.protocols import ProgressCallback, Transcriber, TranslationRequest
 from subsmith.pipeline.types import PASS_ONE, PASS_TWO, PASSES, FieldError, Segment, Word
 
 # A three-segment Korean transcript with hand-checked word times. Segment ends sit a few
@@ -223,9 +221,16 @@ class DetectingFakeTranscriber(FakeTranscriber, FakeLanguageDetector):
 class FakeNominator:
     """Returns nominated terms, or an error, and records what the glossary stage asked."""
 
-    def __init__(self, terms: Sequence[NominatedTerm] = (), *, error: str | None = None) -> None:
+    def __init__(
+        self,
+        terms: Sequence[NominatedTerm] = (),
+        *,
+        error: str | None = None,
+        selector: Callable[[Sequence[Segment]], Sequence[NominatedTerm]] | None = None,
+    ) -> None:
         self.terms = tuple(terms)
         self.error = error
+        self.selector = selector
         self.calls: list[dict[str, object]] = []
 
     def nominate(
@@ -234,7 +239,53 @@ class FakeNominator:
         self.calls.append({"segments": tuple(segments), "context": context})
         if self.error is not None:
             raise NominatorError(self.error)
+        if self.selector is not None:
+            return tuple(self.selector(segments))
         return self.terms
+
+
+class RecordingTranscriber:
+    """Delegates to a transcriber and records every call for the slow end-to-end proof."""
+
+    def __init__(self, inner: Transcriber) -> None:
+        self.inner = inner
+        self.calls: list[TranscribeCall] = []
+
+    @property
+    def device(self) -> str:
+        return self.inner.device
+
+    @property
+    def model(self) -> str:
+        return self.inner.model
+
+    def transcribe(
+        self,
+        audio_path: Path,
+        *,
+        language: str,
+        hotwords: Sequence[str] = (),
+        pass_index: int = PASS_ONE,
+        spans: Sequence[SpeechRun] | None = None,
+        on_progress: ProgressCallback | None = None,
+    ) -> list[Segment]:
+        self.calls.append(
+            TranscribeCall(
+                audio_path=Path(audio_path),
+                language=language,
+                hotwords=tuple(hotwords),
+                pass_index=pass_index,
+                spans=None if spans is None else tuple(spans),
+            )
+        )
+        return self.inner.transcribe(
+            audio_path,
+            language=language,
+            hotwords=hotwords,
+            pass_index=pass_index,
+            spans=spans,
+            on_progress=on_progress,
+        )
 
 
 class FakeTranslator:
@@ -257,6 +308,9 @@ class FakeTranslator:
         *,
         mode: MalformedMode = "ok",
         broken_ids: Sequence[int] = (),
+        raises: BaseException | None = None,
+        on_request: Callable[[Any], None] | None = None,
+        cycle: Sequence[str] | None = None,
     ) -> None:
         if mode not in MALFORMED_MODES:
             raise FieldError(f"mode must be one of {MALFORMED_MODES}, got {mode!r}")
@@ -276,6 +330,9 @@ class FakeTranslator:
             self.canned[key] = text
         self.mode = mode
         self.broken_ids = tuple(broken_ids)
+        self.raises = raises
+        self.on_request = on_request
+        self.cycle = None if cycle is None else tuple(cycle)
         self.requests: list[TranslationRequest] = []
         self.responses: list[dict[str, object]] = []
 
@@ -285,11 +342,18 @@ class FakeTranslator:
 
     def translate(self, request: TranslationRequest) -> Mapping[str, object]:
         self.requests.append(request)
+        if self.on_request is not None:
+            self.on_request(self)
+        if self.raises is not None:
+            raise self.raises
         call = len(self.requests)
-        response: dict[str, object] = {
-            str(unit.id): self.canned.get(unit.id, f"[{request.target_lang}] {unit.text}")
-            for unit in request.units
-        }
+
+        def text_for(unit: Any) -> str:
+            if self.cycle:
+                return self.cycle[(unit.id - 1) % len(self.cycle)]
+            return self.canned.get(unit.id, f"[{request.target_lang}] {unit.text}")
+
+        response: dict[str, object] = {str(unit.id): text_for(unit) for unit in request.units}
         if self.mode == "missing" or (self.mode == "missing_once" and call == 1):
             for broken in self.broken_ids:
                 response.pop(str(broken), None)

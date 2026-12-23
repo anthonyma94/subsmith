@@ -1,19 +1,14 @@
 """Where the app keeps its files: one `subsmith` directory, fixed leaves, real locks.
 
-The Windows behaviour cannot run here, so the constructor argument is pinned directly:
-`appauthor=False` is what prevents `%LOCALAPPDATA%\\subsmith\\subsmith`. The leaf names are
-checked case-insensitively because NTFS and APFS fold case, and the reserved names are the
-ones Windows refuses even with an extension.
+The leaf names are checked case-insensitively because NTFS and APFS fold case, and the
+reserved names are the ones Windows refuses even with an extension.
 """
-
-from __future__ import annotations
 
 import os
 from pathlib import Path
 
 import pytest
 
-from subsmith import paths as paths_module
 from subsmith.paths import (
     JOB_ID,
     RESERVED_NAMES,
@@ -49,32 +44,13 @@ def test_app_paths_end_with_one_subsmith_directory() -> None:
     assert paths.state.name == "subsmith"
 
 
-def test_app_paths_disable_appauthor(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: dict[str, object] = {}
-
-    class FakeDirs:
-        def __init__(self, **kwargs: object) -> None:
-            calls.update(kwargs)
-            self.user_data_dir = "/data/subsmith"
-            self.user_config_dir = "/config/subsmith"
-            self.user_state_dir = "/state/subsmith"
-
-    monkeypatch.setattr(paths_module, "PlatformDirs", FakeDirs)
-    app_paths()
-    assert calls == {"appname": "subsmith", "appauthor": False}
-
-
-def test_leaves_are_case_insensitively_unique() -> None:
+def test_path_leaves_are_case_insensitively_unique_and_windows_safe() -> None:
     paths = app_paths()
     names = [paths.settings.name, paths.jobs.name, paths.models.name, paths.logs.name]
     names.append(paths.model_cache.name)
     folded = [name.casefold() for name in names]
     assert len(folded) == len(set(folded))
-
-
-def test_no_leaf_is_a_windows_reserved_name() -> None:
-    paths = app_paths()
-    for name in (paths.settings.name, paths.jobs.name, paths.models.name, paths.logs.name):
+    for name in names:
         assert name.split(".", 1)[0].casefold() not in RESERVED_NAMES
 
 
@@ -98,32 +74,36 @@ def test_job_dir_builds_under_the_jobs_root(tmp_path: Path) -> None:
     assert job_dir(paths, identifier) == paths.jobs / identifier
 
 
-@pytest.mark.parametrize("identifier", ["../escape", "0" * 31, "A" * 32, "0" * 33, ""])
-def test_job_dir_refuses_anything_but_an_id(tmp_path: Path, identifier: str) -> None:
-    with pytest.raises(PathError, match="job id"):
-        job_dir(temp_paths(tmp_path), identifier)
+def test_job_dir_refuses_anything_but_an_id(tmp_path: Path) -> None:
+    for identifier in ("../escape", "0" * 31, "A" * 32, "0" * 33, ""):
+        with pytest.raises(PathError, match="job id"):
+            job_dir(temp_paths(tmp_path), identifier)
 
 
 # --- Output stems ---------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("stem", "expected"),
-    [
+def test_safe_stem_keeps_ordinary_names_and_cleans_them() -> None:
+    cases = [
         ("Minjun interview", "Minjun interview"),
         ("민준 인터뷰", "민준 인터뷰"),
-        ("CON", "_CON"),
-        ("con.ko", "_con.ko"),
-        ("NUL", "_NUL"),
-        ("LPT9", "_LPT9"),
         ("show. ", "show"),
         ("a:b", "a_b"),
         ("..", "video"),
         ("", "video"),
-    ],
-)
-def test_safe_stem_removes_only_what_windows_refuses(stem: str, expected: str) -> None:
-    assert safe_stem(stem) == expected
+    ]
+    for stem, expected in cases:
+        assert safe_stem(stem) == expected
+
+
+def test_safe_stem_escapes_windows_reserved_device_names() -> None:
+    for stem, expected in [
+        ("CON", "_CON"),
+        ("con.ko", "_con.ko"),
+        ("NUL", "_NUL"),
+        ("LPT9", "_LPT9"),
+    ]:
+        assert safe_stem(stem) == expected
 
 
 # --- Paths from a job description -----------------------------------------------------

@@ -828,6 +828,19 @@ context only.
 
 Where: `src/subsmith/pipeline/glossary.py`
 
+## test tier
+
+The marker that decides which runner a test belongs to. The default tier is fast and
+in-process: no network, API key, GPU, real subprocess or ffmpeg. `integration` marks tests
+that need real subprocesses, generated repositories or external repository tools; `slow`
+marks tests that need real ffmpeg or cached speech models; `gpu` marks tests that need a
+CUDA device. `make check` runs the default tier, `make test-integration` runs `integration`
+and `make test-slow` runs `slow`; `pyproject.toml` sets the markers and `addopts`, and
+`scripts/check.sh` selects the tier. `scripts/test_hygiene.py` reports the inventory and
+fails when a fast test calls subprocess or sleeps without a marker.
+
+Where: `pyproject.toml`, `scripts/check.sh`, `scripts/test_hygiene.py`
+
 ## translate
 
 The stage that turns segments into translated text without ever trusting a whole answer; a

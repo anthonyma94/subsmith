@@ -1,4 +1,4 @@
-.PHONY: check fmt test
+.PHONY: check fmt test test-integration test-slow
 
 # 0 = everything passes, 1 = the work is wrong, 3 = the check could not run
 check:
@@ -11,3 +11,9 @@ fmt:
 
 test:
 	@bash scripts/check.sh --tests-only
+
+test-integration:
+	@bash scripts/check.sh --integration
+
+test-slow:
+	@bash scripts/check.sh --slow

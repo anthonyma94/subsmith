@@ -22,16 +22,13 @@ Provisioning, once per machine (the `NOT cached` failure names this too):
         d('Systran/faster-whisper-large-v3')"
 """
 
-from __future__ import annotations
-
 import json
 import re
 import shutil
 import subprocess
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -39,12 +36,11 @@ from subsmith.languages import load_pair
 from subsmith.languages.profile import LanguagePair, PromptRules, require_role_fragments
 from subsmith.languages.profiles import REGISTRY
 from subsmith.pipeline.glossary import GLOSSARY_FILENAME, NominatedTerm
-from subsmith.pipeline.interpretation import SpeechRun
 from subsmith.pipeline.output import CUES_FILENAME, QA_FILENAME, SEGMENTS_FILENAME
-from subsmith.pipeline.protocols import TranslationRequest
 from subsmith.pipeline.run import EmptyTranscriptError, run_job
 from subsmith.pipeline.transcribe import FasterWhisperTranscriber
 from subsmith.pipeline.types import JobConfig, Segment
+from tests.fakes import FakeNominator, FakeTranslator, RecordingTranscriber
 
 pytestmark = pytest.mark.slow
 
@@ -82,9 +78,7 @@ SCRIPT = (
     "there is time before the train arrives."
 )
 
-# Canned translations, one per id, cycling. The translator is the only faked stage, and
-# its job here is to be faithful to the id set so the validator and the writer see a real
-# answer shape.
+# Canned translations, one per id, cycling so the validator and writer see a real answer.
 KOREAN_LINES = (
     "오늘은 정말 일찍 왔네요.",
     "무슨 일이 있어서 그래요?",
@@ -101,81 +95,6 @@ SRT_BLOCK = re.compile(
     r"(?P<start>\d{2}:\d{2}:\d{2},\d{3}) --> (?P<end>\d{2}:\d{2}:\d{2},\d{3})\n"
     r"(?P<text>(?:[^\n]+\n)+)$"
 )
-
-
-class CannedTranslator:
-    """Answers every requested id with a canned line, and records the requests."""
-
-    def __init__(self) -> None:
-        self.requests: list[TranslationRequest] = []
-
-    def translate(self, request: TranslationRequest) -> Mapping[str, object]:
-        self.requests.append(request)
-        return {
-            str(unit.id): KOREAN_LINES[(unit.id - 1) % len(KOREAN_LINES)] for unit in request.units
-        }
-
-
-class CannedNominator:
-    """Nominates a word the fixture's pass-one text actually contains.
-
-    The tiny model mishears the scripted name ("Minjun" came back as "Mind and"), so a
-    fixed name would be dropped by the literal gate. The test is about the path, not the
-    spelling: it picks a term the recognizer produced and asserts that exact term.
-    """
-
-    def __init__(self) -> None:
-        self.term = ""
-
-    def nominate(
-        self, segments: Sequence[Segment], *, context: str = ""
-    ) -> tuple[NominatedTerm, ...]:
-        text = " ".join(segment.text for segment in segments).casefold()
-        self.term = "today" if "today" in text else "the"
-        return (NominatedTerm(self.term, self.term, "term"),)
-
-
-class RecordingTranscriber:
-    """Wraps the real transcriber so the test can count passes without changing it."""
-
-    def __init__(self, inner: FasterWhisperTranscriber) -> None:
-        self.inner = inner
-        self.calls: list[dict[str, Any]] = []
-
-    @property
-    def device(self) -> str:
-        return self.inner.device
-
-    @property
-    def model(self) -> str:
-        return self.inner.model
-
-    def transcribe(
-        self,
-        audio_path: Path,
-        *,
-        language: str,
-        hotwords: Sequence[str] = (),
-        pass_index: int = 1,
-        spans: Sequence[SpeechRun] | None = None,
-        on_progress: Any = None,
-    ) -> list[Segment]:
-        self.calls.append(
-            {
-                "pass_index": pass_index,
-                "hotwords": tuple(hotwords),
-                "language": language,
-                "spans": None if spans is None else tuple(spans),
-            }
-        )
-        return self.inner.transcribe(
-            audio_path,
-            language=language,
-            hotwords=hotwords,
-            pass_index=pass_index,
-            spans=spans,
-            on_progress=on_progress,
-        )
 
 
 # --- Fixture and provisioning ---------------------------------------------------------
@@ -350,8 +269,16 @@ def test_a_thirty_second_video_becomes_a_clean_srt_on_cpu(
             MODEL_NAME, device="cpu", cpu_threads=8, model_dir=cached_model_path()
         )
     )
-    translator = CannedTranslator()
-    nominator = CannedNominator()
+    translator = FakeTranslator(cycle=KOREAN_LINES)
+    nominated: list[str] = []
+
+    def nominate(segments: Sequence[Segment]) -> tuple[NominatedTerm, ...]:
+        text = " ".join(segment.text for segment in segments).casefold()
+        term = "today" if "today" in text else "the"
+        nominated.append(term)
+        return (NominatedTerm(term, term, "term"),)
+
+    nominator = FakeNominator(selector=nominate)
     stages: list[str] = []
 
     started = time.monotonic()
@@ -382,8 +309,8 @@ def test_a_thirty_second_video_becomes_a_clean_srt_on_cpu(
         "fit",
         "write",
     ]
-    assert [call["pass_index"] for call in transcriber.calls] == [1, 2]
-    assert transcriber.calls[0]["language"] == "en"
+    assert [call.pass_index for call in transcriber.calls] == [1, 2]
+    assert transcriber.calls[0].language == "en"
     assert translator.requests, "the translate stage was never asked for a chunk"
 
     # The artifacts a user keeps, all present.
@@ -433,8 +360,8 @@ def test_a_thirty_second_video_becomes_a_clean_srt_on_cpu(
     assert 29_500 <= probe["duration_ms"] <= 30_500
     glossary_lines = (job.job_dir / GLOSSARY_FILENAME).read_text(encoding="utf-8-sig").splitlines()
     assert glossary_lines[0] == "source_term\ttarget_term\tnote"
-    hotwords = transcriber.calls[1]["hotwords"]
-    assert nominator.term in hotwords
+    hotwords = transcriber.calls[1].hotwords
+    assert nominated and nominated[0] in hotwords
     assert set(hotwords) == {line.split("\t")[0] for line in glossary_lines[1:] if line}
 
     # The translation answer was accepted whole, one entry per segment.
@@ -481,7 +408,7 @@ def test_a_silent_video_yields_no_segments_and_the_empty_output_error(
         run_job(
             job,
             transcriber=transcriber,
-            translator=CannedTranslator(),
+            translator=FakeTranslator(cycle=KOREAN_LINES),
             pair=load_pair("ko", "en"),
         )
     for name in (SEGMENTS_FILENAME, CUES_FILENAME, QA_FILENAME):

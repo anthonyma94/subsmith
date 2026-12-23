@@ -11,8 +11,6 @@ translator adds: which ids it asks for, which correction it appends, and how it 
 answer. Orchestration (chunks, retries, per-id fallback) lives in `test_translate.py`.
 """
 
-from __future__ import annotations
-
 import json
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -116,21 +114,13 @@ def test_the_answer_is_parsed_into_an_id_keyed_map() -> None:
     assert answer == {str(key): value for key, value in GOLDEN_TRANSLATIONS.items()}
 
 
-def test_the_translator_asks_for_a_json_object() -> None:
+def test_the_translator_asks_for_a_json_object_with_an_id_to_text_user_message() -> None:
     client = ScriptedChatClient([json_reply(GOLDEN_TRANSLATIONS)])
     translator = OpenAITranslator(client, ko(), en())
 
     translator.translate(request())
 
     assert client.calls[0]["response_format"] == JSON_OBJECT
-
-
-def test_the_user_message_is_exactly_id_to_text() -> None:
-    client = ScriptedChatClient([json_reply(GOLDEN_TRANSLATIONS)])
-    translator = OpenAITranslator(client, ko(), en())
-
-    translator.translate(request())
-
     payload = json.loads(client.user_payloads[0])
     assert payload == {str(segment.id): segment.text for segment in GOLDEN_SEGMENTS}
     assert all(isinstance(value, str) for value in payload.values())
@@ -168,13 +158,13 @@ def test_every_glossary_row_with_a_rendering_reaches_the_system_message() -> Non
     assert "Gimpo" not in system
 
 
-@pytest.mark.parametrize("answer", ["this is not json", '["one", "two", "three"]'])
-def test_an_answer_that_is_not_a_json_object_is_rejected(answer: str) -> None:
-    client = ScriptedChatClient([answer])
-    translator = OpenAITranslator(client, ko(), en())
+def test_an_answer_that_is_not_a_json_object_is_rejected() -> None:
+    for reply in ("this is not json", '["one", "two", "three"]'):
+        client = ScriptedChatClient([reply])
+        translator = OpenAITranslator(client, ko(), en())
 
-    with pytest.raises(ResponseRejected, match="did not return a JSON object"):
-        translator.translate(request())
+        with pytest.raises(ResponseRejected, match="did not return a JSON object"):
+            translator.translate(request())
 
 
 # --- the nominator: terms and renderings ----------------------------------------------
@@ -289,9 +279,26 @@ def test_the_sdk_posts_to_the_base_url_with_its_path_prefix() -> None:
     assert seen["body"]["response_format"] == {"type": "json_object"}
 
 
-@pytest.mark.parametrize("kind", ["env", "file"])
+def recording_handler(seen: dict[str, Any]) -> Callable[[Any], Any]:
+    def handler(request: Any) -> Any:
+        seen["url"] = str(request.url)
+        seen["authorization"] = request.headers.get("authorization")
+        seen["body"] = json.loads(request.content)
+        return httpx2.Response(200, json=answer('{"1": "one"}'))
+
+    return handler
+
+
+def timeout_recording_factory(sdk: Callable[..., Any], seen: dict[str, Any]) -> Callable[..., Any]:
+    def factory(**kwargs: Any) -> Any:
+        seen["timeout"] = kwargs.get("timeout")
+        return sdk(**kwargs)
+
+    return factory
+
+
 def test_the_first_request_carries_the_translate_table_resolved_from_a_reference(
-    tmp_path: Path, kind: str
+    tmp_path: Path,
 ) -> None:
     """Every connection string of `[translate]` arrives at the first call already resolved.
 
@@ -299,52 +306,43 @@ def test_the_first_request_carries_the_translate_table_resolved_from_a_reference
     its `/v1` prefix, the model and the key are each proven from the settings file rather
     than from a process variable or a literal.
     """
-    values = {
-        "base_url": "https://gateway.test/v1",
-        "model": "gateway-model",
-        "api_key": "***",
-    }
-    environ: dict[str, str] = {}
-    lines: list[str] = []
-    for name, value in values.items():
-        if kind == "env":
-            variable = f"SUBSMITH_TEST_{name.upper()}"
-            environ[variable] = value
-            lines.append(f'{name} = "{{env:{variable}}}"')
-        else:
-            source = tmp_path / name
-            source.write_text(f"{value}\n", encoding="utf-8")
-            lines.append(f'{name} = "{{file:{source.as_posix()}}}"')
-    lines.append("timeout_s = 30")
-    settings_file = tmp_path / "settings.toml"
-    settings_file.write_text("[translate]\n" + "\n".join(lines) + "\n", encoding="utf-8")
-    settings = load_settings(settings_file, environ=environ)
+    for kind in ("env", "file"):
+        values = {
+            "base_url": "https://gateway.test/v1",
+            "model": "gateway-model",
+            "api_key": "***",
+        }
+        environ: dict[str, str] = {}
+        lines: list[str] = []
+        for name, value in values.items():
+            if kind == "env":
+                variable = f"SUBSMITH_TEST_{name.upper()}"
+                environ[variable] = value
+                lines.append(f'{name} = "{{env:{variable}}}"')
+            else:
+                source = tmp_path / name
+                source.write_text(f"{value}\n", encoding="utf-8")
+                lines.append(f'{name} = "{{file:{source.as_posix()}}}"')
+        lines.append("timeout_s = 30")
+        settings_file = tmp_path / "settings.toml"
+        settings_file.write_text("[translate]\n" + "\n".join(lines) + "\n", encoding="utf-8")
+        settings = load_settings(settings_file, environ=environ)
+        seen: dict[str, Any] = {}
+        handler = recording_handler(seen)
+        sdk = sdk_factory(handler)
+        client = chat_client_from_settings(
+            settings.translate, client_factory=timeout_recording_factory(sdk, seen)
+        )
 
-    seen: dict[str, Any] = {}
+        content = client.complete(({"role": "user", "content": "{}"},), response_format=JSON_OBJECT)
 
-    def handler(request: Any) -> Any:
-        seen["url"] = str(request.url)
-        seen["authorization"] = request.headers.get("authorization")
-        seen["body"] = json.loads(request.content)
-        return httpx2.Response(200, json=answer('{"1": "one"}'))
-
-    sdk = sdk_factory(handler)
-
-    def factory(**kwargs: Any) -> Any:
-        seen["timeout"] = kwargs.get("timeout")
-        return sdk(**kwargs)
-
-    client = chat_client_from_settings(settings.translate, client_factory=factory)
-
-    content = client.complete(({"role": "user", "content": "{}"},), response_format=JSON_OBJECT)
-
-    assert content == '{"1": "one"}'
-    assert seen["url"] == "https://gateway.test/v1/chat/completions"
-    assert seen["authorization"] == "Bearer ***"
-    assert seen["body"]["model"] == "gateway-model"
-    # The seam copies timeout_s like the other connection strings; dropping it would
-    # silently fall back to the client's own default, so the value is asserted too.
-    assert seen["timeout"] == 30.0
+        assert content == '{"1": "one"}'
+        assert seen["url"] == "https://gateway.test/v1/chat/completions"
+        assert seen["authorization"] == "Bearer ***"
+        assert seen["body"]["model"] == "gateway-model"
+        # The seam copies timeout_s like the other connection strings; dropping it would
+        # silently fall back to the client's own default, so the value is asserted too.
+        assert seen["timeout"] == 30.0
 
 
 def test_a_table_without_a_timeout_sends_the_settings_default_to_the_sdk(tmp_path: Path) -> None:
@@ -409,48 +407,44 @@ def test_an_empty_answer_is_a_request_failure() -> None:
 # --- a provider refusal on content policy stops the run -------------------------------
 
 
-@pytest.mark.parametrize(
-    ("status", "body", "refused"),
-    [
+def test_only_a_content_policy_answer_is_a_refusal() -> None:
+    cases: list[tuple[int, dict[str, Any], bool]] = [
         (400, {"error": {"code": "content_policy_violation", "message": "refused"}}, True),
         (403, {"error": {"message": "This request violates our content policy."}}, True),
         (400, {"error": {"code": "invalid_request_error", "message": "bad json"}}, False),
         (429, {"error": {"message": "rate limit reached"}}, False),
         (500, {"error": {"message": "upstream error"}}, False),
-    ],
-)
-def test_only_a_content_policy_answer_is_a_refusal(
-    status: int, body: dict[str, Any], refused: bool
-) -> None:
-    def handler(request: Any) -> Any:
-        return httpx2.Response(status, json=body)
+    ]
+    for status, body, refused in cases:
 
-    client = OpenAIChatClient(
-        base_url="http://127.0.0.1:8080/v1",
-        api_key="test-key",
-        model="test-model",
-        client_factory=sdk_factory(handler),
+        def handler(request: Any, status: int = status, body: dict[str, Any] = body) -> Any:
+            return httpx2.Response(status, json=body)
+
+        client = OpenAIChatClient(
+            base_url="http://127.0.0.1:8080/v1",
+            api_key="test-key",
+            model="test-model",
+            client_factory=sdk_factory(handler),
+        )
+
+        with pytest.raises(ProviderRefusal if refused else RequestFailed):
+            client.complete(({"role": "user", "content": "{}"},), response_format=JSON_OBJECT)
+
+
+def test_a_refusal_names_the_call_it_came_from() -> None:
+    translator = OpenAITranslator(
+        client=ScriptedChatClient([ProviderRefusal("content_policy_violation", call="chat")]),
+        source=ko(),
+        target=en(),
     )
-
-    with pytest.raises(ProviderRefusal if refused else RequestFailed):
-        client.complete(({"role": "user", "content": "{}"},), response_format=JSON_OBJECT)
-
-
-def test_a_refusal_from_the_translator_names_the_translation_call() -> None:
-    client = ScriptedChatClient([ProviderRefusal("content_policy_violation", call="chat")])
-    translator = OpenAITranslator(client=client, source=ko(), target=en())
-
     with pytest.raises(ProviderRefusal) as refusal:
         translator.translate(request())
-
     assert refusal.value.call == "translate"
 
-
-def test_a_refusal_from_the_nominator_names_the_glossary_call() -> None:
-    client = ScriptedChatClient([ProviderRefusal("content_policy_violation", call="chat")])
-    nominator = OpenAITermNominator(client=client, source=ko())
-
+    nominator = OpenAITermNominator(
+        client=ScriptedChatClient([ProviderRefusal("content_policy_violation", call="chat")]),
+        source=ko(),
+    )
     with pytest.raises(ProviderRefusal) as refusal:
         nominator.nominate(GOLDEN_SEGMENTS)
-
     assert refusal.value.call == "glossary"

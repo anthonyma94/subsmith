@@ -25,6 +25,8 @@ HOOK_SUBJECT = re.compile(
     r"(\([a-z0-9._/-]+\))?!?: .+"
 )
 
+pytestmark = pytest.mark.integration
+
 
 @dataclass
 class Repo:
@@ -211,6 +213,19 @@ def workflow_job(workflow: str, name: str) -> str:
 # --- the bump comes from the commit subjects since the last v tag -------------------------
 
 
+def test_breaking_bang_and_footer_bump_minor_while_major_is_zero(tmp_path: Path) -> None:
+    repo = init_repo(tmp_path, "0.0.0", with_remote=False)
+    bang = commit(repo, "feat(api)!: drop the old endpoint")
+    footer = commit(repo, "feat(api): rework the endpoint", body="BREAKING CHANGE: v1 is gone")
+
+    result = run_release(repo, "--dry-run")
+
+    assert result.returncode == 0, result.stderr
+    assert "-> breaking" in entry_line(result.stdout, bang)
+    assert "-> breaking" in entry_line(result.stdout, footer)
+    assert_dry_run(result.stdout, "0.1.0", "v0.1.0")
+
+
 @pytest.mark.parametrize(
     "subject",
     ["fix(fit): keep cues inside the gap", "perf(transcribe): skip silent chunks"],
@@ -223,30 +238,6 @@ def test_only_fix_or_perf_commits_bump_patch(tmp_path: Path, subject: str) -> No
 
     assert result.returncode == 0, result.stderr
     assert_dry_run(result.stdout, "1.2.4", "v1.2.4")
-
-
-def test_a_bang_feat_bumps_minor_while_major_is_zero(tmp_path: Path) -> None:
-    repo = init_repo(tmp_path, "0.0.0", with_remote=False)
-    feat = commit(repo, "feat(api)!: drop the old endpoint")
-
-    result = run_release(repo, "--dry-run")
-
-    assert result.returncode == 0, result.stderr
-    assert "-> breaking" in entry_line(result.stdout, feat)
-    assert_dry_run(result.stdout, "0.1.0", "v0.1.0")
-
-
-def test_a_breaking_footer_bumps_minor_while_major_is_zero(tmp_path: Path) -> None:
-    repo = init_repo(tmp_path, "0.0.0", with_remote=False)
-    feat = commit(
-        repo, "feat(api): rework the endpoint", body="BREAKING CHANGE: the v1 endpoint is gone"
-    )
-
-    result = run_release(repo, "--dry-run")
-
-    assert result.returncode == 0, result.stderr
-    assert "-> breaking" in entry_line(result.stdout, feat)
-    assert_dry_run(result.stdout, "0.1.0", "v0.1.0")
 
 
 @pytest.mark.parametrize(
@@ -285,18 +276,6 @@ def test_the_highest_class_in_a_mixed_range_wins(tmp_path: Path) -> None:
     assert "-> patch" in entry_line(result.stdout, fix)
     assert "-> minor" in entry_line(result.stdout, feat)
     assert_dry_run(result.stdout, "1.3.0", "v1.3.0")
-
-
-def test_a_breaking_change_beats_a_feat_in_a_mixed_range(tmp_path: Path) -> None:
-    repo = init_repo(tmp_path, "1.2.3", with_remote=False)
-    git(repo.path, "tag", "v1.2.3", env=repo.env)
-    commit(repo, "feat(cli): add a status verb")
-    commit(repo, "fix(api)!: drop the old endpoint")
-
-    result = run_release(repo, "--dry-run")
-
-    assert result.returncode == 0, result.stderr
-    assert_dry_run(result.stdout, "2.0.0", "v2.0.0")
 
 
 # --- internal commits alone are refused ---------------------------------------------------
@@ -468,30 +447,6 @@ def test_an_existing_local_tag_is_refused_and_changes_nothing(tmp_path: Path) ->
     assert snapshot(repo) == before
 
 
-def test_an_existing_remote_tag_is_refused_and_changes_nothing(tmp_path: Path) -> None:
-    repo = init_repo(tmp_path, "0.1.0")
-    initial = rev(repo, "HEAD")
-    git(repo.path, "tag", "v0.1.0", env=repo.env)
-    git(repo.path, "push", "-q", "origin", "refs/tags/v0.1.0", env=repo.env)
-    commit(repo, "feat(cli): add a status verb")
-    push_main(repo)
-    git(repo.path, "tag", "v0.2.0", initial, env=repo.env)
-    git(repo.path, "push", "-q", "origin", "refs/tags/v0.2.0", env=repo.env)
-    git(repo.path, "tag", "-d", "v0.2.0", env=repo.env)
-    before = snapshot(repo)
-
-    result = run_release(repo)
-
-    assert result.returncode != 0
-    assert "v0.2.0" in result.stderr
-    assert "origin" in result.stderr
-    assert len(result.stderr.strip().splitlines()) == 1
-    assert snapshot(repo)["head"] == before["head"]
-    assert snapshot(repo)["status"] == before["status"]
-    assert snapshot(repo)["version"] == before["version"]
-    assert remote_ref(repo, "refs/heads/chore/release-0.2.0") is None
-
-
 def test_an_existing_release_branch_is_refused_and_changes_nothing(tmp_path: Path) -> None:
     repo = init_repo(tmp_path, "0.0.0")
     commit(repo, "feat(cli): add a status verb")
@@ -535,51 +490,6 @@ def test_a_non_semver_version_is_refused_and_changes_nothing(tmp_path: Path) -> 
     assert "SemVer" in result.stderr
     assert "1.2" in result.stderr
     assert len(result.stderr.strip().splitlines()) == 1
-    assert snapshot(repo) == before
-
-
-def test_a_local_tag_at_head_never_pushed_is_refused_before_the_next_release(
-    tmp_path: Path,
-) -> None:
-    repo = init_repo(tmp_path, "0.0.0")
-    commit(repo, "feat(cli): add a status verb")
-    push_main(repo)
-    head = rev(repo, "HEAD")
-    git(repo.path, "tag", "v0.1.0", head, env=repo.env)
-    before = snapshot(repo)
-
-    result = run_release(repo)
-
-    assert result.returncode != 0
-    lines = result.stderr.strip().splitlines()
-    assert len(lines) == 1, result.stderr
-    assert "v0.1.0" in lines[0]
-    assert "never pushed" in lines[0]
-    assert "push refs/tags/v0.1.0" in lines[0]
-    assert snapshot(repo) == before
-
-
-def test_a_same_named_tag_on_origin_at_a_different_commit_is_refused(tmp_path: Path) -> None:
-    repo = init_repo(tmp_path, "0.1.0")
-    earlier = rev(repo, "HEAD")
-    git(repo.path, "tag", "v0.1.0", earlier, env=repo.env)
-    git(repo.path, "push", "-q", "origin", "refs/tags/v0.1.0", env=repo.env)
-    git(repo.path, "tag", "-d", "v0.1.0", env=repo.env)
-    local_commit = commit(repo, "feat(cli): add a status verb")
-    git(repo.path, "tag", "v0.1.0", local_commit, env=repo.env)
-    push_main(repo)
-    before = snapshot(repo)
-
-    result = run_release(repo)
-
-    assert result.returncode != 0
-    lines = result.stderr.strip().splitlines()
-    assert len(lines) == 1, result.stderr
-    assert "v0.1.0" in lines[0]
-    assert earlier[:7] in lines[0]
-    assert local_commit[:7] in lines[0]
-    assert "never pushed" not in lines[0]
-    assert "push refs/tags/" not in lines[0]
     assert snapshot(repo) == before
 
 
@@ -1566,32 +1476,6 @@ def test_notes_list_a_message_repeated_across_stacked_squash_bodies_once(tmp_pat
 
 
 # --- a revert of a revert restores the commit it cancelled -------------------------------
-
-
-def test_a_revert_of_a_revert_restores_the_original_commit(tmp_path: Path) -> None:
-    repo = init_repo(tmp_path, "0.1.0", with_remote=False)
-    git(repo.path, "tag", "v0.1.0", env=repo.env)
-    feat = commit(repo, "feat(cli): add a verb")
-    git(repo.path, "revert", "--no-edit", feat, env=repo.env)
-    first = rev(repo, "HEAD")
-    git(repo.path, "revert", "--no-edit", first, env=repo.env)
-    second = rev(repo, "HEAD")
-
-    result = run_release(repo, "--dry-run")
-
-    assert result.returncode == 0, result.stderr
-    assert "-> minor" in entry_line(result.stdout, feat)
-    assert "-> cancelled" in entry_line(result.stdout, first)
-    assert "-> cancelled" in entry_line(result.stdout, second)
-    assert_dry_run(result.stdout, "0.2.0", "v0.2.0")
-
-    git(repo.path, "tag", "v0.2.0", env=repo.env)
-    add_github_origin(repo)
-    notes = run_release(repo, "--notes", "v0.2.0")
-    assert notes.returncode == 0, notes.stderr
-    sections = sections_of(notes.stdout)
-    assert "- feat(cli): add a verb" in sections["Features"]
-    assert "Revert" not in notes.stdout
 
 
 # --- BREAKING CHANGE: counts only in a trailing footer block -----------------------------

@@ -5,8 +5,6 @@ ffmpeg or needs a video file. The argv is asserted from the outside, the way the
 sampling rule is: the frame source must ask for exactly the time the sampler chose.
 """
 
-from __future__ import annotations
-
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
@@ -71,12 +69,9 @@ def test_a_header_comment_does_not_hide_the_size() -> None:
     assert pixels == BODY
 
 
-def test_a_short_payload_is_refused_with_both_sizes() -> None:
+def test_a_malformed_payload_is_refused_with_both_sizes() -> None:
     with pytest.raises(FrameError, match=r"the still is 15 bytes; a 3x2 RGB picture is 18"):
         parse_ppm(ppm()[:-3])
-
-
-def test_a_payload_that_is_not_a_ppm_is_refused() -> None:
     with pytest.raises(FrameError, match="no P6 header"):
         parse_ppm(b"\x89PNG\r\n\x1a\n")
 
@@ -88,25 +83,19 @@ def test_a_time_the_video_does_not_reach_is_refused_by_name(tmp_path: Path) -> N
         FfmpegFrameSource(tmp_path / "input.mkv", capture=capture).frame_at(9000)
 
 
-def test_a_failed_ffmpeg_reports_its_own_error(
+def test_a_capture_failure_reports_a_frame_error(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     def failed(argv: Sequence[str], **kwargs: object) -> SimpleNamespace:
         return SimpleNamespace(returncode=1, stdout=b"", stderr=b"Invalid data found\n")
 
     monkeypatch.setattr(subprocess, "run", failed)
-
     with pytest.raises(FrameError, match="Invalid data found"):
         SubprocessCapture().capture(frame_argv(tmp_path / "input.mkv", 0))
 
-
-def test_a_capture_that_cannot_start_reports_a_frame_error(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
     def missing(argv: Sequence[str], **kwargs: object) -> SimpleNamespace:
         raise FileNotFoundError(2, "No such file or directory", argv[0])
 
     monkeypatch.setattr(subprocess, "run", missing)
-
     with pytest.raises(FrameError, match="could not be started"):
         SubprocessCapture().capture(frame_argv(tmp_path / "input.mkv", 0))

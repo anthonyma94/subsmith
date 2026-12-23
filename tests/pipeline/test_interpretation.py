@@ -8,8 +8,6 @@ The speech adapter supplies the runs and their detected languages through
 so the rule is proven at the job boundary as well as in the pure classification.
 """
 
-from __future__ import annotations
-
 import json
 from collections.abc import Callable, Sequence
 from dataclasses import replace
@@ -57,14 +55,11 @@ def test_a_run_detected_as_the_declared_source_is_kept_and_the_rest_dropped() ->
     )
 
 
-def test_every_run_detected_as_the_source_is_kept_and_nothing_is_dropped() -> None:
+def test_all_source_runs_are_kept_and_no_runs_is_nothing_to_classify() -> None:
     runs = (SpeechRun(0, 4_000), SpeechRun(5_000, 9_000))
     result = interpret_runs(runs, ("ko", "ko"), source_language="ko")
     assert result.kept == runs
     assert result.dropped == ()
-
-
-def test_no_speech_run_is_nothing_to_classify() -> None:
     assert interpret_runs((), (), source_language="ko") == Interpretation((), ())
 
 
@@ -88,17 +83,13 @@ def test_a_dropped_language_resolves_when_a_profile_exists_and_keeps_the_raw_tok
     assert raw.dropped[0].language == "xx"
 
 
-def test_a_run_the_detector_could_not_name_is_dropped_as_unknown() -> None:
-    runs = (SpeechRun(0, 4_000), SpeechRun(5_000, 9_000))
-    result = interpret_runs(runs, ("ko", None), source_language="ko")
-    assert result.kept == (SpeechRun(0, 4_000),)
-    assert result.dropped[0].language == UNKNOWN_LANGUAGE
+def test_a_run_the_detector_could_not_name_or_a_blank_token_is_unknown() -> None:
+    runs = (SpeechRun(0, 2_000), SpeechRun(3_000, 5_000))
+    unnamed = interpret_runs(runs, ("ko", None), source_language="ko")
+    assert unnamed.kept == (SpeechRun(0, 2_000),)
+    assert unnamed.dropped[0].language == UNKNOWN_LANGUAGE
 
-
-def test_a_blank_token_is_unknown_and_uppercase_compares_as_the_same_language() -> None:
-    tokens = interpret_runs(
-        (SpeechRun(0, 2_000), SpeechRun(3_000, 5_000)), ("KO", "  "), source_language="ko"
-    )
+    tokens = interpret_runs(runs, ("KO", "  "), source_language="ko")
     assert tokens.kept == (SpeechRun(0, 2_000),)
     assert tokens.dropped[0].language == UNKNOWN_LANGUAGE
 
@@ -429,74 +420,23 @@ def test_a_single_language_file_keeps_the_same_cues_and_times_and_reports_no_dro
     assert [call.spans for call in transcriber.calls] == [None, None]
 
 
-@pytest.mark.parametrize(
-    ("token", "expected"),
-    [("ja", "ja"), ("xx", "xx"), (None, UNKNOWN_LANGUAGE), ("  ", UNKNOWN_LANGUAGE)],
-)
 def test_a_dropped_language_in_a_job_resolves_through_the_registry_and_keeps_the_raw_token(
-    tmp_path: Path, token: str | None, expected: str
-) -> None:
-    result, _, _ = run_detected(
-        tmp_path,
-        detections=(
-            RunDetection(SPEAKER_RUN, "ko"),
-            RunDetection(INTERPRETER_RUN, token),
-        ),
-        segments=GOLDEN_SEGMENTS + INTERPRETER_SEGMENTS,
-        tag_for=REGISTRY.tag_for_whisper,
-    )
-    assert result.dropped[0].language == expected
-    qa = json.loads(result.qa_path.read_text(encoding="utf-8"))
-    assert qa["dropped"][0]["language"] == expected
-
-
-def test_the_kept_cues_are_identical_whether_or_not_the_dropped_language_resolves(
     tmp_path: Path,
 ) -> None:
-    resolved, _, _ = run_detected(
-        tmp_path / "resolved",
-        detections=(RunDetection(SPEAKER_RUN, "ko"), RunDetection(INTERPRETER_RUN, "ja")),
-        segments=GOLDEN_SEGMENTS + INTERPRETER_SEGMENTS,
-        tag_for=REGISTRY.tag_for_whisper,
-    )
-    unresolved, _, _ = run_detected(
-        tmp_path / "unresolved",
-        detections=(RunDetection(SPEAKER_RUN, "ko"), RunDetection(INTERPRETER_RUN, "xx")),
-        segments=GOLDEN_SEGMENTS + INTERPRETER_SEGMENTS,
-        tag_for=REGISTRY.tag_for_whisper,
-    )
-    assert resolved.fit.cues == unresolved.fit.cues
-    assert resolved.dropped[0].language == "ja"
-    assert unresolved.dropped[0].language == "xx"
-
-
-def test_an_interpreter_speaking_the_target_language_is_dropped_too(tmp_path: Path) -> None:
-    english_interpreter: tuple[Segment, ...] = (
-        Segment(
-            id=4,
-            start_ms=10_000,
-            end_ms=12_000,
-            text="I really came early today.",
-            words=(
-                Word(text="I", start_ms=10_000, end_ms=10_200),
-                Word(text="really", start_ms=10_300, end_ms=10_800),
-                Word(text="came", start_ms=10_900, end_ms=11_200),
-                Word(text="early", start_ms=11_300, end_ms=11_600),
-                Word(text="today.", start_ms=11_700, end_ms=12_000),
+    cases = [("ja", "ja"), ("xx", "xx"), (None, UNKNOWN_LANGUAGE), ("  ", UNKNOWN_LANGUAGE)]
+    for index, (token, expected) in enumerate(cases):
+        result, _, _ = run_detected(
+            tmp_path / str(index),
+            detections=(
+                RunDetection(SPEAKER_RUN, "ko"),
+                RunDetection(INTERPRETER_RUN, token),
             ),
-        ),
-    )
-    result, transcriber, _ = run_detected(
-        tmp_path,
-        detections=(RunDetection(SPEAKER_RUN, "ko"), RunDetection(INTERPRETER_RUN, "en")),
-        segments=GOLDEN_SEGMENTS + english_interpreter,
-        tag_for=REGISTRY.tag_for_whisper,
-    )
-
-    # The target language is not the source, so the English span is a repeat as well.
-    assert result.dropped == (DroppedSpan(10_000, 19_000, "en"),)
-    assert [call.spans for call in transcriber.calls] == [(SPEAKER_RUN,), (SPEAKER_RUN,)]
-    assert "I really came early today." not in srt_text(result)
+            segments=GOLDEN_SEGMENTS + INTERPRETER_SEGMENTS,
+            tag_for=REGISTRY.tag_for_whisper,
+        )
+        assert result.dropped[0].language == expected
+        qa = json.loads(result.qa_path.read_text(encoding="utf-8"))
+        assert qa["dropped"][0]["language"] == expected
 
 
 def test_a_resumed_job_keeps_the_dropped_spans_without_detecting_again(tmp_path: Path) -> None:

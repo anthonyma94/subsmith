@@ -158,23 +158,6 @@ def test_models_install_without_a_source_installs_from_the_packaged_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     lock = staged_lock(tmp_path)
-    monkeypatch.setattr(models_cli, "lock_path", lambda: lock)
-    monkeypatch.setattr(models_cli, "source_path", lambda: None)
-
-    code = main(["models", "install", "--lang", "ko", "--models-dir", str(tmp_path / "models")])
-
-    captured = capsys.readouterr()
-    assert code == 0, captured.err
-    assert "cannot read the model source" not in captured.err
-    assert f"lock {lock}" in captured.out
-    assert captured.out.count("installed") == 3
-
-
-def test_models_install_ignores_a_source_in_the_working_directory(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """An installed app has no source of its own, so a stray models.toml changes nothing."""
-    lock = staged_lock(tmp_path)
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     (elsewhere / "models.toml").write_text("[models]\n[detectors]\n", encoding="utf-8")
@@ -186,7 +169,9 @@ def test_models_install_ignores_a_source_in_the_working_directory(
 
     captured = capsys.readouterr()
     assert code == 0, captured.err
+    assert "cannot read the model source" not in captured.err
     assert not (elsewhere / "models.lock").exists(), "the working directory was regenerated"
+    assert f"lock {lock}" in captured.out
     assert captured.out.count("installed") == 3
 
 
@@ -217,7 +202,7 @@ def test_models_install_regenerates_from_the_checkout_source_from_any_directory(
     assert "10 files" in capsys.readouterr().out
 
 
-def test_models_install_without_a_source_or_lock_names_the_missing_lock(
+def test_models_install_refuses_cleanly_for_missing_lock_unreachable_resolver_or_unwritable_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     empty = tmp_path / "cwd"
@@ -229,16 +214,10 @@ def test_models_install_without_a_source_or_lock_names_the_missing_lock(
 
     monkeypatch.setattr(models_cli, "lock_path", missing)
     monkeypatch.setattr(models_cli, "source_path", lambda: None)
-
     code = main(["models", "install", "--lang", "ko", "--models-dir", str(tmp_path / "models")])
-
     assert code == 1
     assert "no model lock is installed" in capsys.readouterr().err
 
-
-def test_models_install_refuses_cleanly_when_the_resolver_is_unreachable(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
     class Offline:
         def json(self, url: str) -> Any:
             raise URLError("connection refused")
@@ -246,39 +225,33 @@ def test_models_install_refuses_cleanly_when_the_resolver_is_unreachable(
         def read(self, url: str) -> BinaryIO:
             raise URLError("connection refused")
 
-    source = tmp_path / "models.toml"
+    source = tmp_path / "offline" / "models.toml"
+    source.parent.mkdir()
     source.write_bytes((REPO / "models.toml").read_bytes())
     monkeypatch.setattr(models_cli, "source_path", lambda: source)
-
     code = main(
         ["models", "install", "--lang", "ko", "--models-dir", str(tmp_path / "models")],
         fetcher=Offline(),
     )
-
     captured = capsys.readouterr()
     assert code == 1
     assert "cannot resolve the pins in" in captured.err
     assert "Traceback" not in captured.err
     assert not source.with_name("models.lock").exists()
 
-
-def test_models_install_refuses_cleanly_when_the_lock_cannot_be_written(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    source = tmp_path / "models.toml"
-    source.write_bytes((REPO / "models.toml").read_bytes())
-    monkeypatch.setattr(models_cli, "source_path", lambda: source)
+    readonly_source = tmp_path / "readonly" / "models.toml"
+    readonly_source.parent.mkdir()
+    readonly_source.write_bytes((REPO / "models.toml").read_bytes())
+    monkeypatch.setattr(models_cli, "source_path", lambda: readonly_source)
 
     def refused(path: Path, rows: Any) -> None:
         raise PermissionError(13, "Permission denied", str(path))
 
     monkeypatch.setattr(models_cli, "write_lock", refused)
-
     code = main(
         ["models", "install", "--lang", "ko", "--models-dir", str(tmp_path / "models")],
         fetcher=FakeHub(),
     )
-
     captured = capsys.readouterr()
     assert code == 1
     assert "cannot write" in captured.err

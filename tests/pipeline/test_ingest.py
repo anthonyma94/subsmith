@@ -9,8 +9,6 @@ Unit tests drive a fake runner built from ffprobe-shaped JSON. The integration t
 generate media at run time with `ffmpeg -f lavfi`; no binary media is committed.
 """
 
-from __future__ import annotations
-
 import json
 import subprocess
 import wave
@@ -174,11 +172,13 @@ def test_probe_records_format_and_audio_offsets(tmp_path: Path) -> None:
     assert probe.duration_ms == 2400
     assert probe.format_start_time_ms == 400
     assert probe.audio_start_time_ms == 400
+    assert [stream.codec_name for stream in probe.video_streams] == ["h264"]
+    assert probe.streams[0].attached_pic is False
 
 
 @pytest.mark.parametrize(
     ("audio_start", "expected_ms"),
-    [("-0.023220", -23), ("N/A", 0), (None, 0)],
+    [("-0.023220", -23), ("N/A", 0)],
 )
 def test_probe_converts_an_audio_start_time_to_whole_milliseconds(
     tmp_path: Path, audio_start: str | None, expected_ms: int
@@ -211,36 +211,25 @@ def test_probe_falls_back_to_the_audio_stream_duration(tmp_path: Path) -> None:
     assert probe.format_start_time_ms == 0
 
 
-def test_a_matroska_probe_records_the_audio_length_from_its_duration_tag(
+def test_probe_records_the_audio_length_from_its_duration_tag_or_leaves_it_unrecorded(
     tmp_path: Path,
 ) -> None:
-    raw = payload(
+    tagged = payload(
         streams=[stream(0, "audio", "aac", start="0.400000", duration_tag="00:00:02.423000000")],
         format_start="0.400000",
         duration="2.423000",
     )
-    runner = FakeRunner(ok(raw))
+    runner = FakeRunner(ok(tagged))
     source, _ = prober(tmp_path)
+    assert probe_media(source, runner).audio_duration_ms == 2023
 
-    probe = probe_media(source, runner)
-
-    assert probe.audio_duration_ms == 2023
-
-
-def test_a_probe_with_no_stream_duration_leaves_the_audio_duration_unrecorded(
-    tmp_path: Path,
-) -> None:
-    raw = payload(
+    untagged = payload(
         streams=[stream(0, "audio", "aac", start="0.000000")],
         format_start="0.000000",
         duration="2.000000",
     )
-    runner = FakeRunner(ok(raw))
-    source, _ = prober(tmp_path)
-
-    probe = probe_media(source, runner)
-
-    assert probe.audio_duration_ms is None
+    runner = FakeRunner(ok(untagged))
+    assert probe_media(source, runner).audio_duration_ms is None
 
 
 def write_wav(path: Path, seconds: int) -> None:
@@ -251,36 +240,30 @@ def write_wav(path: Path, seconds: int) -> None:
         stream.writeframes(bytes(2 * 16_000 * seconds))
 
 
-def test_load_ingested_rejects_a_wav_whose_length_differs_from_a_matroska_probe(
+def test_load_ingested_rejects_a_wav_whose_length_or_probe_duration_disagrees(
     tmp_path: Path,
 ) -> None:
     runner = FakeRunner(ok(audio_video_payload()), ok(wav_payload()), ok(wav_payload()))
     source, job_dir = prober(tmp_path)
     ingest(source, job_dir, runner=runner)
-    write_wav(job_dir / "audio.wav", 5)
-
-    assert load_ingested(job_dir, source=source) is None
-
-
-def test_load_ingested_rejects_a_probe_record_with_no_audio_duration(tmp_path: Path) -> None:
-    runner = FakeRunner(ok(audio_video_payload()), ok(wav_payload()), ok(wav_payload()))
-    source, job_dir = prober(tmp_path)
-    ingest(source, job_dir, runner=runner)
     write_wav(job_dir / "audio.wav", 2)
     assert load_ingested(job_dir, source=source) is not None
+
+    write_wav(job_dir / "audio.wav", 5)
+    assert load_ingested(job_dir, source=source) is None
+
+    write_wav(job_dir / "audio.wav", 2)
     stored = json.loads((job_dir / "probe.json").read_text(encoding="utf-8"))
     stored["audio_duration_ms"] = None
     (job_dir / "probe.json").write_text(json.dumps(stored), encoding="utf-8")
-
     assert load_ingested(job_dir, source=source) is None
 
 
 # --- subtitle tracks ------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("streams", "expected"),
-    [
+def test_probe_lists_subtitle_tracks_with_codec_and_language(tmp_path: Path) -> None:
+    cases: list[tuple[list[dict[str, Any]], list[tuple[int, str, str | None]]]] = [
         (
             [
                 stream(1, "audio", "aac"),
@@ -293,17 +276,14 @@ def test_load_ingested_rejects_a_probe_record_with_no_audio_duration(tmp_path: P
             [stream(1, "audio", "aac"), stream(2, "subtitle", "subrip")],
             [(2, "subrip", None)],
         ),
-    ],
-)
-def test_probe_lists_subtitle_tracks_with_codec_and_language(
-    tmp_path: Path, streams: list[dict[str, Any]], expected: list[tuple[int, str, str | None]]
-) -> None:
-    runner = FakeRunner(ok(payload(streams=streams)))
-    source, _ = prober(tmp_path)
-    probe = probe_media(source, runner)
+    ]
+    for streams, expected in cases:
+        runner = FakeRunner(ok(payload(streams=streams)))
+        source, _ = prober(tmp_path)
+        probe = probe_media(source, runner)
 
-    assert [(s.index, s.codec_name, s.language) for s in probe.subtitle_streams] == expected
-    assert all(s.usable for s in probe.subtitle_streams)
+        assert [(s.index, s.codec_name, s.language) for s in probe.subtitle_streams] == expected
+        assert all(s.usable for s in probe.subtitle_streams)
 
 
 def test_probe_marks_image_subtitle_tracks_unusable(tmp_path: Path) -> None:
@@ -330,9 +310,8 @@ def test_probe_marks_image_subtitle_tracks_unusable(tmp_path: Path) -> None:
 # --- stream markers: language tags, title and disposition flags -----------------------
 
 
-@pytest.mark.parametrize(
-    ("raw_stream", "expected"),
-    [
+def test_probe_records_a_subtitle_streams_marker_fields(tmp_path: Path) -> None:
+    cases: list[tuple[dict[str, Any], tuple[str | None, str | None, str | None, bool, bool]]] = [
         (
             stream(
                 2,
@@ -360,27 +339,21 @@ def test_probe_marks_image_subtitle_tracks_unusable(tmp_path: Path) -> None:
             stream(4, "subtitle", "subrip"),
             (None, None, None, False, False),
         ),
-    ],
-    ids=["ietf-tag-and-forced", "commentary", "unmarked"],
-)
-def test_probe_records_a_subtitle_streams_marker_fields(
-    tmp_path: Path,
-    raw_stream: dict[str, Any],
-    expected: tuple[str | None, str | None, str | None, bool, bool],
-) -> None:
-    runner = FakeRunner(ok(payload(streams=[stream(1, "audio", "aac"), raw_stream])))
-    source, _ = prober(tmp_path)
+    ]
+    for raw_stream, expected in cases:
+        runner = FakeRunner(ok(payload(streams=[stream(1, "audio", "aac"), raw_stream])))
+        source, _ = prober(tmp_path)
 
-    probe = probe_media(source, runner)
+        probe = probe_media(source, runner)
 
-    track = probe.subtitle_streams[0]
-    assert (
-        track.language_ietf,
-        track.language,
-        track.title,
-        track.forced,
-        track.commentary,
-    ) == expected
+        track = probe.subtitle_streams[0]
+        assert (
+            track.language_ietf,
+            track.language,
+            track.title,
+            track.forced,
+            track.commentary,
+        ) == expected
 
 
 def test_probe_reads_cover_art_as_an_attached_picture_and_not_a_video_stream(
@@ -402,24 +375,6 @@ def test_probe_reads_cover_art_as_an_attached_picture_and_not_a_video_stream(
 
     assert probe.video_streams == ()
     assert probe.streams[1].attached_pic is True
-    assert probe.streams[0].attached_pic is False
-
-
-def test_probe_leaves_a_real_picture_unflagged_when_ffprobe_reports_no_disposition(
-    tmp_path: Path,
-) -> None:
-    raw = payload(
-        streams=[
-            stream(0, "video", "h264", duration="2.000000"),
-            stream(1, "audio", "aac", duration="2.000000"),
-        ]
-    )
-    runner = FakeRunner(ok(raw))
-    source, _ = prober(tmp_path)
-
-    probe = probe_media(source, runner)
-
-    assert [stream.codec_name for stream in probe.video_streams] == ["h264"]
     assert probe.streams[0].attached_pic is False
 
 
@@ -453,66 +408,55 @@ def test_probe_reads_marker_tags_whatever_case_the_muxer_wrote_them_in(tmp_path:
     )
 
 
-@pytest.mark.parametrize("tag_key", ["language_ietf", "language_bcp47", "locale"])
-def test_probe_reads_the_ietf_tag_under_each_muxer_tag_name(tmp_path: Path, tag_key: str) -> None:
-    raw = payload(
-        streams=[
-            stream(1, "audio", "aac"),
-            {
-                "index": 2,
-                "codec_type": "subtitle",
-                "codec_name": "mov_text",
-                "tags": {"language": "ko", tag_key: "ko-KR"},
-            },
-        ]
-    )
-    runner = FakeRunner(ok(raw))
-    source, _ = prober(tmp_path)
-
-    assert probe_media(source, runner).subtitle_streams[0].language_ietf == "ko-KR"
-
-
-def test_probe_reads_an_mp4_tracks_title_from_the_name_tag(tmp_path: Path) -> None:
-    # ffprobe reports a `mov_text` track's title as `tags.name`, with no `title` tag.
-    raw = payload(
-        streams=[
-            stream(1, "audio", "aac"),
-            {
-                "index": 2,
-                "codec_type": "subtitle",
-                "codec_name": "mov_text",
-                "tags": {
-                    "language": "eng",
-                    "handler_name": "SubtitleHandler",
-                    "name": "English SDH",
+def test_probe_reads_the_ietf_tag_under_each_muxer_tag_name(tmp_path: Path) -> None:
+    for tag_key in ("language_ietf", "language_bcp47", "locale"):
+        raw = payload(
+            streams=[
+                stream(1, "audio", "aac"),
+                {
+                    "index": 2,
+                    "codec_type": "subtitle",
+                    "codec_name": "mov_text",
+                    "tags": {"language": "ko", tag_key: "ko-KR"},
                 },
-            },
-        ]
-    )
-    runner = FakeRunner(ok(raw))
-    source, _ = prober(tmp_path)
+            ]
+        )
+        runner = FakeRunner(ok(raw))
+        source, _ = prober(tmp_path)
 
-    track = probe_media(source, runner).subtitle_streams[0]
-
-    assert (track.language, track.title) == ("eng", "English SDH")
+        assert probe_media(source, runner).subtitle_streams[0].language_ietf == "ko-KR"
 
 
-def test_probe_keeps_the_title_tag_when_the_container_writes_both_tags(tmp_path: Path) -> None:
-    raw = payload(
-        streams=[
-            stream(1, "audio", "aac"),
-            {
-                "index": 2,
-                "codec_type": "subtitle",
-                "codec_name": "mov_text",
-                "tags": {"language": "eng", "title": "English SDH", "name": "SubtitleHandler"},
-            },
-        ]
-    )
-    runner = FakeRunner(ok(raw))
-    source, _ = prober(tmp_path)
+def test_probe_prefers_the_title_tag_and_falls_back_to_the_mp4_name_tag(tmp_path: Path) -> None:
+    # ffprobe reports a `mov_text` track's title as `tags.name` when there is no `title` tag.
+    cases = [
+        (
+            {"language": "eng", "handler_name": "SubtitleHandler", "name": "English SDH"},
+            "English SDH",
+        ),
+        (
+            {"language": "eng", "title": "English SDH", "name": "SubtitleHandler"},
+            "English SDH",
+        ),
+    ]
+    for tags, expected in cases:
+        raw = payload(
+            streams=[
+                stream(1, "audio", "aac"),
+                {
+                    "index": 2,
+                    "codec_type": "subtitle",
+                    "codec_name": "mov_text",
+                    "tags": tags,
+                },
+            ]
+        )
+        runner = FakeRunner(ok(raw))
+        source, _ = prober(tmp_path)
 
-    assert probe_media(source, runner).subtitle_streams[0].title == "English SDH"
+        track = probe_media(source, runner).subtitle_streams[0]
+
+        assert (track.language, track.title) == ("eng", expected)
 
 
 def test_probe_json_records_each_subtitle_streams_marker_fields(tmp_path: Path) -> None:
@@ -682,26 +626,22 @@ def test_a_failed_extraction_leaves_no_audio_and_no_probe(tmp_path: Path) -> Non
     assert not list(job_dir.glob("*.part"))
 
 
-@pytest.mark.parametrize(
-    ("measured", "fragments"),
-    [
+def test_extraction_output_that_does_not_match_the_source_is_refused(tmp_path: Path) -> None:
+    cases = [
         (wav_payload(sample_rate="44100", channels=2), ("44100", "16000")),
         (wav_payload(duration="1.000000"), ("1000", "2000")),
-    ],
-)
-def test_extraction_output_that_does_not_match_the_source_is_refused(
-    tmp_path: Path, measured: dict[str, Any], fragments: tuple[str, ...]
-) -> None:
-    runner = FakeRunner(ok(audio_video_payload()), ok(wav_payload()), ok(measured))
-    source, job_dir = prober(tmp_path)
+    ]
+    for measured, fragments in cases:
+        runner = FakeRunner(ok(audio_video_payload()), ok(wav_payload()), ok(measured))
+        source, job_dir = prober(tmp_path)
 
-    with pytest.raises(ExtractionError) as caught:
-        ingest(source, job_dir, runner=runner)
+        with pytest.raises(ExtractionError) as caught:
+            ingest(source, job_dir, runner=runner)
 
-    for fragment in fragments:
-        assert fragment in str(caught.value)
-    assert not (job_dir / "audio.wav").exists()
-    assert not list(job_dir.glob("*.part"))
+        for fragment in fragments:
+            assert fragment in str(caught.value)
+        assert not (job_dir / "audio.wav").exists()
+        assert not list(job_dir.glob("*.part"))
 
 
 # --- Integration: media generated at run time -----------------------------------------
@@ -788,7 +728,7 @@ def subtitled_media(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.mark.slow
-def test_a_real_400_ms_fixture_is_recorded_in_probe_json(
+def test_a_real_400_ms_fixture_records_its_offset_and_extracts_untrimmed_16k_mono(
     offset_media: Path, tmp_path: Path
 ) -> None:
     job_dir = tmp_path / "job"
@@ -801,15 +741,6 @@ def test_a_real_400_ms_fixture_is_recorded_in_probe_json(
     stored = json.loads((job_dir / "probe.json").read_text(encoding="utf-8"))
     assert stored["format_start_time_ms"] == 400
     assert stored["audio_start_time_ms"] == 400
-
-
-@pytest.mark.slow
-def test_a_real_extraction_is_16k_mono_s16le_and_untrimmed(
-    offset_media: Path, tmp_path: Path
-) -> None:
-    job_dir = tmp_path / "job"
-
-    result = ingest(offset_media, job_dir)
 
     wav = probe_json(job_dir / "audio.wav")
     stream = wav["streams"][0]

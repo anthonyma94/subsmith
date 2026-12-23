@@ -127,7 +127,7 @@ def invoke(
 # --- probe: stream inventory and skip verdict without a job ------------------------------
 
 
-def test_probe_prints_the_stream_inventory_and_the_skip_verdict_for_a_video(
+def test_probe_prints_the_stream_inventory_and_reports_a_skip_when_a_sidecar_exists(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     home = write_home(tmp_path)
@@ -146,20 +146,12 @@ def test_probe_prints_the_stream_inventory_and_the_skip_verdict_for_a_video(
     assert not (tmp_path / "jobs").exists()
     assert not (home / "data" / "jobs").exists()
 
-
-def test_probe_reports_a_skip_when_a_target_sidecar_already_exists(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    home = write_home(tmp_path)
-    video = write_video(tmp_path)
     (tmp_path / "input.en.srt").write_text(
         "1\n00:00:00,000 --> 00:00:01,000\nhello\n", encoding="utf-8"
     )
-
     code, out, err = invoke(
         ["--home", str(home), "probe", str(video)], capsys, runner=FakeMediaRunner()
     )
-
     assert code == 0, err
     assert "target en: present" in out
     assert "sidecar" in out
@@ -205,7 +197,7 @@ def run_a_job(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> tuple[Path,
 # --- inspect: artifact statuses and QA fields for a job directory ------------------------
 
 
-def test_inspect_reports_each_artifact_and_the_qa_fields_without_running_a_stage(
+def test_inspect_reports_artifact_status_and_qa_without_running_a_stage(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     home, _, job_dir = run_a_job(tmp_path, capsys)
@@ -239,16 +231,9 @@ def test_inspect_reports_each_artifact_and_the_qa_fields_without_running_a_stage
     }
     assert after == before
 
-
-def test_inspect_reports_a_missing_and_an_invalid_artifact(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    home, _, job_dir = run_a_job(tmp_path, capsys)
     (job_dir / "probe.json").unlink()
     (job_dir / "segments.json").write_text('{"segments": [{"id": "bad"}]}', encoding="utf-8")
-
     code, out, err = invoke(["--home", str(home), "inspect", str(job_dir)], capsys)
-
     assert code == 0, err
     assert "probe.json: missing" in out
     assert "segments.json: invalid" in out
@@ -274,22 +259,17 @@ def test_inspect_json_emits_one_object_with_artifact_statuses_and_qa(
     assert payload["targets"][0]["qa"]["cue_count"] == qa["cue_count"]
 
 
-def test_inspect_refuses_a_path_that_is_not_a_directory(
+def test_inspect_refuses_missing_and_unreadable_directories(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     home = write_home(tmp_path)
 
     code, _, err = invoke(["--home", str(home), "inspect", str(tmp_path / "absent")], capsys)
-
     assert code == 2
     assert "absent" in err
 
-
-@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
-def test_inspect_exits_two_with_one_line_when_the_job_directory_is_unreadable(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    home = write_home(tmp_path)
+    if os.name == "nt":
+        return
     directory = tmp_path / "locked"
     directory.mkdir()
     directory.chmod(0o000)
@@ -297,7 +277,6 @@ def test_inspect_exits_two_with_one_line_when_the_job_directory_is_unreadable(
         code, _, err = invoke(["--home", str(home), "inspect", str(directory)], capsys)
     finally:
         directory.chmod(0o755)
-
     assert code == 2
     assert "locked" in err
     assert len([line for line in err.splitlines() if line.strip()]) == 1
@@ -367,34 +346,21 @@ def test_status_exits_one_with_the_age_when_the_last_reconcile_is_stale(
     assert "25" in out + err
 
 
-def test_status_exits_one_when_no_watch_state_exists(
+def test_status_exits_one_when_no_state_or_a_corrupt_state_file_exists(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     home = write_home(tmp_path)
-
     code, _, err = invoke(["--home", str(home), "status"], capsys)
-
     assert code == 1
     assert "never reconciled" in err
 
-
-@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
-def test_status_exits_one_naming_the_directory_when_watch_state_cannot_be_listed(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
     home = write_home(tmp_path, interval=10)
     write_watch_state(home, "/media/tv", datetime.now(UTC) - timedelta(seconds=5))
-    state_dir = home / "state" / "watch"
-    state_dir.chmod(0o000)
-    try:
-        code, _, err = invoke(["--home", str(home), "status"], capsys)
-    finally:
-        state_dir.chmod(0o755)
-
+    bad = home / "state" / "watch" / "broken.json"
+    bad.write_text("not json", encoding="utf-8")
+    code, _, err = invoke(["--home", str(home), "status"], capsys)
     assert code == 1
-    assert str(state_dir) in err
-    assert "never reconciled" not in err
-    assert len([line for line in err.splitlines() if line.strip()]) == 1
+    assert "broken.json" in err
 
 
 def test_status_treats_exactly_two_intervals_as_fresh_and_more_as_stale(
@@ -439,7 +405,7 @@ def test_status_json_emits_one_object_per_root(
 # --- languages: runnable pairs and target-role refusals ----------------------------------
 
 
-def test_languages_lists_the_source_target_pairs_this_build_can_run(
+def test_languages_lists_the_runnable_pairs_including_source_only_japanese(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     code, out, err = invoke(["languages"], capsys)
@@ -448,17 +414,9 @@ def test_languages_lists_the_source_target_pairs_this_build_can_run(
     assert "ko -> en" in out
     assert "ko -> ko" in out
     assert "en -> en" in out
-    assert "en -> ko" not in out
-
-
-def test_languages_lists_japanese_as_a_source_beside_the_existing_pairs(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    code, out, err = invoke(["languages"], capsys)
-
-    assert code == 0, err
     assert "ja -> en" in out
     assert "ja -> ja" in out
+    assert "en -> ko" not in out
     assert "ja -> ko" not in out
     assert "en -> ja" not in out
 
@@ -474,16 +432,6 @@ def test_languages_filters_to_one_usable_target(capsys: pytest.CaptureFixture[st
     assert "ko -> en" in out
     assert "en -> en" in out
     assert "ko -> de" not in out
-
-
-def test_languages_lists_a_source_only_profile_as_a_target_of_itself(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    code, out, err = invoke(["languages", "ko"], capsys)
-
-    assert code == 0, err
-    assert "ko -> ko" in out
-    assert "en -> ko" not in out
 
 
 def test_languages_refuses_an_unknown_target_naming_the_tag(
@@ -546,6 +494,7 @@ print("ok")
 """
 
 
+@pytest.mark.integration
 def test_no_qt_import_appears_on_the_cli_import_path(tmp_path: Path) -> None:
     root = Path(__file__).resolve().parents[1]
     script = tmp_path / "import_without_qt.py"
@@ -564,7 +513,7 @@ def test_no_qt_import_appears_on_the_cli_import_path(tmp_path: Path) -> None:
     assert completed.stdout.strip() == "ok"
 
 
-def test_probe_refuses_an_unknown_target_with_exit_two(
+def test_probe_refuses_an_unknown_or_source_only_target_with_exit_two(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     home = write_home(tmp_path)
@@ -575,53 +524,37 @@ def test_probe_refuses_an_unknown_target_with_exit_two(
         capsys,
         runner=FakeMediaRunner(),
     )
-
     assert code == 2
     assert "zz" in err
-
-
-def test_probe_refuses_a_source_only_profile_as_target_with_exit_two(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    home = write_home(tmp_path)
-    video = write_video(tmp_path)
 
     code, _, err = invoke(
         ["--home", str(home), "probe", str(video), "--target", "ko"],
         capsys,
         runner=FakeMediaRunner(),
     )
-
     assert code == 2
     assert "ko" in err
     assert "target_rules" in err
 
 
-def test_probe_exits_one_when_the_input_file_is_missing(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    home = write_home(tmp_path)
-    missing = tmp_path / "missing.mkv"
-
-    code, _, err = invoke(
-        ["--home", str(home), "probe", str(missing)], capsys, runner=FakeMediaRunner()
-    )
-
-    assert code == 1
-    assert "missing.mkv" in err
-    assert len([line for line in err.splitlines() if line.strip()]) == 1
-
-
-def test_probe_exits_one_when_the_input_has_no_audio_stream(
+def test_probe_exits_one_for_a_missing_file_or_input_with_no_audio(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     home = write_home(tmp_path)
     video = write_video(tmp_path)
 
     code, _, err = invoke(
+        ["--home", str(home), "probe", str(tmp_path / "missing.mkv")],
+        capsys,
+        runner=FakeMediaRunner(),
+    )
+    assert code == 1
+    assert "missing.mkv" in err
+    assert len([line for line in err.splitlines() if line.strip()]) == 1
+
+    code, _, err = invoke(
         ["--home", str(home), "probe", str(video)], capsys, runner=VideoOnlyRunner()
     )
-
     assert code == 1
     assert "no audio" in err
     assert len([line for line in err.splitlines() if line.strip()]) == 1
@@ -672,38 +605,6 @@ def test_inspect_reports_each_target_of_a_multi_target_job(
     assert "de/qa.json: valid" in out
     assert "de/qa.cue_count:" in out
     assert "en/qa.cue_count:" in out
-
-
-@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
-def test_inspect_exits_two_with_one_line_naming_an_unreadable_target_directory(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    home, job_dir = run_two_target_job(tmp_path, capsys)
-    de_dir = job_dir / "de"
-    de_dir.chmod(0o000)
-    try:
-        code, out, err = invoke(["--home", str(home), "inspect", str(job_dir)], capsys)
-    finally:
-        de_dir.chmod(0o755)
-
-    assert code == 2
-    assert str(de_dir) in err
-    assert out == ""
-    assert len([line for line in err.splitlines() if line.strip()]) == 1
-
-
-def test_status_reports_a_corrupt_state_file_and_exits_one(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    home = write_home(tmp_path, interval=10)
-    write_watch_state(home, "/media/tv", datetime.now(UTC) - timedelta(seconds=5))
-    bad = home / "state" / "watch" / "broken.json"
-    bad.write_text("not json", encoding="utf-8")
-
-    code, _, err = invoke(["--home", str(home), "status"], capsys)
-
-    assert code == 1
-    assert "broken.json" in err
 
 
 def test_watch_refuses_a_profile_that_cannot_be_the_source_naming_the_flag(

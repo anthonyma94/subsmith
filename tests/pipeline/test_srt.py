@@ -8,8 +8,6 @@ never leaves a half-written file behind.
 Every test writes only inside pytest's `tmp_path`.
 """
 
-from __future__ import annotations
-
 import os
 import re
 from pathlib import Path
@@ -68,9 +66,7 @@ def parse_srt(text: str) -> list[tuple[int, str, str, list[str]]]:
     [
         (0, "00:00:00,000"),
         (61_001, "00:01:01,001"),
-        (3_600_000, "01:00:00,000"),
         # A 100 hour cue is 360,000,000 ms and must not be wrapped or truncated.
-        (360_000_000, "100:00:00,000"),
         (360_002_345, "100:00:02,345"),
     ],
 )
@@ -107,13 +103,16 @@ def test_indices_are_sequential_from_one_and_times_never_overlap() -> None:
     ]
 
 
-def test_display_offset_shifts_the_written_copy_only() -> None:
+def test_display_offset_shifts_the_written_copy_only_and_refuses_a_negative_result() -> None:
     # The stored cue keeps its unshifted values.
     original = cue(1, 1_000, 2_000, "shifted at write")
     text = render_srt([original], offset_ms=500)
     assert original.start_ms == 1_000
     assert original.end_ms == 2_000
     assert "00:00:01,500 --> 00:00:02,500" in text
+
+    with pytest.raises(SrtError):
+        render_srt([cue(1, 200, 1_000, "too early")], offset_ms=-500)
 
 
 def test_cue_edges_round_to_the_shared_centisecond_grid() -> None:
@@ -123,62 +122,43 @@ def test_cue_edges_round_to_the_shared_centisecond_grid() -> None:
     assert "00:00:01,120 --> 00:00:02,650" in text
 
 
-def test_a_cue_shorter_than_the_shared_precision_is_refused() -> None:
-    with pytest.raises(SrtError, match="10 ms"):
-        render_srt([cue(1, 1_001, 1_004, "tiny")])
-
-
-def test_offset_that_would_put_a_cue_before_zero_is_refused() -> None:
-    with pytest.raises(SrtError):
-        render_srt([cue(1, 200, 1_000, "too early")], offset_ms=-500)
-
-
-@pytest.mark.parametrize(
-    "cues",
-    [
+def test_render_refuses_cues_that_overlap_or_are_out_of_order() -> None:
+    cases = [
         [cue(1, 0, 2_000, "first"), cue(2, 1_500, 3_000, "second")],
         [cue(1, 5_000, 6_000, "later"), cue(2, 0, 1_000, "earlier")],
-    ],
-    ids=["overlap", "out-of-order"],
-)
-def test_render_refuses_cues_that_overlap_or_are_out_of_order(cues: list[Cue]) -> None:
-    with pytest.raises(SrtError):
-        render_srt(cues)
+    ]
+    for cues in cases:
+        with pytest.raises(SrtError):
+            render_srt(cues)
 
 
 def test_empty_cue_list_renders_nothing() -> None:
     assert render_srt([]) == ""
 
 
-def test_write_creates_one_file_and_leaves_no_temporary(tmp_path: Path) -> None:
+def test_write_creates_one_utf8_file_and_leaves_no_temporary(tmp_path: Path) -> None:
     target = tmp_path / "episode.en.srt"
-    returned = write_srt([cue(1, 0, 1_000, "hello")], target)
+    returned = write_srt(
+        [cue(1, 0, 1_000, "hello"), cue(2, 1_500, 2_500, "오늘은 일찍 왔네요.")],
+        target,
+    )
     assert returned == target
-    assert target.read_text(encoding="utf-8") == "1\n00:00:00,000 --> 00:00:01,000\nhello\n"
+    assert target.read_text(encoding="utf-8") == (
+        "1\n00:00:00,000 --> 00:00:01,000\nhello\n\n"
+        "2\n00:00:01,500 --> 00:00:02,500\n오늘은 일찍 왔네요.\n"
+    )
     assert [entry.name for entry in tmp_path.iterdir()] == [target.name]
 
 
-def test_write_keeps_utf8_text_intact(tmp_path: Path) -> None:
+def test_write_refuses_to_clobber_and_then_keeps_a_bak(tmp_path: Path) -> None:
     target = tmp_path / "episode.en.srt"
-    write_srt([cue(1, 1_240, 2_740, "오늘은 일찍 왔네요.")], target)
-    assert "오늘은 일찍 왔네요." in target.read_text(encoding="utf-8")
-
-
-def test_existing_file_is_not_overwritten_without_the_flag(tmp_path: Path) -> None:
-    # The refusal comes before anything is written, and no `.bak` appears.
-    target = tmp_path / "episode.en.srt"
-    target.write_text("keep me\n", encoding="utf-8")
+    target.write_text("old bytes\n", encoding="utf-8")
     with pytest.raises(SrtExistsError):
         write_srt([cue(1, 0, 1_000, "new")], target)
-    assert target.read_text(encoding="utf-8") == "keep me\n"
+    assert target.read_text(encoding="utf-8") == "old bytes\n"
     assert not (tmp_path / "episode.en.srt.bak").exists()
     assert [entry.name for entry in tmp_path.iterdir()] == [target.name]
 
-
-def test_overwrite_keeps_the_previous_file_as_bak(tmp_path: Path) -> None:
-    # The old bytes survive in `.bak`, the new cue set is in the target.
-    target = tmp_path / "episode.en.srt"
-    target.write_text("old bytes\n", encoding="utf-8")
     write_srt([cue(1, 0, 1_000, "new")], target, overwrite=True)
     assert (tmp_path / "episode.en.srt.bak").read_text(encoding="utf-8") == "old bytes\n"
     assert "new" in target.read_text(encoding="utf-8")

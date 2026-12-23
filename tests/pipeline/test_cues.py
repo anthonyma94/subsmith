@@ -10,8 +10,6 @@ time).
 All fixtures are literal; nothing here reads the network, a model, Qt or ffmpeg.
 """
 
-from __future__ import annotations
-
 import itertools
 
 import pytest
@@ -190,7 +188,7 @@ def test_policy_is_only_data_so_a_tighter_profile_changes_the_lines() -> None:
     assert any(adjustment.kind == "trim" for adjustment in narrow.adjustments)
 
 
-def test_wrap_fills_the_profile_width_without_splitting_words() -> None:
+def test_wrap_fills_the_profile_width_and_breaks_a_token_wider_than_the_line() -> None:
     text = "one two three four five six seven eight"
     lines = wrap_text(
         text,
@@ -205,15 +203,13 @@ def test_wrap_fills_the_profile_width_without_splitting_words() -> None:
     assert all(len(line) <= 12 for line in lines)
     assert " ".join(lines) == text
 
-
-def test_wrap_breaks_a_token_that_is_wider_than_the_line() -> None:
-    policy = CuePolicy(
+    narrow = CuePolicy(
         max_chars_per_line=10,
         max_cps=21.0,
         min_duration_ms=800,
         max_duration_ms=7000,
     )
-    assert wrap_text("abcdefghijklmnop", policy) == ("abcdefghij", "klmnop")
+    assert wrap_text("abcdefghijklmnop", narrow) == ("abcdefghij", "klmnop")
 
 
 def test_build_falls_back_to_the_source_text_when_a_translation_is_missing() -> None:
@@ -226,7 +222,8 @@ def test_build_falls_back_to_the_source_text_when_a_translation_is_missing() -> 
 def test_fit_takes_the_cue_edges_from_the_words_not_the_segment() -> None:
     # The segment ends 700 ms after its last word; the cue must not carry
     # that. A segment that also starts before its first word is the same claim at the
-    # other edge, so both are asserted here: the words are the measurement.
+    # other edge, so both are asserted here: the words are the measurement. A cue that
+    # fits on arrival carries no adjustment and keeps exact word edges.
     source = segment(1, "You came early.", EARLY_WORDS, end_ms=2800)
     wide = Segment(id=2, start_ms=0, end_ms=9000, text="You came early.", words=EARLY_WORDS)
     assert (wide.start_ms, wide.end_ms) == (0, 9000)
@@ -236,6 +233,7 @@ def test_fit_takes_the_cue_edges_from_the_words_not_the_segment() -> None:
             EARLY_WORDS[0].start_ms,
             EARLY_WORDS[-1].end_ms,
         )
+        assert not cue.adjustments
 
 
 def test_build_refuses_a_segment_that_carries_no_word_times() -> None:
@@ -305,9 +303,8 @@ def test_fit_splits_a_cue_that_is_too_long_into_two_fitting_cues() -> None:
     assert " ".join(" ".join(cue.lines) for cue in result.cues) == SPLIT_TEXT
 
 
-@pytest.mark.parametrize(
-    "words,text",
-    [
+def test_split_is_refused_when_no_pause_gives_two_valid_halves() -> None:
+    cases: list[tuple[tuple[Word, ...], str]] = [
         # The same nine words packed at 380 ms each leave no 120 ms gap to divide inside.
         (
             tuple(
@@ -328,34 +325,29 @@ def test_fit_splits_a_cue_that_is_too_long_into_two_fitting_cues() -> None:
             ),
             DIGIT_TEXT,
         ),
-    ],
-)
-def test_split_is_refused_when_no_pause_gives_two_valid_halves(
-    words: tuple[Word, ...], text: str
-) -> None:
-    source = segment(1, text, words)
-    result = fit_cues([source], {1: text}, POLICY)
-    assert len(result.cues) == 1
-    assert not any(adjustment.kind == "split" for adjustment in result.adjustments)
-    assert any(adjustment.kind == "trim" for adjustment in result.adjustments)
-    cue = result.cues[0]
-    assert 1 <= len(cue.lines) <= MAX_DIALOGUE_LINES
-    assert all(len(line) <= POLICY.max_chars_per_line for line in cue.lines)
+    ]
+    for words, text in cases:
+        source = segment(1, text, words)
+        result = fit_cues([source], {1: text}, POLICY)
+        assert len(result.cues) == 1
+        assert not any(adjustment.kind == "split" for adjustment in result.adjustments)
+        assert any(adjustment.kind == "trim" for adjustment in result.adjustments)
+        cue = result.cues[0]
+        assert 1 <= len(cue.lines) <= MAX_DIALOGUE_LINES
+        assert all(len(line) <= POLICY.max_chars_per_line for line in cue.lines)
 
 
 # --- extend ---------------------------------------------------------------------------
 
 
-def test_extend_stops_one_gap_before_the_next_cue() -> None:
+def test_extend_stops_one_gap_before_the_next_cue_and_never_shortens() -> None:
     cue = draft(1, "Yes.", (word("Yes.", 0, 400),))
     extended = extend(cue, next_start_ms=500, policy=POLICY)
     assert extended.end_ms == 500 - POLICY.extend_gap_ms
     assert extended.start_ms == 0
 
-
-def test_extend_never_shortens_a_cue_that_already_ends_later() -> None:
-    cue = draft(1, "Yes.", (word("Yes.", 0, 400),), end_ms=1000)
-    assert extend(cue, next_start_ms=300, policy=POLICY) == cue
+    later = draft(1, "Yes.", (word("Yes.", 0, 400),), end_ms=1000)
+    assert extend(later, next_start_ms=300, policy=POLICY) == later
 
 
 def test_fit_extends_a_short_cue_without_moving_its_start() -> None:
@@ -383,7 +375,7 @@ def test_fit_merges_a_short_cue_when_the_next_one_starts_too_soon_to_extend() ->
 # --- condense -------------------------------------------------------------------------
 
 
-def test_condense_accepts_a_shorter_candidate_that_keeps_digits_and_terms() -> None:
+def test_condense_keeps_digits_and_terms_and_rejects_losses() -> None:
     cue = draft(1, DIGIT_TEXT, DIGIT_WORDS)
     accepted = condense(
         cue,
@@ -395,19 +387,14 @@ def test_condense_accepts_a_shorter_candidate_that_keeps_digits_and_terms() -> N
     assert accepted.adjustments[-1].kind == "condense"
     assert (accepted.start_ms, accepted.end_ms) == (cue.start_ms, cue.end_ms)
 
-
-@pytest.mark.parametrize(
-    "candidate",
-    [
+    rejected = (
         "It costs forty dollars and Subsmith stays.",  # loses "42"
         "It costs 42 dollars and the company stays.",  # loses "Subsmith"
         DIGIT_TEXT,  # not shorter
         "   ",  # nothing left to show
-    ],
-)
-def test_condense_is_rejected_when_the_candidate_would_lose_text(candidate: str) -> None:
-    cue = draft(1, DIGIT_TEXT, DIGIT_WORDS)
-    assert condense(cue, candidate, glossary=("Subsmith",)) is None
+    )
+    for candidate in rejected:
+        assert condense(cue, candidate, glossary=("Subsmith",)) is None
 
 
 def test_fit_condenses_before_it_trims() -> None:
@@ -483,16 +470,6 @@ def test_fit_produces_no_overlap_and_a_positive_duration_for_every_cue() -> None
         assert earlier.end_ms <= later.start_ms
 
 
-def test_fit_keeps_untouched_cues_within_200_ms_of_their_words() -> None:
-    # This cue fits on arrival, so it carries no adjustment and must keep word edges.
-    source = segment(1, "You came early.", EARLY_WORDS)
-    result = fit_cues([source], {1: "You came early."}, POLICY)
-    cue = result.cues[0]
-    assert not cue.adjustments
-    assert abs(cue.start_ms - EARLY_WORDS[0].start_ms) <= 200
-    assert abs(cue.end_ms - EARLY_WORDS[-1].end_ms) <= 200
-
-
 def test_fit_numbers_cues_from_one_in_time_order() -> None:
     late = segment(
         20,
@@ -515,16 +492,11 @@ def shifted(words: tuple[Word, ...], delta_ms: int) -> tuple[Word, ...]:
     )
 
 
-def test_the_shipped_japanese_profile_carries_its_clause_marks_in_the_cue_policy() -> None:
-    japanese = REGISTRY.profile("ja")
-    policy = CuePolicy(**japanese.cue.model_dump())
+def test_clause_marks_come_from_the_target_profile_with_a_script_neutral_default() -> None:
+    japanese = CuePolicy(**REGISTRY.profile("ja").cue.model_dump())
+    assert japanese.clause_marks == ("、", "。", "！", "？")  # noqa: RUF001 - Japanese marks
 
-    assert policy.clause_marks == ("、", "。", "！", "？")  # noqa: RUF001 - Japanese marks
-
-
-def test_a_target_without_its_own_clause_marks_uses_the_script_neutral_default() -> None:
     english = CuePolicy(**REGISTRY.profile("en").cue.model_dump())
-
     assert POLICY.clause_marks == (",", ";", ":", ".", "!", "?", "…")
     assert english.clause_marks == POLICY.clause_marks
 
@@ -544,30 +516,30 @@ def test_an_english_cue_does_not_offer_a_full_width_mark_as_a_clause_boundary() 
     assert all(item.text[boundary].isspace() for _, boundary in candidates)
 
 
-@pytest.mark.parametrize("mark", ["、", "。", "！", "？"])  # noqa: RUF001 - Japanese marks
-def test_a_long_japanese_cue_splits_at_a_japanese_clause_mark(mark: str) -> None:
+def test_a_long_japanese_cue_splits_at_a_japanese_clause_mark() -> None:
     japanese = CuePolicy(**REGISTRY.profile("ja").cue.model_dump())
-    text = f"今日はとても良い天気ですね{mark}それでは一緒に公園へ行きましょう{mark}"
-    cues_words = (
-        word("今日は", 0, 400),
-        word("とても", 420, 800),
-        word("良い", 820, 1200),
-        word("天気", 1220, 1600),
-        word("ですね", 1620, 2000),
-        word("それでは", 2420, 4000),
-        word("一緒に", 4020, 4800),
-        word("公園へ", 4820, 5800),
-        word("行き", 5820, 7000),
-        word("ましょう", 7020, 7800),
-    )
-    source = segment(1, "source", cues_words)
-    result = fit_cues([source], {1: text}, japanese)
+    for mark in ("、", "。", "！", "？"):  # noqa: RUF001 - Japanese marks
+        text = f"今日はとても良い天気ですね{mark}それでは一緒に公園へ行きましょう{mark}"
+        cues_words = (
+            word("今日は", 0, 400),
+            word("とても", 420, 800),
+            word("良い", 820, 1200),
+            word("天気", 1220, 1600),
+            word("ですね", 1620, 2000),
+            word("それでは", 2420, 4000),
+            word("一緒に", 4020, 4800),
+            word("公園へ", 4820, 5800),
+            word("行き", 5820, 7000),
+            word("ましょう", 7020, 7800),
+        )
+        source = segment(1, "source", cues_words)
+        result = fit_cues([source], {1: text}, japanese)
 
-    assert len(result.cues) == 2
-    assert all(cue.duration_ms <= japanese.max_duration_ms for cue in result.cues)
-    assert [line for cue in result.cues for line in cue.lines] == [
-        f"今日はとても良い天気ですね{mark}",
-        f"それでは一緒に公園へ行きましょう{mark}",
-    ]
-    assert [adjustment.kind for adjustment in result.adjustments] == ["split"]
-    assert result.adjustments[0].cue_id == result.cues[0].id
+        assert len(result.cues) == 2
+        assert all(cue.duration_ms <= japanese.max_duration_ms for cue in result.cues)
+        assert [line for cue in result.cues for line in cue.lines] == [
+            f"今日はとても良い天気ですね{mark}",
+            f"それでは一緒に公園へ行きましょう{mark}",
+        ]
+        assert [adjustment.kind for adjustment in result.adjustments] == ["split"]
+        assert result.adjustments[0].cue_id == result.cues[0].id

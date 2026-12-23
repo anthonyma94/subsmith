@@ -80,69 +80,71 @@ def test_a_japanese_target_skips_a_video_whose_sidecar_or_track_names_the_langua
     assert decide(video, [japanese], probe=make_probe(make_stream(language="jpn"))).skip
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        "Movie.en.srt",  # the two-letter code, .srt
-        "Movie.eng.srt",  # the three-letter alias
-        "Movie.en-US.srt",  # a region on a target without one
-        "Movie.eng.forced.srt",  # a qualifier before the extension
-        "Movie.en.sdh.srt",
-        "Movie.en.default.srt",
-        "Movie.en.cc.srt",
-        "Movie.en.ass",  # .ass is a sidecar too
-        "Movie.English.srt",  # the profile's name
-    ],
-)
-def test_each_accepted_sidecar_style_satisfies_the_target(tmp_path: Path, name: str) -> None:
+def test_each_accepted_sidecar_style_satisfies_the_target(tmp_path: Path) -> None:
     """the marker between the video stem and the extension is read."""
-    video = make_video(tmp_path)
-    (tmp_path / name).write_bytes(b"")
+    for index, name in enumerate(
+        [
+            "Movie.en.srt",  # the two-letter code, .srt
+            "Movie.eng.srt",  # the three-letter alias
+            "Movie.en-US.srt",  # a region on a target without one
+            "Movie.eng.forced.srt",  # a qualifier before the extension
+            "Movie.en.sdh.srt",
+            "Movie.en.default.srt",
+            "Movie.en.cc.srt",
+            "Movie.en.ass",  # .ass is a sidecar too
+            "Movie.English.srt",  # the profile's name
+        ]
+    ):
+        case = tmp_path / f"case{index}"
+        case.mkdir()
+        video = make_video(case)
+        (case / name).write_bytes(b"")
 
-    decision = decide(video, [EN])
+        decision = decide(video, [EN])
 
-    assert decision.skip
-    assert decision.missing == ()
-    assert isinstance(decision, Decision)
+        assert decision.skip
+        assert decision.missing == ()
+        assert isinstance(decision, Decision)
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        "Movie.ko.srt",  # another language
-        "Movie.srt",  # no marker at all
-        "Movie.en.vtt",  # not a subtitle sidecar extension
-        "Movie.2020.en.srt",  # only the first token is the marker, and 2020 names no language
-        "Movie.en.Extended.srt",  # a trailing token that is not a qualifier
-        "Other.en.srt",  # another video's sidecar
-        "Movie.en.srt.bak",  # an editor's backup
-    ],
-)
-def test_a_sidecar_that_does_not_name_the_target_leaves_it_missing(
-    tmp_path: Path, name: str
-) -> None:
+def test_a_sidecar_that_does_not_name_the_target_leaves_it_missing(tmp_path: Path) -> None:
     """recognition is bounded to the accepted names, not a substring search."""
-    video = make_video(tmp_path)
-    (tmp_path / name).write_bytes(b"")
+    for index, name in enumerate(
+        [
+            "Movie.ko.srt",  # another language
+            "Movie.srt",  # no marker at all
+            "Movie.en.vtt",  # not a subtitle sidecar extension
+            "Movie.2020.en.srt",  # only the first token is the marker, and 2020 names no language
+            "Movie.en.Extended.srt",  # a trailing token that is not a qualifier
+            "Other.en.srt",  # another video's sidecar
+            "Movie.en.srt.bak",  # an editor's backup
+        ]
+    ):
+        case = tmp_path / f"case{index}"
+        case.mkdir()
+        video = make_video(case)
+        (case / name).write_bytes(b"")
 
-    decision = decide(video, [EN])
+        decision = decide(video, [EN])
 
-    assert not decision.skip
-    assert decision.missing == (EN,)
+        assert not decision.skip
+        assert decision.missing == (EN,)
 
 
-@pytest.mark.parametrize("folder", ["Subs", "Subtitles"])
-def test_a_sidecar_in_a_subtitle_folder_satisfies_the_target(tmp_path: Path, folder: str) -> None:
+def test_a_sidecar_in_a_subtitle_folder_satisfies_the_target(tmp_path: Path) -> None:
     """the same names inside Subs/ or Subtitles/ count."""
-    video = make_video(tmp_path)
-    (tmp_path / folder).mkdir()
-    sidecar = tmp_path / folder / "Movie.eng.srt"
-    sidecar.write_bytes(b"")
+    for folder in ("Subs", "Subtitles"):
+        case = tmp_path / folder
+        case.mkdir()
+        video = make_video(case)
+        (case / folder).mkdir()
+        sidecar = case / folder / "Movie.eng.srt"
+        sidecar.write_bytes(b"")
 
-    decision = decide(video, [EN])
+        decision = decide(video, [EN])
 
-    assert decision.skip
-    assert str(sidecar) in decision.lines()[0]
+        assert decision.skip
+        assert str(sidecar) in decision.lines()[0]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
@@ -163,25 +165,20 @@ def test_an_unreadable_subtitle_folder_is_a_miss_and_the_track_still_decides(
     assert decision.lines() == (f'skip {video} en: embedded stream 3: language="eng" -> en',)
 
 
-@pytest.mark.parametrize(
-    ("field", "stream"),
-    [
+def test_an_embedded_track_satisfies_from_each_field_in_turn(tmp_path: Path) -> None:
+    """the IETF tag, the language element and the title all resolve."""
+    video = make_video(tmp_path)
+    for field, stream in (
         ("language_ietf", make_stream(language_ietf="en")),
         ("language", make_stream(language="eng")),
         ("title", make_stream(title="English")),
-    ],
-)
-def test_an_embedded_track_satisfies_from_each_field_in_turn(
-    tmp_path: Path, field: str, stream: Stream
-) -> None:
-    """the IETF tag, the language element and the title all resolve."""
-    video = make_video(tmp_path)
-    value = getattr(stream, field)
+    ):
+        value = getattr(stream, field)
 
-    decision = decide(video, [EN], probe=make_probe(stream))
+        decision = decide(video, [EN], probe=make_probe(stream))
 
-    assert decision.skip
-    assert decision.lines() == (f'skip {video} en: embedded stream 3: {field}="{value}" -> en',)
+        assert decision.skip
+        assert decision.lines() == (f'skip {video} en: embedded stream 3: {field}="{value}" -> en',)
 
 
 def test_a_bitmap_track_still_satisfies_the_target(tmp_path: Path) -> None:
@@ -201,23 +198,20 @@ def test_a_bitmap_track_still_satisfies_the_target(tmp_path: Path) -> None:
     assert decision.missing == ()
 
 
-@pytest.mark.parametrize(
-    "stream",
-    [
+def test_an_untagged_unresolved_or_flagged_track_does_not_satisfy(tmp_path: Path) -> None:
+    """guessing is a silent skip and a flag refuses the whole track."""
+    video = make_video(tmp_path)
+    for stream in (
         make_stream(),  # untagged: no field at all
         make_stream(language="und"),  # undecided
         make_stream(title="Klingon"),  # a name no profile claims
-    ],
-    ids=["untagged", "und", "unresolved-title"],
-)
-def test_an_untagged_or_unresolved_track_does_not_satisfy(tmp_path: Path, stream: Stream) -> None:
-    """guessing is a silent skip, so unknown never counts."""
-    video = make_video(tmp_path)
+        make_stream(language="eng", forced=True),
+        make_stream(language="eng", commentary=True),
+    ):
+        decision = decide(video, [EN], probe=make_probe(stream))
 
-    decision = decide(video, [EN], probe=make_probe(stream))
-
-    assert not decision.skip
-    assert decision.missing == (EN,)
+        assert not decision.skip
+        assert decision.missing == (EN,)
 
 
 def test_a_bare_language_against_a_regional_target_is_a_near_miss(tmp_path: Path) -> None:
@@ -237,62 +231,36 @@ def test_a_bare_language_against_a_regional_target_is_a_near_miss(tmp_path: Path
     assert near.evidence.raw == "por"
 
 
-@pytest.mark.parametrize(
-    "stream",
-    [
-        make_stream(language="eng", forced=True),
-        make_stream(language="eng", commentary=True),
-    ],
-    ids=["forced", "commentary"],
-)
-def test_a_flagged_track_does_not_satisfy(tmp_path: Path, stream: Stream) -> None:
-    """a flag on the stream refuses it whatever its language says."""
+def test_a_title_that_names_part_of_the_dialogue_refuses_the_whole_track(tmp_path: Path) -> None:
+    """the language element still matches, but the title says it is not the dialogue."""
     video = make_video(tmp_path)
-
-    decision = decide(video, [EN], probe=make_probe(stream))
-
-    assert not decision.skip
-    assert decision.missing == (EN,)
-
-
-@pytest.mark.parametrize(
-    "title",
-    [
+    for title in (
         "English (Forced)",
         "English Commentary",
         "English (Commentary)",
-    ],
-)
-def test_a_title_that_names_part_of_the_dialogue_refuses_the_whole_track(
-    tmp_path: Path, title: str
-) -> None:
-    """the language element still matches, but the title says it is not the dialogue."""
+    ):
+        stream = make_stream(language="eng", title=title)
+
+        decision = decide(video, [EN], probe=make_probe(stream))
+
+        assert not decision.skip
+        assert decision.missing == (EN,)
+
+
+def test_an_sdh_or_cc_title_satisfies_the_target(tmp_path: Path) -> None:
+    """SDH and CC are the whole dialogue and do count."""
     video = make_video(tmp_path)
-    stream = make_stream(language="eng", title=title)
-
-    decision = decide(video, [EN], probe=make_probe(stream))
-
-    assert not decision.skip
-    assert decision.missing == (EN,)
-
-
-@pytest.mark.parametrize(
-    "title",
-    [
+    for title in (
         "English SDH",
         "English (SDH)",
         "English (CC)",
-    ],
-)
-def test_an_sdh_or_cc_title_satisfies_the_target(tmp_path: Path, title: str) -> None:
-    """SDH and CC are the whole dialogue and do count."""
-    video = make_video(tmp_path)
-    stream = make_stream(title=title)
+    ):
+        stream = make_stream(title=title)
 
-    decision = decide(video, [EN], probe=make_probe(stream))
+        decision = decide(video, [EN], probe=make_probe(stream))
 
-    assert decision.skip
-    assert decision.missing == ()
+        assert decision.skip
+        assert decision.missing == ()
 
 
 def test_every_skip_line_names_the_raw_value_and_its_interpretation(tmp_path: Path) -> None:

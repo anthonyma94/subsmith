@@ -2,28 +2,131 @@ name: check
 
 on:
   pull_request:
-  push:
-    branches: [main]
+  schedule:
+    # One full run a week on main covers slow and packaging jobs between releases and
+    # refreshes the default-branch model cache.
+    - cron: "0 4 * * 1"
   workflow_call:
+    inputs:
+      full:
+        description: "Run every slow and packaging job (used by a release tag)."
+        required: false
+        type: boolean
+        default: false
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      packaging: ${{ steps.filter.outputs.packaging }}
+      slow: ${{ steps.filter.outputs.slow }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: filter
+        shell: bash
+        run: |
+          packaging=false
+          slow=false
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            base="${{ github.event.pull_request.base.sha }}"
+            files=$(git diff --name-only "$base...HEAD")
+            while IFS= read -r file; do
+              [ -z "$file" ] && continue
+              case "$file" in
+                packaging/*|Dockerfile.*|flake.nix|flake.lock|pyproject.toml|uv.lock|models.lock|.github/workflows/*|src/subsmith/__init__.py)
+                  packaging=true
+                  ;;
+              esac
+              case "$file" in
+                src/subsmith/pipeline/*|src/subsmith/onscreen/*|src/subsmith/languages/*|src/subsmith/models.py|src/subsmith/model_lock.py|scripts/fetch_models.sh|models.toml|models.lock|tests/pipeline/test_e2e.py|tests/pipeline/test_ingest.py|tests/onscreen/test_onnx_engine.py|.github/workflows/check.yml)
+                  slow=true
+                  ;;
+              esac
+            done <<< "$files"
+          fi
+          echo "packaging=$packaging" >> "$GITHUB_OUTPUT"
+          echo "slow=$slow" >> "$GITHUB_OUTPUT"
+
+  hygiene:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: report test inventory and duplication
+        run: python3 scripts/test_hygiene.py
+
   check:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+      QT_QPA_PLATFORM: offscreen
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
-      # These five packages pull ffmpeg's dependency tree: 88 new packages and 8
-      # upgrades, about 97 MB from Canonical's mirror. A 12 minute cap turned a
-      # mirror slowing to under 1 Mbit/s into a failed run, so the cap sits above
-      # the slow case and each attempt resumes the partial download.
-      - name: install media, speech and Qt runtime libraries
-        if: runner.os == 'Linux'
+      - name: install dev tools and the project
+        shell: bash
+        run: uv sync --frozen --python 3.14 --extra dev
+      - name: make check
+        shell: bash
+        env:
+          PYTEST_JUNITXML: .pytest-junit.xml
+        run: |
+          if [ -x .venv/bin/python ]; then bin=.venv/bin; else bin=.venv/Scripts; fi
+          PATH="$PWD/$bin:$PATH" bash scripts/check.sh
+      - name: upload pytest timings
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-junit-${{ matrix.os }}
+          path: .pytest-junit.xml
+          if-no-files-found: ignore
+
+  integration:
+    runs-on: ubuntu-latest
+    env:
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: install ffmpeg for the child-process tests
+        timeout-minutes: 25
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt_opts=(-o Acquire::Retries=5 -o Acquire::http::Timeout=30)
+          sudo apt-get update "${apt_opts[@]}"
+          sudo apt-get install -y --no-install-recommends "${apt_opts[@]}" ffmpeg
+          dpkg-query -W ffmpeg
+      - name: install dev tools and the project
+        shell: bash
+        run: uv sync --frozen --python 3.14 --extra dev
+      - name: run integration tests
+        shell: bash
+        run: PATH="$PWD/.venv/bin:$PATH" bash scripts/check.sh --integration
+
+  slow:
+    needs: changes
+    if: ${{ inputs.full || github.event_name == 'schedule' || needs.changes.outputs.slow == 'true' }}
+    runs-on: ubuntu-latest
+    env:
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: install media and speech tools
         timeout-minutes: 25
         env:
           DEBIAN_FRONTEND: noninteractive
@@ -33,7 +136,7 @@ jobs:
           installed=0
           for attempt in 1 2 3; do
             if sudo apt-get install -y --no-install-recommends "${apt_opts[@]}" \
-                ffmpeg espeak-ng libegl1 libgl1 libxkbcommon0; then
+                ffmpeg espeak-ng; then
               installed=1
               break
             fi
@@ -44,54 +147,38 @@ jobs:
             echo "apt-get install failed on all 3 attempts" >&2
             exit 1
           fi
-          dpkg-query -W ffmpeg espeak-ng libegl1 libgl1 libxkbcommon0
-      - name: install media tools and make
-        if: runner.os == 'Windows'
-        timeout-minutes: 25
-        run: choco install ffmpeg make -y --no-progress
+          dpkg-query -W ffmpeg espeak-ng
       - name: install dev tools and the project
         shell: bash
-        run: |
-          uv venv --python 3.14
-          VIRTUAL_ENV=.venv uv pip install ruff mypy pytest
-          VIRTUAL_ENV=.venv uv pip install -e '.[dev]'
-      # The weights are restored from the default branch's cache and saved only
-      # there: a pull request cache is scoped to its own merge ref, so a 3 GB
-      # entry saved by a PR helps nobody else and fills the 10 GB repository
-      # limit after three of them. The slow run is Linux only.
+        run: uv sync --frozen --python 3.14 --extra dev
+      # The weights are restored from the default branch's cache and saved only by the
+      # weekly scheduled run on main. A pull request cache is scoped to its own merge
+      # ref, so a 3 GB entry saved by a PR helps nobody else and fills the repository
+      # limit after three of them.
       - name: restore the speech models
         id: models
-        if: runner.os == 'Linux'
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/huggingface/hub
           key: hf-faster-whisper-tiny-large-v3-v1
       - name: provision the speech models for the slow tests
-        if: runner.os == 'Linux' && steps.models.outputs.cache-hit != 'true'
+        if: steps.models.outputs.cache-hit != 'true'
         timeout-minutes: 20
         run: |
           .venv/bin/python -c "from huggingface_hub import snapshot_download as d; d('Systran/faster-whisper-tiny'); d('Systran/faster-whisper-large-v3')"
       - name: save the speech models
-        if: github.ref == 'refs/heads/main' && runner.os == 'Linux' && steps.models.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.models.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/huggingface/hub
           key: hf-faster-whisper-tiny-large-v3-v1
-      - name: make check
-        shell: bash
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: |
-          if [ -x .venv/bin/python ]; then bin=.venv/bin; else bin=.venv/Scripts; fi
-          PATH="$PWD/$bin:$PATH" make check
       - name: slow end-to-end test on CPU
-        if: runner.os == 'Linux'
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: PATH="$PWD/.venv/bin:$PATH" pytest -q -m slow tests
+        shell: bash
+        run: PATH="$PWD/.venv/bin:$PATH" bash scripts/check.sh --slow
 
   images:
-    needs: check
+    needs: [changes, check]
+    if: ${{ inputs.full || github.event_name == 'schedule' || needs.changes.outputs.packaging == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -99,7 +186,8 @@ jobs:
         run: packaging/image_smoke.sh
 
   desktop-archive:
-    needs: check
+    needs: [changes, check]
+    if: ${{ inputs.full || github.event_name == 'schedule' || needs.changes.outputs.packaging == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -112,9 +200,7 @@ jobs:
           enable-cache: true
       - name: install the project and PyInstaller
         shell: bash
-        run: |
-          uv venv --python 3.14
-          VIRTUAL_ENV=.venv uv pip install -e '.[dev]' pyinstaller
+        run: uv sync --frozen --python 3.14 --extra dev
       - name: build and smoke the desktop archive
         shell: bash
         env:
