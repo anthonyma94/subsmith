@@ -142,6 +142,28 @@ uv sync --frozen --python 3.14 --no-editable
 On Windows, the installed executable is `.venv\Scripts\subsmith-cli.exe`. `uv.lock` is
 the lockfile for the Python environment, used by CI, contributors and the Nix flake.
 
+### Shell completion
+
+`subsmith-cli completion <shell>` prints a self-contained completion script for `bash`,
+`zsh` or `fish` that completes the verbs, each verb's options and the `settings` and
+`models` subcommands. Source it in your shell configuration:
+
+```bash
+# bash
+source <(subsmith-cli completion bash)
+
+# zsh
+source <(subsmith-cli completion zsh)
+
+# fish
+subsmith-cli completion fish | source
+```
+
+Or write it once where your shell reads completions:
+`~/.local/share/bash-completion/completions/subsmith-cli` for bash,
+`${fpath[1]}/_subsmith-cli` for zsh, and
+`~/.config/fish/completions/subsmith-cli.fish` for fish.
+
 ### Development shell (Nix)
 
 The flake also exposes a development shell with Python 3.14, ffmpeg, espeak-ng, the Qt

@@ -21,6 +21,7 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 
 from subsmith import __version__
+from subsmith.cli.commands import COMMANDS, GLOBAL_OPTIONS, missing_verb_message
 from subsmith.languages.profile import LanguageProfile
 from subsmith.languages.profiles import REGISTRY, LanguageRegistry
 from subsmith.model_lock import Fetcher
@@ -33,23 +34,37 @@ TranslatorFactory = Callable[[LanguageProfile], Translator]
 
 
 def _strip_global_flags(arguments: Sequence[str]) -> tuple[list[str], str | None]:
-    """Take `--home` and `--verbose` before the verb, as the command line specifies."""
+    """Take the global flags before the verb, as the option table specifies."""
     remaining = list(arguments)
     home: str | None = None
+    by_flag = {option.flag: option for option in GLOBAL_OPTIONS}
     index = 0
     while index < len(remaining):
         argument = remaining[index]
-        if argument == "--home":
-            if index + 1 >= len(remaining):
-                raise ValueError("--home requires a directory")
-            home = remaining[index + 1]
-            index += 2
-            continue
-        if argument.startswith("--home="):
-            home = argument.split("=", 1)[1]
+        option = by_flag.get(argument)
+        if option is not None:
+            if option.terminal:
+                break
+            if option.takes_value:
+                if index + 1 >= len(remaining):
+                    raise ValueError(f"{option.flag} requires a directory")
+                if option.flag == "--home":
+                    home = remaining[index + 1]
+                index += 2
+                continue
             index += 1
             continue
-        if argument == "--verbose":
+        inline = next(
+            (
+                item
+                for item in GLOBAL_OPTIONS
+                if item.takes_value and argument.startswith(item.flag + "=")
+            ),
+            None,
+        )
+        if inline is not None:
+            if inline.flag == "--home":
+                home = argument.split("=", 1)[1]
             index += 1
             continue
         break
@@ -88,66 +103,25 @@ def main(
             return 2
     layout = paths if paths is not None else app_paths()
     verb = arguments[:1]
-    if verb == ["settings"]:
-        from subsmith.cli.settings import main as settings_main
-
-        return settings_main(arguments[1:], paths=layout, environ=environ)
-    if verb == ["models"]:
-        from subsmith.models_cli import main as models_main
-
-        return models_main(arguments[1:], fetcher=fetcher, paths=paths)
-    if verb == ["languages"]:
-        from subsmith.cli.languages import main as languages_main
-
-        return languages_main(arguments[1:], registry=registry)
-    if verb == ["inspect"]:
-        from subsmith.cli.inspect import main as inspect_main
-
-        return inspect_main(arguments[1:])
-    if verb == ["probe"]:
-        from subsmith.cli.probe import main as probe_main
-
-        return probe_main(
-            arguments[1:],
-            paths=layout,
-            environ=environ,
-            runner=runner,
-            registry=registry,
-        )
-    if verb == ["status"]:
-        from subsmith.cli.status import main as status_main
-
-        return status_main(arguments[1:], paths=layout, environ=environ)
-    if verb == ["run"]:
-        from subsmith.cli.run import main as run_main
-
-        return run_main(
-            arguments[1:],
-            paths=layout,
-            environ=environ,
-            transcriber=transcriber,
-            translator_for=translator_for,
-            nominator=nominator,
-            runner=runner,
-            onscreen=onscreen,
-            registry=registry,
-            detector=detector,
-        )
-    if verb == ["watch"]:
-        from subsmith.cli.watch import main as watch_main
-
-        return watch_main(
-            arguments[1:],
-            paths=layout,
-            environ=environ,
-            registry=registry,
-        )
-    print(
-        "subsmith-cli: name a verb: run, watch, settings, models, languages, probe, inspect"
-        " or status",
-        file=sys.stderr,
-    )
-    return 2
+    command = next((item for item in COMMANDS if verb == [item.name]), None)
+    if command is None:
+        print(missing_verb_message(), file=sys.stderr)
+        return 2
+    module = command.loader()
+    seams: dict[str, object] = {
+        "paths": layout,
+        "environ": environ,
+        "transcriber": transcriber,
+        "translator_for": translator_for,
+        "nominator": nominator,
+        "runner": runner,
+        "onscreen": onscreen,
+        "fetcher": fetcher,
+        "registry": registry,
+        "detector": detector,
+    }
+    handler: Callable[..., int] = module.main
+    return handler(arguments[1:], **{name: seams[name] for name in command.seams})
 
 
 __all__ = ["main"]

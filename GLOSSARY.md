@@ -122,6 +122,18 @@ code is refused by name, and two profiles that resolve to one language are refus
 Where: `src/subsmith/languages/profile.py`, `src/subsmith/languages/profiles/__init__.py`,
 `src/subsmith/languages/iso639.py`
 
+## completion
+
+The CLI verb that prints a shell completion script for bash, zsh or fish:
+`subsmith-cli completion bash` writes a self-contained script that completes the verbs,
+each verb's options and the `settings` and `models` subcommands, and completes file paths
+for positional arguments and the path options the parsers declare. The verb list comes
+from the command table and the flags come from each verb's own argparse parser, so the
+script cannot drift from the command line. An unknown shell exits 2 naming bash, zsh and
+fish.
+
+Where: `src/subsmith/cli/completion.py`, `src/subsmith/cli/commands.py`
+
 ## condense
 
 The fit stage passing exactly one cue's text to a hook that asks a model for a shorter

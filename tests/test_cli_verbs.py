@@ -480,6 +480,8 @@ else:
 
 for name in (
     "subsmith.cli",
+    "subsmith.cli.commands",
+    "subsmith.cli.completion",
     "subsmith.cli.run",
     "subsmith.cli.settings",
     "subsmith.cli.probe",
