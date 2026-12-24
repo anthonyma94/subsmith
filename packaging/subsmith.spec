@@ -3,8 +3,9 @@
 
 Built onedir, never onefile: onefile unpacks to a temporary directory on every launch, and
 watch spawns one child per job, so that cost would be paid per file. The bundle carries
-ffmpeg and ffprobe from SUBSMITH_FFMPEG_DIR (default packaging/ffmpeg/bin) and excludes
-every Qt module, because v1 has no window.
+ffmpeg and ffprobe from SUBSMITH_FFMPEG_DIR (default packaging/ffmpeg/bin), excludes
+every Qt module, because v1 has no window, and bundles the package's `__init__.py` so the
+Nix flake reads the release's version from the archive.
 """
 
 import importlib.util
@@ -36,6 +37,7 @@ a = Analysis(
     binaries=ffmpeg_binaries,
     datas=[
         (str(ROOT / "models.lock"), "subsmith"),
+        (str(ROOT / "src" / "subsmith" / "__init__.py"), "subsmith"),
         (str(FASTER_WHISPER_ASSETS), "faster_whisper/assets"),
     ],
     hiddenimports=[],

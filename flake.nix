@@ -3,6 +3,12 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    # The released Linux archive is the package source, so `nix flake update` moves the
+    # package to the next GitHub release without editing this file.
+    subsmithRelease = {
+      url = "https://github.com/anthonyma94/subsmith/releases/latest/download/subsmith-linux-x64.tar.gz";
+      flake = false;
+    };
     pyproject-nix = {
       url = "github:pyproject-nix/pyproject.nix";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -24,6 +30,7 @@
     {
       self,
       nixpkgs,
+      subsmithRelease,
       pyproject-nix,
       uv2nix,
       pyproject-build-systems,
@@ -34,6 +41,19 @@
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
 
       workspace = uv2nix.lib.workspace.loadWorkspace { workspaceRoot = ./.; };
+
+      # The release archive carries the package's __init__.py, so the version follows the
+      # locked release. Archives released before that file was bundled fall back to the
+      # version of the first release.
+      versionFile = "${subsmithRelease}/_internal/subsmith/__init__.py";
+      version =
+        if builtins.pathExists versionFile then
+          lib.head (
+            builtins.match ''.*"([^"]+)".*''
+              (lib.findFirst (line: lib.hasPrefix "__version__" line) "" (lib.splitString "\n" (builtins.readFile versionFile)))
+          )
+        else
+          "0.1.0";
 
       pythonSetFor =
         pkgs:
@@ -96,18 +116,42 @@
       packageFor =
         pkgs:
         let
-          pythonSet = pythonSetFor pkgs;
-          venv = pythonSet.mkVirtualEnv "subsmith-env" workspace.deps.default;
-          subsmith = ((pkgs.callPackage pyproject-nix.build.util { }).mkApplication {
-            inherit venv;
-            package = pythonSet.subsmith;
-          }).overrideAttrs (old: {
-            nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.makeWrapper ];
-            postInstall = ''
-              wrapProgram $out/bin/subsmith-cli \
-                --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.ffmpeg ]}
+          glibc = pkgs.glibc;
+          subsmith = pkgs.stdenvNoCC.mkDerivation {
+            pname = "subsmith";
+            inherit version;
+            src = subsmithRelease;
+            nativeBuildInputs = [
+              pkgs.makeWrapper
+              pkgs.patchelf
+            ];
+            dontStrip = true;
+            installPhase = ''
+              runHook preInstall
+              mkdir -p $out/libexec/subsmith $out/libexec/subsmith/bin
+              cp -r _internal subsmith-cli $out/libexec/subsmith/
+              chmod -R u+w $out/libexec/subsmith
+              # The Ubuntu-built executables name the system loader; point them at nix glibc
+              # and let the libraries bundled beside each one win the lookup.
+              patchelf --set-interpreter ${glibc.out}/lib64/ld-linux-x86-64.so.2 \
+                --set-rpath '$ORIGIN/_internal:${glibc.out}/lib' \
+                $out/libexec/subsmith/subsmith-cli
+              for binary in _internal/ffmpeg _internal/ffprobe; do
+                patchelf --set-interpreter ${glibc.out}/lib64/ld-linux-x86-64.so.2 \
+                  --set-rpath '$ORIGIN:${glibc.out}/lib' \
+                  $out/libexec/subsmith/$binary
+              done
+              # The CLI calls ffmpeg and ffprobe by name; the archive ships its own
+              # decode-only ffmpeg, and this PATH directory holds only those two.
+              ln -s ../_internal/ffmpeg $out/libexec/subsmith/bin/ffmpeg
+              ln -s ../_internal/ffprobe $out/libexec/subsmith/bin/ffprobe
+              runHook postInstall
             '';
-          });
+            postFixup = ''
+              makeWrapper $out/libexec/subsmith/subsmith-cli $out/bin/subsmith-cli \
+                --prefix PATH : $out/libexec/subsmith/bin
+            '';
+          };
         in
         {
           default = subsmith;
