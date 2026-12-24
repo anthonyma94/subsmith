@@ -200,8 +200,16 @@ def test_nix_build_produces_a_binary_that_starts_and_reports_its_version(
 @pytest.mark.parametrize(
     ("configuration", "library", "message"),
     [
-        ("configuration: --disable-gpl --disable-libx264 --disable-libx265", None, ""),
-        ("configuration: --disable-gpl --enable-libx264", None, "libx264"),
+        (
+            "configuration: --disable-gpl --disable-libx264 --disable-libx265 --enable-libdav1d",
+            None,
+            "",
+        ),
+        (
+            "configuration: --disable-gpl --enable-libx264 --enable-libdav1d",
+            None,
+            "libx264",
+        ),
     ],
 )
 def test_ffmpeg_bundle_verifier_rejects_gpl_flags_and_gpl_only_libraries(
@@ -225,6 +233,27 @@ def test_ffmpeg_bundle_verifier_rejects_gpl_flags_and_gpl_only_libraries(
         module["verify_bundle"](bundle, ffmpeg, configuration=configuration)
 
 
+def test_ffmpeg_bundle_verifier_refuses_a_build_without_the_software_av1_decoder(
+    tmp_path: Path,
+) -> None:
+    """FFmpeg's in-tree av1 decoder is hardware-only; without dav1d no still decodes."""
+    module = verify_module()
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    ffmpeg = bundle / "ffmpeg"
+    ffmpeg.write_bytes(b"fake")
+
+    with pytest.raises(module["FfmpegViolation"], match=re.escape("--enable-libdav1d")):
+        module["verify_bundle"](
+            bundle,
+            ffmpeg,
+            configuration=(
+                "configuration: --disable-gpl --disable-version3 --disable-nonfree"
+                " --disable-libx264 --disable-libx265"
+            ),
+        )
+
+
 PYAV_WHEEL_CODECS = ("libx264-3d1f6fe9.so.165", "libx265-8033038c.so.217")
 PYAV_WINDOWS_WHEEL_CODECS = (
     "libx264-165-fa4704cd96c1cfad651b35f85fcc2ee4.dll",
@@ -232,7 +261,7 @@ PYAV_WINDOWS_WHEEL_CODECS = (
 )
 CLEAN_CONFIGURATION = (
     "configuration: --disable-gpl --disable-version3 --disable-nonfree"
-    " --disable-libx264 --disable-libx265"
+    " --disable-libx264 --disable-libx265 --enable-libdav1d"
 )
 
 
