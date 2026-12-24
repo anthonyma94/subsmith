@@ -443,14 +443,22 @@ def child_argv(
     targets: Sequence[str],
     *,
     home: Path | None = None,
+    frozen: bool | None = None,
 ) -> list[str]:
     """The command one job child runs: `run --job <job.json> --target <tag>...`.
 
     `--home` comes before the verb because the child is another process and must read the
-    same settings file as the parent; the verb runs through `subsmith.cli.__main__`, which
-    is what makes `-m subsmith.cli` executable.
+    same settings file as the parent. An installed build runs the verb through
+    `subsmith.cli.__main__` with `-m subsmith.cli`; a frozen build is its own executable and
+    takes the verb directly, because `-m` would reach `main()` as an unknown verb. `frozen`
+    defaults to `sys.frozen` (set by PyInstaller) and is injectable for tests, so both modes
+    are decided here and cannot drift.
     """
-    argv = [sys.executable, "-m", "subsmith.cli"]
+    if frozen is None:
+        frozen = bool(getattr(sys, "frozen", False))
+    argv = [sys.executable]
+    if not frozen:
+        argv.extend(["-m", "subsmith.cli"])
     if home is not None:
         argv.extend(["--home", str(home)])
     argv.extend(["run", "--job", str(job_path)])

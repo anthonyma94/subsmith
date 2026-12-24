@@ -1303,6 +1303,57 @@ def test_the_default_burned_in_checker_builds_the_target_ocr_and_skips_on_covera
 # --- the real child command: runnable entry point, parent home, real observer defaults ----
 
 
+@pytest.mark.parametrize(
+    ("frozen", "home", "expected_prefix"),
+    [
+        (True, None, [sys.executable]),
+        (True, Path("/home/somebody"), [sys.executable, "--home", "/home/somebody"]),
+        (False, None, [sys.executable, "-m", "subsmith.cli"]),
+        (
+            False,
+            Path("/home/somebody"),
+            [sys.executable, "-m", "subsmith.cli", "--home", "/home/somebody"],
+        ),
+    ],
+)
+def test_the_child_argv_matrix_keeps_the_verb_direct_for_a_frozen_build(
+    tmp_path: Path, frozen: bool, home: Path | None, expected_prefix: list[str]
+) -> None:
+    """A frozen exe takes the verb directly; `-m subsmith.cli` only works installed."""
+    job = tmp_path / "job.json"
+
+    argv = child_argv(job, ["en"], home=home, frozen=frozen)
+
+    assert argv == [*expected_prefix, "run", "--job", str(job), "--target", "en"]
+    if frozen:
+        assert "-m" not in argv
+
+
+def test_the_frozen_trigger_defaults_to_sys_frozen_and_reaches_the_spawned_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no flag injected, `sys.frozen` (set by PyInstaller) drops `-m` from the argv."""
+    root = tmp_path / "tv"
+    root.mkdir()
+    write_video(root / "show.mkv")
+    paths, settings = write_home(tmp_path, include=root)
+    launcher = RecordingLauncher([0])
+    job = tmp_path / "job.json"
+    assert child_argv(job, ["en"], frozen=False)[1:3] == ["-m", "subsmith.cli"]
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    loop = build_loop(paths, settings, root, launcher=launcher)
+    code = run_loop(loop, iterations=8)
+
+    assert code == 0
+    assert child_argv(job, ["en"]) == [sys.executable, "run", "--job", str(job), "--target", "en"]
+    argv = launcher.argvs[0]
+    assert argv[0] == sys.executable
+    assert argv[argv.index("run") : argv.index("run") + 2] == ["run", "--job"]
+    assert "--home" in argv
+    assert "-m" not in argv
+
+
 @pytest.mark.integration
 def test_the_child_command_is_runnable_and_reads_the_parent_home(tmp_path: Path) -> None:
     home = tmp_path / "home"
