@@ -372,8 +372,20 @@ def verify_bundled_vad_asset(binary: Path) -> None:
         raise AssertionError(f"the archive does not carry the Silero VAD asset at {asset}")
 
 
+def verify_bundled_version_file(binary: Path) -> str:
+    """The Nix package reads the release's version from the bundled package file."""
+    version_file = binary.parent / CONTENTS_DIRECTORY / "subsmith" / "__init__.py"
+    if not version_file.is_file():
+        raise AssertionError(f"the archive does not carry the version file at {version_file}")
+    for line in version_file.read_text(encoding="utf-8").splitlines():
+        if line.startswith("__version__"):
+            return line.split('"')[1]
+    raise AssertionError(f"{version_file} names no __version__")
+
+
 def smoke(binary: Path, work: Path) -> None:
     verify_bundled_vad_asset(binary)
+    bundled_version = verify_bundled_version_file(binary)
     stubs = work / "ffmpeg-bin"
     env, config_root = artifact_environment(work, stubs)
     video, job_file = write_fixture(work)
@@ -381,7 +393,7 @@ def smoke(binary: Path, work: Path) -> None:
     version = subprocess.run(
         [str(binary), "--version"], env=env, capture_output=True, text=True, check=False
     )
-    if version.returncode != 0 or not version.stdout.startswith("subsmith-cli "):
+    if version.returncode != 0 or version.stdout.strip() != f"subsmith-cli {bundled_version}":
         raise AssertionError(f"--version failed: {version.stdout!r} {version.stderr!r}")
 
     run([str(binary), "settings", "init"], env=env, cwd=work)

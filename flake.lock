@@ -67,7 +67,21 @@
         "nixpkgs": "nixpkgs",
         "pyproject-build-systems": "pyproject-build-systems",
         "pyproject-nix": "pyproject-nix",
+        "subsmithRelease": "subsmithRelease",
         "uv2nix": "uv2nix"
+      }
+    },
+    "subsmithRelease": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798086711,
+        "narHash": "sha256-z92atAet/Zg+H1XxjDxtDiz/LjO8byOrssGZnB1m3uE=",
+        "type": "tarball",
+        "url": "https://github.com/anthonyma94/subsmith/releases/latest/download/subsmith-linux-x64.tar.gz"
+      },
+      "original": {
+        "type": "tarball",
+        "url": "https://github.com/anthonyma94/subsmith/releases/latest/download/subsmith-linux-x64.tar.gz"
       }
     },
     "uv2nix": {

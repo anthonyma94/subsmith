@@ -1,7 +1,8 @@
 """Packaging: the desktop archive, the Nix package and the two container images.
 
-The archive is a PyInstaller onedir tree carrying a decode-only ffmpeg; the Nix flake wraps
-the same package; both images build from one base stage and differ only in the CUDA wheels.
+The archive is a PyInstaller onedir tree carrying a decode-only ffmpeg; the Nix flake
+installs the latest release archive; both images build from one base stage and differ only
+in the CUDA wheels.
 The CLI behaviour a packaged build promises (`--version`, `settings init` then `settings
 check` under `--home`) is run for real; container runtime contracts are checked by the CI
 image smoke script rather than by asserting Dockerfile text here.
@@ -160,7 +161,11 @@ def test_desktop_archive_runs_the_extracted_binary_with_no_python_installed() ->
 def test_nix_build_produces_a_binary_that_starts_and_reports_its_version(
     tmp_path: Path,
 ) -> None:
-    """Run `nix build` on the flake, then start its binary from outside the source tree."""
+    """Run `nix build` on the flake and start its binary from outside the source tree.
+
+    The package is the locked release archive, not the working tree, so the printed
+    version is a released semver rather than necessarily this tree's literal.
+    """
     nix = shutil.which("nix")
     if nix is None:
         pytest.skip("nix is not installed")
@@ -189,7 +194,7 @@ def test_nix_build_produces_a_binary_that_starts_and_reports_its_version(
         check=False,
     )
     assert version.returncode == 0, version.stderr
-    assert version.stdout.strip() == f"subsmith-cli {__version__}"
+    assert re.fullmatch(r"subsmith-cli \d+\.\d+\.\d+", version.stdout.strip()), version.stdout
 
 
 @pytest.mark.parametrize(

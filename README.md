@@ -96,8 +96,9 @@ recognition runs on the CPU with one warning.
 ### Nix flake
 
 The flake exposes the package as `packages.default` and a NixOS module
-`nixosModules.default`. Follow the system's nixpkgs so the package builds against the same
-evaluation as the rest of the system:
+`nixosModules.default`. The package installs the Linux archive from the latest GitHub
+release, so it carries the same bundled decoder and Python runtime as the download. Follow
+the system's nixpkgs:
 
 ```nix
 {
@@ -123,7 +124,8 @@ evaluation as the rest of the system:
 ```
 
 `programs.subsmith.package` overrides the package, for example to use a build from another
-flake input. `nix build github:anthonyma94/subsmith` builds the package for
+flake input. The flake locks the release archive it installs; `nix flake update` relocks
+it to the latest release. `nix build github:anthonyma94/subsmith` builds the package for
 `x86_64-linux`, whose `bin/subsmith-cli` starts and prints its version.
 
 ### From source
