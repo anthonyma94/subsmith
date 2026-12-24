@@ -52,9 +52,6 @@ name = "plex"
 location = "same_dir"
 target_languages = ["en"]
 
-[paths]
-job_root = {job_root}
-
 [onscreen]
 engine = "off"
 
@@ -77,7 +74,6 @@ def write_home(
     home = tmp_path / "home"
     include_text = json.dumps(str(include)) if include is not None else ""
     text = SETTINGS.format(
-        job_root=json.dumps(str(tmp_path / "jobs")),
         include=include_text,
         events=events,
         interval=interval,
@@ -489,7 +485,7 @@ def test_a_cpu_fallback_warns_once_per_invocation_and_records_cpu_for_each_video
     assert err.splitlines() == [
         "subsmith-cli: warning: no usable CUDA runtime; transcribing on the CPU"
     ]
-    reports = sorted((tmp_path / "jobs").rglob("qa.json"))
+    reports = sorted((home / "data" / "jobs").rglob("qa.json"))
     assert len(reports) == 2
     devices = [json.loads(path.read_text(encoding="utf-8"))["device"] for path in reports]
     assert devices == ["cpu", "cpu"]
