@@ -14,7 +14,7 @@ import os
 from collections.abc import Sequence
 from http.client import IncompleteRead
 from pathlib import Path
-from typing import BinaryIO, cast
+from typing import Any, BinaryIO, cast
 
 import pytest
 
@@ -623,6 +623,35 @@ def test_fetch_whisper_returns_the_path_the_library_downloaded(
 
     assert subsmith.models.fetch_whisper("small") == tmp_path / "whisper-small"
     assert seen == ["small"]
+
+
+def test_fetch_whisper_reports_download_bytes_from_the_snapshot_meter(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    seen: list[tuple[str, int, int]] = []
+
+    def snapshot(repo_id: str, *, allow_patterns: list[str], tqdm_class: Any) -> str:
+        assert repo_id == "Systran/faster-whisper-tiny"
+        assert "model.bin" in allow_patterns
+        bar = tqdm_class(desc="model.bin", total=1000, initial=0, unit="B", unit_scale=True)
+        bar.update(250)
+        bar.update(250)
+        # The outer file counter is counted in files, not bytes, and is ignored.
+        outer = tqdm_class(desc="Fetching 4 files", total=4, initial=0, unit="it")
+        outer.update(1)
+        bar.close()
+        return str(tmp_path / "snapshot")
+
+    monkeypatch.setattr(subsmith.models, "configure_model_cache", lambda paths: paths.model_cache)
+
+    location = subsmith.models.fetch_whisper(
+        "Systran/faster-whisper-tiny",
+        progress=lambda name, done, total: seen.append((name, done, total)),
+        snapshot=snapshot,
+    )
+
+    assert location == tmp_path / "snapshot"
+    assert seen == [("model.bin", 250, 1000), ("model.bin", 500, 1000)]
 
 
 # --- the invariant the refactor exists for --------------------------------------------

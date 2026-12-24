@@ -24,7 +24,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from http.client import HTTPException
 from pathlib import Path
-from typing import BinaryIO
+from typing import Any, BinaryIO
 from urllib.request import urlopen
 
 from subsmith.languages.profile import LanguagePair
@@ -636,13 +636,117 @@ def whisper_status(model: str) -> Path | None:
         return None
 
 
-def fetch_whisper(model: str) -> Path:
-    """Download the whisper model into `HF_HOME`, which is `models/hf`."""
+# The files CTranslate2 reads from a whisper repository. faster-whisper's own download
+# fetches exactly these, so fetching them ourselves with a progress meter changes nothing
+# about what lands on disk.
+WHISPER_ALLOW_PATTERNS: tuple[str, ...] = (
+    "config.json",
+    "preprocessor_config.json",
+    "model.bin",
+    "tokenizer.json",
+    "vocabulary.*",
+)
+
+SnapshotDownload = Callable[..., str]
+
+
+def whisper_repo(model: str) -> str:
+    """The Hugging Face repository a whisper model name or id names, or ValueError."""
+    if re.match(r".*/.*", model):
+        return model
+    from faster_whisper.utils import _MODELS
+
+    repo_id = _MODELS.get(model)
+    if repo_id is None:
+        raise ValueError(f"invalid whisper model {model!r}")
+    return str(repo_id)
+
+
+def _progress_meter(progress: Progress | None) -> type:
+    """A tqdm-class stand-in that reports download bytes without drawing a bar.
+
+    huggingface_hub passes a tqdm class into `snapshot_download`; a class that is not its
+    own `tqdm` subclass is called directly, so this one receives `update` calls for the
+    byte counters (`unit == "B"`) and reports `(description, done, total)` while rendering
+    nothing. The outer `Fetching N files` counter is counted in files and is ignored.
+    """
+
+    class Meter:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            self.n = int(kwargs.get("initial") or 0)
+            self.total = int(kwargs.get("total") or 0)
+            self.unit = kwargs.get("unit")
+            self.desc = str(kwargs.get("desc") or "")
+            self.disable = True
+
+        def __enter__(self) -> Meter:
+            return self
+
+        def __exit__(self, *exc_info: object) -> None:
+            return None
+
+        def update(self, n: Any = 1) -> None:
+            self.n += int(n or 0)
+            if progress is not None and self.unit == "B" and self.total > 0:
+                progress(self.desc, min(self.n, self.total), self.total)
+
+        def update_transfer(self, n: Any = 1) -> None:
+            self.update(n)
+
+        def close(self) -> None:
+            return None
+
+        def refresh(self) -> None:
+            return None
+
+        def set_description(self, desc: str | None = None, refresh: bool = True) -> None:
+            self.desc = str(desc or self.desc)
+
+        def set_description_str(self, desc: str = "", refresh: bool = True) -> None:
+            self.set_description(desc, refresh)
+
+        def set_postfix_str(self, postfix: str, refresh: bool = False) -> None:
+            return None
+
+        def set_transfer_postfix_str(self, postfix: str, refresh: bool = False) -> None:
+            return None
+
+    return Meter
+
+
+def _snapshot_download(repo_id: str, **kwargs: Any) -> str:
+    from huggingface_hub import snapshot_download
+
+    return str(snapshot_download(repo_id, **kwargs))
+
+
+def fetch_whisper(
+    model: str,
+    *,
+    progress: Progress | None = None,
+    snapshot: SnapshotDownload | None = None,
+) -> Path:
+    """Download the whisper model into `HF_HOME`, which is `models/hf`.
+
+    With a `progress` callback the files are fetched through `snapshot_download` with a
+    byte meter, so a first run can show bytes against the file's size; without one the
+    library's own download is used unchanged. `snapshot` is the seam a test replaces so no
+    test reaches the network.
+    """
     from faster_whisper.utils import download_model
 
     configure_model_cache(app_paths())
     try:
-        return Path(download_model(model))
+        if progress is None and snapshot is None:
+            return Path(download_model(model))
+        repo_id = whisper_repo(model)
+        download = snapshot if snapshot is not None else _snapshot_download
+        location = download(
+            repo_id,
+            allow_patterns=list(WHISPER_ALLOW_PATTERNS),
+            tqdm_class=_progress_meter(progress),
+        )
+        return Path(str(location))
     except (OSError, ValueError) as exc:
         raise ModelError(f"cannot download the whisper model {model!r}: {exc}") from exc
 
@@ -653,6 +757,7 @@ __all__ = [
     "LOCK_PATH",
     "ROLES",
     "VARIANTS",
+    "WHISPER_ALLOW_PATTERNS",
     "FileStatus",
     "ModelError",
     "ModelFiles",
@@ -660,6 +765,7 @@ __all__ = [
     "ModelSpec",
     "Opener",
     "Progress",
+    "SnapshotDownload",
     "ensure_ocr",
     "fetch_whisper",
     "install",

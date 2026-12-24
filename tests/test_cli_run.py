@@ -218,7 +218,19 @@ def run_cli(
 
 
 def stages_of(out: str) -> list[str]:
-    return [line.split(":")[0] for line in out.splitlines() if line.endswith(": ok")]
+    """The step labels a piped run finished, in order.
+
+    A finished step is the only line that carries a `step/total 100%` tail; a throttled
+    running line carries a percent below 100 or `estimating`.
+    """
+    labels: list[str] = []
+    for line in out.splitlines():
+        if not line.startswith("subsmith-cli: ") or " 100% " not in line:
+            continue
+        body = line[len("subsmith-cli: ") :]
+        label, _, _rest = body.partition(": ")
+        labels.append(label)
+    return labels
 
 
 def synthetic_profile(tag: str, name: str) -> LanguageProfile:
@@ -348,12 +360,13 @@ def test_the_event_stream_names_each_stage_once_in_order(
     assert stages_of(out) == [
         "probe",
         "extract",
-        "transcribe",
+        "transcribe 1/2",
         "glossary",
+        "transcribe 2/2",
         "onscreen",
-        "translate",
-        "fit",
-        "write",
+        "translate en",
+        "fit en",
+        "write en",
     ]
 
 
@@ -446,9 +459,10 @@ def test_three_targets_transcribe_once_and_write_one_deliverable_set_each(
     assert len(transcriber.calls) == len(single.calls)
     assert [call.pass_index for call in transcriber.calls] == [PASS_ONE, PASS_TWO]
     stages = stages_of(out)
-    assert stages.count("transcribe") == 1
+    assert stages.count("transcribe 1/2") == 1
+    assert stages.count("transcribe 2/2") == 1
     for stage in ("translate", "fit", "write"):
-        assert stages.count(stage) == 3, stage
+        assert sum(1 for label in stages if label.startswith(f"{stage} ")) == 3, stage
     for tag in ("en", "de", "fr"):
         assert (video.parent / f"input.{tag}.srt").is_file(), tag
         assert (video.parent / f"input.{tag}.ass").is_file(), tag
@@ -478,27 +492,36 @@ def test_json_streams_one_json_object_per_line_on_stdout_and_human_text_on_stder
     assert lines
     events = [json.loads(line) for line in lines]
     assert all(isinstance(event, dict) for event in events)
-    assert [event for event in events if event["event"] == "stage"] == [
-        {"event": "stage", "stage": stage, "status": "ok"}
-        for stage in (
-            "probe",
-            "extract",
-            "transcribe",
-            "glossary",
-            "translate",
-            "fit",
-            "write",
+    stage_events = [event for event in events if event["event"] == "stage"]
+    assert [
+        (event["stage"], event["status"], event["step"], event["total"]) for event in stage_events
+    ] == [
+        (stage, "ok", index, 8)
+        for index, stage in enumerate(
+            (
+                "probe",
+                "extract",
+                "transcribe 1/2",
+                "glossary",
+                "transcribe 2/2",
+                "translate",
+                "fit",
+                "write",
+            ),
+            start=1,
         )
     ]
+    assert all(event["fraction"] == 1.0 and event["eta_ms"] == 0 for event in stage_events)
+    assert all(event["target"] == "en" for event in stage_events if event["stage"] == "translate")
     assert [event["path"] for event in events if event["event"] == "wrote"] == [
         str(video.parent / "input.en.srt"),
         str(video.parent / "input.en.ass"),
     ]
     assert sum(1 for event in events if event["event"] == "wrote") == 2
     # The human rendering still exists, on stderr only.
-    assert "probe: ok" in err
+    assert "subsmith-cli: probe: 1/8 100%" in err
     assert f"wrote {video.parent / 'input.en.srt'}" in err
-    assert "probe: ok" not in out
+    assert "subsmith-cli: probe: 1/8 100%" not in out
 
 
 def test_json_keeps_the_model_install_lines_off_stdout(
@@ -741,14 +764,15 @@ def test_a_second_run_on_the_same_job_directory_skips_completed_stages(
     assert stages_of(first_out) == [
         "probe",
         "extract",
-        "transcribe",
+        "transcribe 1/2",
         "glossary",
-        "translate",
-        "fit",
-        "write",
+        "transcribe 2/2",
+        "translate en",
+        "fit en",
+        "write en",
     ]
     assert second_code == 0, second_err
-    assert stages_of(second_out) == ["write"]
+    assert stages_of(second_out) == ["write en"]
     assert transcriber.calls == []
     assert (video.parent / "input.en.srt").is_file()
 
@@ -1162,7 +1186,7 @@ def test_a_terminal_run_answering_yes_generates_despite_the_embedded_track(
     assert code == 0, err
     assert prompts and "embedded stream 2" in prompts[0]
     assert (tmp_path / "input.en.srt").is_file()
-    assert "probe: ok" in out
+    assert "subsmith-cli: probe: 1/9 100%" in out
     assert not any(line.startswith("skip ") for line in out.splitlines())
 
 
@@ -1237,12 +1261,13 @@ def test_regenerate_runs_the_usual_workflow_without_asking(
         assert stages_of(out) == [
             "probe",
             "extract",
-            "transcribe",
+            "transcribe 1/2",
             "glossary",
+            "transcribe 2/2",
             "onscreen",
-            "translate",
-            "fit",
-            "write",
+            "translate en",
+            "fit en",
+            "write en",
         ]
         assert any(call[0] == "ffmpeg" for call in runner.calls)
 
@@ -1399,6 +1424,56 @@ def test_a_run_that_drops_interpreter_spans_prints_one_line_naming_them(
             "reason": "not the declared source language",
         }
     ]
+
+
+# --- global verbosity flags on a run ----------------------------------------------------
+
+
+def test_quiet_prints_only_the_written_paths(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+
+    code = main(
+        ["--home", str(home), "--quiet", "run", str(video), "--source", "ko"],
+        transcriber=FakeTranscriber(),
+        runner=FakeMediaRunner(),
+        translator_for=lambda target: FakeTranslator(),
+        onscreen=OnscreenStage(engine=EngineName.OFF),
+    )
+    captured = capsys.readouterr()
+
+    assert code == 0, captured.err
+    assert captured.out.splitlines() == [
+        f"wrote {video.parent / 'input.en.srt'}",
+        f"wrote {video.parent / 'input.en.ass'}",
+    ]
+    assert captured.err == ""
+
+
+def test_verbose_adds_a_per_step_timing_line_for_each_finished_step(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def ignore(level: object = None) -> None:
+        return None
+
+    monkeypatch.setattr("subsmith.cli.log.configure_third_party", ignore)
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+
+    code = main(
+        ["--home", str(home), "--verbose", "run", str(video), "--source", "ko"],
+        transcriber=FakeTranscriber(),
+        runner=FakeMediaRunner(),
+        translator_for=lambda target: FakeTranslator(),
+        onscreen=OnscreenStage(engine=EngineName.OFF),
+    )
+    captured = capsys.readouterr()
+
+    assert code == 0, captured.err
+    assert "subsmith-cli: step 1/9 probe:" in captured.err
+    assert "subsmith-cli: step 9/9 write en:" in captured.err
 
 
 def test_a_json_run_emits_one_dropped_event_and_keeps_the_human_line_on_stderr(

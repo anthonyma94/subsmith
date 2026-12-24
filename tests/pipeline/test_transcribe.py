@@ -292,3 +292,38 @@ def test_detect_language_reads_the_first_thirty_seconds_and_reports_none_when_un
         FakeModel([], language=""), samples=RecordingSamples(160_000)
     )
     assert unnamed.detect_language(Path("audio.wav"), SpeechRun(0, 5_000)) is None
+
+
+def test_progress_reports_each_segments_end_against_the_media_duration() -> None:
+    seen: list[tuple[int, int]] = []
+    segments, _model = transcribe_once(
+        [
+            raw_segment(0.5, 1.5, " hello", (" hello", 0.5, 1.4)),
+            raw_segment(2.0, 4.0, " there", (" there", 2.0, 3.9)),
+        ],
+        on_progress=lambda current, total: seen.append((current, total)),
+    )
+
+    assert len(segments) == 2
+    # FakeModel reports a 30 s media duration; each segment reports its end against it.
+    assert seen == [(1500, 30_000), (4000, 30_000)]
+
+
+def test_a_local_model_directory_is_opened_without_fetching_weights(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    model = FakeModel([raw_segment(0.5, 1.5, " hello", (" hello", 0.5, 1.4))])
+    factory = Factory(model)
+    model_dir = tmp_path / "whisper-tiny"
+    model_dir.mkdir()
+
+    def refuse_download(*args: Any, **kwargs: Any) -> Path:
+        raise AssertionError("a local model directory must not be downloaded")
+
+    monkeypatch.setattr("subsmith.pipeline.transcribe._model_class", lambda: factory)
+    monkeypatch.setattr("subsmith.models.fetch_whisper", refuse_download)
+    transcriber = FasterWhisperTranscriber(str(model_dir), device="cpu")
+
+    transcriber.transcribe(Path("audio.wav"), language="en")
+
+    assert factory.created[0][0] == str(model_dir)

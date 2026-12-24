@@ -166,8 +166,12 @@ is what the VS Code direnv extension uses to find the interpreter and tools.
 
 ## Usage
 
-Every command is a verb after `subsmith-cli`. `--home <dir>` before the verb moves
-config, data and state under one directory; `--version` prints the version.
+Every command is a verb after `subsmith-cli`. `subsmith-cli help` and `subsmith-cli --help`
+(or `-h`) print one top-level page with every verb, the global flags, an example per common
+workflow and the exit codes; `subsmith-cli help <verb>` prints that verb's help. `--home
+<dir>` before the verb moves config, data and state under one directory; `--verbose` adds
+third-party logs and per-step timings; `--quiet` keeps errors and final paths only;
+`--version` prints the version.
 
 ### Write and check the settings file
 
@@ -202,6 +206,13 @@ The job keeps its working files in a job directory under `paths.job_root` (`~/su
 by default): `probe.json` and `audio.wav`, `segments.json` and `glossary.tsv`,
 `translated.json`, `cues.json`, and the report `qa.json`. These are job state; only the
 `.srt` and `.ass` files are deliverables.
+
+A run shows step progress: the current step and step count, percent for that step and a
+per-step ETA once that step has a measurement. On a terminal one line updates in place; when
+stdout is piped or `--json` is set, it prints one line per finished step and throttled lines
+for long steps. A stage with no measured source (such as the single-call glossary step)
+shows elapsed and `estimating` instead of a percent. `--json` stage events carry `stage`,
+`step`, `total`, `fraction` and `eta_ms`.
 
 Flags that change one run:
 

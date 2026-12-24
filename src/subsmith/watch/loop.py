@@ -33,7 +33,7 @@ from typing import Any, Protocol
 from subsmith.languages.profile import LanguageProfile
 from subsmith.models import ModelError
 from subsmith.onscreen.frames import FfmpegFrameSource
-from subsmith.onscreen.onnx_engine import OnnxOcrEngine
+from subsmith.onscreen.onnx_engine import DEFAULT_LOGGER_SEVERITY, OnnxOcrEngine
 from subsmith.paths import AppPaths, new_job_id, resolve_user_path
 from subsmith.pipeline.ingest import IngestError
 from subsmith.pipeline.output import write_json
@@ -499,10 +499,12 @@ class WatchLoop:
         stop_grace_s: float = 2.0,
         warn: Callable[[str], None] | None = None,
         emit: Callable[[str], None] | None = None,
+        logger_severity: int = DEFAULT_LOGGER_SEVERITY,
     ) -> None:
         self._settings = settings
         self._include = tuple(include)
         self._paths = paths
+        self._logger_severity = logger_severity
         self._source = source
         self._targets = tuple(targets)
         self._launcher: JobLauncher = launcher or SubprocessJobLauncher()
@@ -552,7 +554,10 @@ class WatchLoop:
         engine = self._ocr_engines.get(key)
         if engine is None:
             engine = OnnxOcrEngine.for_language(
-                key, directory=self._paths.models, allow_download=False
+                key,
+                directory=self._paths.models,
+                allow_download=False,
+                logger_severity=self._logger_severity,
             )
             self._ocr_engines[key] = engine
         return engine

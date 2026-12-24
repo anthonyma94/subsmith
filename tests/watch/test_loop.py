@@ -1266,8 +1266,13 @@ def test_the_default_burned_in_checker_builds_the_target_ocr_and_skips_on_covera
     class FakeOcr:
         @staticmethod
         def for_language(
-            language: str, *, directory: Path | None = None, allow_download: bool = True
+            language: str,
+            *,
+            directory: Path | None = None,
+            allow_download: bool = True,
+            logger_severity: int = 3,
         ) -> FakeEngine:
+            del logger_severity
             engines.append((language, directory, allow_download))
             return FakeEngine()
 

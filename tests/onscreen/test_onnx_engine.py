@@ -6,8 +6,11 @@ touches the network and needs no model on disk. The two `slow` tests read the co
 fixture frame only when the Korean pair is installed.
 """
 
+import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from types import ModuleType
+from typing import Any
 
 import numpy as np
 import pytest
@@ -19,6 +22,7 @@ from subsmith.onscreen.onnx_engine import (
     CUDA_PROVIDER,
     InferenceSession,
     OnnxOcrEngine,
+    set_logger_severity,
 )
 from subsmith.onscreen.types import Frame
 from tests.onscreen.fixtures import FIXTURES, load_ppm
@@ -86,6 +90,50 @@ def engine_with(
 
 
 # --- which provider ran, and what QA says about it ------------------------------------
+
+
+def test_the_logger_severity_is_set_before_either_session_opens(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    det = tmp_path / "det.onnx"
+    rec = tmp_path / "rec.onnx"
+    config = tmp_path / "rec.yml"
+    det.write_bytes(b"stub det model")
+    rec.write_bytes(b"stub rec model")
+    config.write_text(CONFIG, encoding="utf-8")
+    calls: list[object] = []
+
+    def open_session(path: Path, providers: Sequence[str]) -> InferenceSession:
+        calls.append("session")
+        return ZeroDetSession(providers)
+
+    monkeypatch.setattr("subsmith.onscreen.onnx_engine._open_session", open_session)
+    monkeypatch.setattr(
+        "subsmith.onscreen.onnx_engine.set_logger_severity",
+        lambda severity: calls.append(severity),
+    )
+
+    OnnxOcrEngine(
+        det,
+        rec,
+        config,
+        available_providers=(CPU_PROVIDER,),
+        logger_severity=2,
+    )
+
+    assert calls == [2, "session", "session"]
+
+
+def test_set_logger_severity_calls_onnxruntime(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[int] = []
+    fake = ModuleType("onnxruntime")
+    fake_module: Any = fake
+    fake_module.set_default_logger_severity = calls.append
+    monkeypatch.setitem(sys.modules, "onnxruntime", fake)
+
+    set_logger_severity(3)
+
+    assert calls == [3]
 
 
 def test_the_engine_reports_cuda_when_a_cuda_session_loads(tmp_path: Path) -> None:

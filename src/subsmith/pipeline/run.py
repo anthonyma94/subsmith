@@ -116,6 +116,27 @@ DELIVERABLE_FORMATS: tuple[str, ...] = ("srt", "ass")
 StageCallback = Callable[[str, str], None]
 
 
+@dataclass(frozen=True, slots=True)
+class StageProgress:
+    """How far a running stage is, in whatever units that stage measures.
+
+    `current`/`total` are comparable only within one stage (transcription milliseconds
+    against the media duration, on-screen frames against the sample count, translation
+    chunks against the planned count, download bytes against the file's size). `total` at
+    or below zero means the source could not say, and `pass_index` names which recognition
+    pass reported.
+    """
+
+    stage: str
+    current: int
+    total: int
+    pass_index: int = 0
+    target: str = ""
+
+
+ProgressSink = Callable[[StageProgress], None]
+
+
 class RunError(RuntimeError):
     """A job cannot produce a subtitle file a person should receive."""
 
@@ -292,6 +313,39 @@ def _read_working_glossary(path: Path) -> tuple[Glossary | None, str]:
         return None, str(error)
 
 
+def _transcribe_progress(
+    sink: ProgressSink | None, pass_index: int
+) -> Callable[[int, int], None] | None:
+    """Forward one recognition pass's progress with its pass number attached."""
+    if sink is None:
+        return None
+
+    def report(current: int, total: int) -> None:
+        sink(
+            StageProgress(
+                stage="transcribe",
+                current=current,
+                total=total,
+                pass_index=pass_index,
+            )
+        )
+
+    return report
+
+
+def _progress_callback(
+    sink: ProgressSink | None, stage: str, target: str = ""
+) -> Callable[[int, int], None] | None:
+    """Adapt a `(current, total)` stage callback to the run's progress sink."""
+    if sink is None:
+        return None
+
+    def report(current: int, total: int) -> None:
+        sink(StageProgress(stage=stage, current=current, total=total, target=target))
+
+    return report
+
+
 def _head(
     job: JobConfig,
     *,
@@ -305,6 +359,7 @@ def _head(
     reading: MediaReading | None = None,
     detector: LanguageDetector | None = None,
     language_tag_for: Callable[[str], str | None] | None = None,
+    on_progress: ProgressSink | None = None,
 ) -> _Head:
     """Probe, extract, recognize twice, build the glossary and read the picture: once."""
     job_dir = job.job_dir
@@ -365,7 +420,14 @@ def _head(
         spans: tuple[SpeechRun, ...] | None = None
         if detector is not None:
             runs = tuple(detector.speech_runs(ingested.audio.path))
-            tokens = tuple(detector.detect_language(ingested.audio.path, run) for run in runs)
+            tokens = tuple(
+                detector.detect_language(
+                    ingested.audio.path,
+                    run,
+                    on_progress=_transcribe_progress(on_progress, PASS_ONE),
+                )
+                for run in runs
+            )
             try:
                 interpretation = interpret_runs(
                     runs,
@@ -382,7 +444,11 @@ def _head(
                 spans = interpretation.kept
         first_pass = tuple(
             transcriber.transcribe(
-                ingested.audio.path, language=language, pass_index=PASS_ONE, spans=spans
+                ingested.audio.path,
+                language=language,
+                pass_index=PASS_ONE,
+                spans=spans,
+                on_progress=_transcribe_progress(on_progress, PASS_ONE),
             )
         )
         if not first_pass:
@@ -423,6 +489,7 @@ def _head(
                 hotwords=glossary.hotwords,
                 pass_index=PASS_TWO,
                 spans=spans,
+                on_progress=_transcribe_progress(on_progress, PASS_TWO),
             )
         )
         segments, disagreements = merge_passes(first_pass, second_pass)
@@ -453,6 +520,7 @@ def _head(
             engine=onscreen.engine,
             ocr=onscreen.ocr,
             frames=onscreen.frames,
+            on_progress=_progress_callback(on_progress, "onscreen"),
         )
         report("onscreen")
 
@@ -503,6 +571,7 @@ def _tail(
     on_stage: StageCallback | None,
     work_dir: Path,
     deliverables: Deliverables,
+    on_progress: ProgressSink | None = None,
 ) -> RunResult:
     """Translate, fit and write one target, into its own working directory."""
     report = _reporter(on_stage)
@@ -543,6 +612,7 @@ def _tail(
                 output_path=work_dir / TRANSLATED_FILENAME,
                 context=job.context,
                 glossary=head.glossary.pairs,
+                on_progress=_progress_callback(on_progress, "translate", str(pair.target.tag)),
             )
             report("translate")
         else:
@@ -676,6 +746,7 @@ def run_targets(
     reading: MediaReading | None = None,
     detector: LanguageDetector | None = None,
     language_tag_for: Callable[[str], str | None] | None = None,
+    on_progress: ProgressSink | None = None,
 ) -> RunSet:
     """Run recognition once and translate, fit and write once per target.
 
@@ -728,6 +799,7 @@ def run_targets(
                 reading=reading,
                 detector=detector,
                 language_tag_for=language_tag_for,
+                on_progress=on_progress,
             )
             shared = len(pairs) > 1
             results: list[RunResult] = []
@@ -752,6 +824,7 @@ def run_targets(
                     on_stage=on_stage,
                     work_dir=job.job_dir / tag if shared else job.job_dir,
                     deliverables=deliverables or Deliverables(job.input_path.parent),
+                    on_progress=on_progress,
                 )
                 results.append(result)
                 if on_target is not None:
@@ -789,6 +862,7 @@ def run_job(
     reading: MediaReading | None = None,
     detector: LanguageDetector | None = None,
     language_tag_for: Callable[[str], str | None] | None = None,
+    on_progress: ProgressSink | None = None,
 ) -> RunResult:
     """Run one job into its own directory, refusing a second live run.
 
@@ -820,6 +894,7 @@ def run_job(
                 reading=reading,
                 detector=detector,
                 language_tag_for=language_tag_for,
+                on_progress=on_progress,
             )
             return _tail(
                 head,
@@ -831,6 +906,7 @@ def run_job(
                 on_stage=on_stage,
                 work_dir=job.job_dir,
                 deliverables=Deliverables(job.input_path.parent, ("srt",)),
+                on_progress=on_progress,
             )
     except JobLockedError as error:
         raise JobHeldError(str(error)) from error
@@ -847,6 +923,7 @@ __all__ = [
     "RunResult",
     "RunSet",
     "StageCallback",
+    "StageProgress",
     "merge_passes",
     "run_job",
     "run_targets",

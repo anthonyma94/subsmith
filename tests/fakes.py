@@ -118,7 +118,13 @@ class FakeLanguageDetector:
         self.run_calls.append(Path(audio_path))
         return [detection.run for detection in self._detections]
 
-    def detect_language(self, audio_path: Path, run: SpeechRun) -> str | None:
+    def detect_language(
+        self,
+        audio_path: Path,
+        run: SpeechRun,
+        *,
+        on_progress: ProgressCallback | None = None,
+    ) -> str | None:
         self.detect_calls.append((Path(audio_path), run))
         for detection in self._detections:
             if detection.run == run:

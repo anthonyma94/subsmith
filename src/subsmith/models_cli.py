@@ -225,6 +225,7 @@ def main(
     paths: AppPaths | None = None,
 ) -> int:
     """Run one models subcommand; a refusal is exit 1, a bad invocation exit 2."""
+    # argparse's `--help` exits 0 through SystemExit, which existing callers rely on.
     arguments = _parser().parse_args(list(sys.argv[1:] if argv is None else argv))
     resolved = paths if paths is not None else app_paths()
     configure_model_cache(resolved)

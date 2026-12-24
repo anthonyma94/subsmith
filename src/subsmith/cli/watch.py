@@ -14,6 +14,7 @@ import argparse
 import sys
 from collections.abc import Mapping, Sequence
 
+from subsmith.cli import log
 from subsmith.languages import LanguagePair, LanguageRegistry, ProfileError
 from subsmith.languages.profile import require_role_fragments
 from subsmith.languages.profiles import REGISTRY
@@ -72,6 +73,7 @@ def main(
             source=source,
             targets=targets,
             force=options.force,
+            logger_severity=log.onnx_severity(),
         )
         return loop.run(max_iterations=1 if options.once else None)
 

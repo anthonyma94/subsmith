@@ -133,8 +133,18 @@ class LanguageDetector(Protocol):
         """The speech runs in `audio_path`, on the audio timeline, in time order."""
         ...
 
-    def detect_language(self, audio_path: Path, run: SpeechRun) -> str | None:
-        """The recognizer's language token for one speech run, or None when it cannot say."""
+    def detect_language(
+        self,
+        audio_path: Path,
+        run: SpeechRun,
+        *,
+        on_progress: ProgressCallback | None = None,
+    ) -> str | None:
+        """The recognizer's language token for one speech run, or None when it cannot say.
+
+        `on_progress` reports a model download's bytes against the model's size when this
+        call is what loaded the model, so a first run can show that wait.
+        """
         ...
 
 

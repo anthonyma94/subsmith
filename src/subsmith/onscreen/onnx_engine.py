@@ -42,6 +42,17 @@ CPU_PROVIDER = "CPUExecutionProvider"
 CUDA_PROVIDER = "CUDAExecutionProvider"
 PROVIDER_NAMES = {"cpu": "cpu", "cuda": "cuda"}
 
+# onnxruntime's logger severity 3 is error: initializer warnings are silent at the default
+# verbosity, and `--verbose` passes 2 (warnings) so they are visible before sessions open.
+DEFAULT_LOGGER_SEVERITY = 3
+
+
+def set_logger_severity(severity: int) -> None:
+    """Set onnxruntime's logger severity before any inference session opens."""
+    import onnxruntime as ort
+
+    ort.set_default_logger_severity(severity)
+
 
 class InferenceSession(Protocol):
     """The slice of `onnxruntime.InferenceSession` this engine uses."""
@@ -96,6 +107,7 @@ class OnnxOcrEngine:
         rec_max_width: int = REC_MAX_WIDTH,
         available_providers: Sequence[str] | None = None,
         session_factory: SessionFactory | None = None,
+        logger_severity: int = DEFAULT_LOGGER_SEVERITY,
     ) -> None:
         self._rec_max_width = rec_max_width
         self._det_path = Path(det_model)
@@ -114,6 +126,10 @@ class OnnxOcrEngine:
             tuple(available_providers) if available_providers is not None else _runtime_providers()
         )
         provider, providers = plan_provider(available)
+        if session_factory is None:
+            # Silence onnxruntime's initializer warnings before either real session exists;
+            # the runtime emits them when the session parses the model.
+            set_logger_severity(logger_severity)
         try:
             self._det = factory(self._det_path, providers)
             self._rec = factory(self._rec_path, providers)
@@ -139,6 +155,7 @@ class OnnxOcrEngine:
         progress: Progress | None = None,
         available_providers: Sequence[str] | None = None,
         session_factory: SessionFactory | None = None,
+        logger_severity: int = DEFAULT_LOGGER_SEVERITY,
     ) -> OnnxOcrEngine:
         """The engine over one source language's models, fetching what is missing.
 
@@ -170,6 +187,7 @@ class OnnxOcrEngine:
             rec_max_width=width,
             available_providers=available_providers,
             session_factory=session_factory,
+            logger_severity=logger_severity,
         )
 
     @property
@@ -244,9 +262,11 @@ def _open_session(path: Path, providers: Sequence[str]) -> InferenceSession:
 __all__ = [
     "CPU_PROVIDER",
     "CUDA_PROVIDER",
+    "DEFAULT_LOGGER_SEVERITY",
     "Box",
     "InferenceSession",
     "OnnxOcrEngine",
     "SessionFactory",
     "plan_provider",
+    "set_logger_severity",
 ]
