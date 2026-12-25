@@ -8,7 +8,6 @@ without a card, explicit cuda, libraries already present and system libraries pr
 
 import hashlib
 import io
-import json
 import zipfile
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -75,9 +74,6 @@ format = "srt"
 name = "plex"
 location = "same_dir"
 target_languages = ["en"]
-
-[paths]
-job_root = {job_root}
 
 [onscreen]
 engine = "off"
@@ -644,9 +640,7 @@ def write_gpu_home(tmp_path: Path) -> Path:
     home = tmp_path / "home"
     settings = home / "config" / "settings.toml"
     settings.parent.mkdir(parents=True, exist_ok=True)
-    settings.write_text(
-        GPU_SETTINGS.format(job_root=json.dumps(str(tmp_path / "jobs"))), encoding="utf-8"
-    )
+    settings.write_text(GPU_SETTINGS, encoding="utf-8")
     return home
 
 
