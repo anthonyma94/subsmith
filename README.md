@@ -238,7 +238,10 @@ updates in place; when stdout is piped or `--json` is set, it prints one line pe
 step, phase change and throttled running line. A step with no measured source (such as the
 single-call glossary step) shows elapsed and `estimating` instead of a percent. `--json`
 stage events carry `stage`, `stage_id`, `pass`, `caption`, `phase`, `step`, `total`,
-`fraction`, `eta_ms` and `elapsed_ms`.
+`fraction`, `eta_ms` and `elapsed_ms`. A successful run ends with one line after its last
+`wrote` line, `subsmith-cli: finished in 2m14s`, giving the wall time of the whole
+invocation; `--quiet` drops that line, and `--json` emits a `finished` event with
+`elapsed_ms` on stdout while the human line goes to stderr.
 
 ### GPU transcription
 
