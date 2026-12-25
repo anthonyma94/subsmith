@@ -60,7 +60,6 @@ def test_the_settings_init_template_has_no_paths_table(
     assert code == 0, err
     text = (home / "config" / "settings.toml").read_text(encoding="utf-8")
     assert "[paths]" not in text
-    assert "job_root" not in text
 
 
 @pytest.mark.parametrize(
@@ -69,7 +68,7 @@ def test_the_settings_init_template_has_no_paths_table(
         pytest.param(
             '[translate]\nbase_url = "https://x.test/v1"\nmodel = "m"\n\n'
             '[paths]\njob_root = "~/subsmith"\n',
-            6,
+            5,
             id="table",
         ),
         pytest.param(
@@ -80,7 +79,7 @@ def test_the_settings_init_template_has_no_paths_table(
         ),
     ],
 )
-def test_settings_check_refuses_the_removed_job_root_key_naming_its_line(
+def test_settings_check_refuses_a_leftover_paths_table_naming_its_line(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     text: str,
@@ -90,10 +89,7 @@ def test_settings_check_refuses_the_removed_job_root_key_naming_its_line(
     write_settings(home, text)
     code, _, err = run_cli(["--home", str(home), "settings", "check"], capsys)
     assert code == 2
-    assert f":{line}: paths.job_root:" in err, err
-    assert "app data directory (<data>/jobs)" in err, err
-    assert "delete the [paths] line" in err, err
-    assert "Extra inputs are not permitted" not in err
+    assert f":{line}: paths: Extra inputs are not permitted" in err, err
 
 
 def test_settings_init_does_not_overwrite_an_existing_file(

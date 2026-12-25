@@ -73,22 +73,6 @@ class _Duplicate(NamedTuple):
     message: str
 
 
-class _Removed(NamedTuple):
-    """A key a later settings version dropped, refused where the file still sets it."""
-
-    location: tuple[str, ...]
-    key: str
-    message: str
-
-
-REMOVED_KEYS: dict[tuple[str, ...], str] = {
-    ("paths", "job_root"): (
-        "job directories now live under the app data directory (<data>/jobs);"
-        " delete the [paths] line"
-    ),
-}
-
-
 DEFAULT_SETTINGS = """\
 # subsmith settings. Written once by `subsmith-cli settings init`; edit it by hand.
 # A connection string may be a whole-value reference: {env:NAME} or {file:PATH}.
@@ -388,22 +372,19 @@ def load_settings(
 
     text = _settings_text(settings_path)
     duplicates = _duplicate_errors(text)
-    removed = _removed_key_errors(text)
     try:
         # Fields come from the TOML source, not constructor arguments.
         settings = Loaded()  # type: ignore[call-arg]
     except ValidationError as error:
-        raise SettingsError(
-            _format_error(settings_path, error, failures, duplicates, removed)
-        ) from error
+        raise SettingsError(_format_error(settings_path, error, failures, duplicates)) from error
     except UnicodeDecodeError as error:
         raise SettingsError(f"{settings_path}: not valid UTF-8: {error}") from error
     except tomllib.TOMLDecodeError as error:
         raise SettingsError(f"{settings_path}: {error}") from error
     except OSError as error:
         raise SettingsError(f"{settings_path}: {error}") from error
-    if failures or duplicates or removed:
-        raise SettingsError(_format_error(settings_path, None, failures, duplicates, removed))
+    if failures or duplicates:
+        raise SettingsError(_format_error(settings_path, None, failures, duplicates))
     return settings
 
 
@@ -499,21 +480,14 @@ def _format_error(
     error: ValidationError | None,
     failures: Sequence[ReferenceError] = (),
     duplicates: Sequence[_Duplicate] = (),
-    removed: Sequence[_Removed] = (),
 ) -> str:
-    """One line naming each duplicate, removed key, failed reference and bad value.
-
-    Each line carries its key and the line the file spells it on.
-    """
+    """One line naming each duplicate, failed reference and bad value, with its key and line."""
     text = _settings_text(path)
     messages: list[str] = []
     reported_keys: set[str] = set()
     for duplicate in duplicates:
         reported_keys.add(duplicate.key)
         messages.append(_message(path, text, duplicate.location, duplicate.key, duplicate.message))
-    for entry in removed:
-        reported_keys.add(entry.key)
-        messages.append(_message(path, text, entry.location, entry.key, entry.message))
     for failure in failures:
         location = (*failure.table, failure.key)
         key = _print_key(location)
@@ -527,13 +501,8 @@ def _format_error(
                 message = message[len("Value error, ") :]
             key = _print_key(reported)
             if key in reported_keys:
-                # The duplicate, removed key or failed reference is the cause; its field
-                # error names the same key and line.
-                continue
-            segments = tuple(_location_segments(reported))
-            if _removed_covers(segments, removed):
-                # The removed key's enclosing table is also unknown; the removed-key line
-                # is the one the person has to delete, so it is the only one reported.
+                # The duplicate or the failed reference is the cause; its field error names
+                # the same key and line.
                 continue
             messages.append(_message(path, text, reported, key, message))
     return "; ".join(messages)
@@ -602,28 +571,6 @@ def _duplicate_errors(text: str) -> list[_Duplicate]:
                 )
             )
     return duplicates
-
-
-def _removed_key_errors(text: str) -> list[_Removed]:
-    """Every key a later version dropped that the file still sets, with its line."""
-    if not text:
-        return []
-    try:
-        payload = tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
-        return []
-    found: list[_Removed] = []
-    for location, message in REMOVED_KEYS.items():
-        table = _table(payload, location[:-1])
-        if table is None or location[-1] not in table:
-            continue
-        found.append(_Removed(location=location, key=_print_key(location), message=message))
-    return found
-
-
-def _removed_covers(location: tuple[str, ...], removed: Sequence[_Removed]) -> bool:
-    """Whether a validation error is the removed key's own table reported as unknown."""
-    return any(location == entry.location[: len(location)] for entry in removed)
 
 
 def _case_variant_groups(
