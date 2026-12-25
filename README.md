@@ -40,7 +40,7 @@ installs from source on Python 3.14.
 
 Each tagged release attaches `subsmith-windows-x64.zip` for Windows x64 and
 `subsmith-linux-x64.tar.gz` for Linux x64. Both carry the `subsmith-cli` executable and a
-decode-only ffmpeg, so no Python installation is needed.
+decode-only ffmpeg with software AV1 decoding, so no Python installation is needed.
 
 Extract the archive and run the executable inside its `subsmith-cli` directory:
 

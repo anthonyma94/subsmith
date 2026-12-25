@@ -1,8 +1,11 @@
 """Check that a bundled ffmpeg is decode-only and the bundle adds no GPL-only library.
 
-The desktop archive only decodes and resamples audio, so the ffmpeg this project builds
-and bundles is an LGPL build with no x264, x265 or other GPL-only component. This check
-reads the binary's own configure line and refuses a GPL or non-free flag.
+The desktop archive decodes video stills and audio, so the ffmpeg this project builds
+and bundles is an LGPL build with no x264, x265 or other GPL-only component. Software AV1
+decoding is required for on-screen text: FFmpeg's in-tree `av1` decoder is hardware-only,
+so the build links the static dav1d (BSD-2-Clause) through `--enable-libdav1d`. This check
+reads the binary's own configure line, refuses a GPL or non-free flag, and refuses a build
+without `--enable-libdav1d`.
 
 The bundle also carries PyAV, the `av` wheel faster-whisper imports to decode audio. That
 wheel ships its own libavcodec with libx264 and libx265 as dependencies in its av.libs
@@ -31,6 +34,8 @@ FORBIDDEN_FLAGS: tuple[str, ...] = (
     "--enable-libx264",
     "--enable-libx265",
 )
+# Software AV1 decoding for sampled stills depends on this configure flag.
+REQUIRED_FLAGS: tuple[str, ...] = ("--enable-libdav1d",)
 FORBIDDEN_LIBRARY_PREFIXES: tuple[str, ...] = (
     "libx264",
     "libx265",
@@ -106,6 +111,11 @@ def verify_bundle(
     enabled = [flag for flag in FORBIDDEN_FLAGS if flag in config]
     if enabled:
         raise FfmpegViolation(f"bundled ffmpeg was built with {', '.join(enabled)}")
+    missing = [flag for flag in REQUIRED_FLAGS if flag not in config]
+    if missing:
+        raise FfmpegViolation(
+            f"bundled ffmpeg is missing {', '.join(missing)}; AV1 stills would not decode"
+        )
     wheel_copies = _wheel_library_copies(bundle)
     exempted: set[str] = set()
     for path in sorted(bundle.rglob("*")):
