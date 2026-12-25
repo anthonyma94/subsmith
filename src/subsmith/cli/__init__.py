@@ -15,7 +15,9 @@ off to that verb's own parser.
 
 The verbs are imported inside the dispatch so that the settings and model commands do not
 load the pipeline's heavy modules: a machine is provisioned and a file validated without
-importing a recogniser.
+importing a recogniser. For `run`, `watch` and `models` the layout is resolved and the
+Hugging Face cache (`HF_HOME`, `<data>/models/hf`) is set before third-party logging is
+configured, because the hub reads that variable once when it is first imported.
 """
 
 from __future__ import annotations
@@ -31,7 +33,7 @@ from subsmith.languages.profile import LanguageProfile
 from subsmith.languages.profiles import REGISTRY, LanguageRegistry
 from subsmith.model_lock import Fetcher
 from subsmith.onscreen.run import OnscreenStage
-from subsmith.paths import AppPaths, PathError, app_paths
+from subsmith.paths import AppPaths, PathError, app_paths, configure_model_cache
 from subsmith.pipeline.ingest import Runner
 from subsmith.pipeline.protocols import LanguageDetector, TermNominator, Transcriber, Translator
 
@@ -40,6 +42,32 @@ TranslatorFactory = Callable[[LanguageProfile], Translator]
 # The verbs that may import onnxruntime or the Hugging Face hub, so third-party logging is
 # configured for them at dispatch and stays untouched for the fast status verbs.
 THIRD_PARTY_VERBS: frozenset[str] = frozenset({"run", "watch", "models"})
+
+# A verb invocation asking for its own help loads no model and writes nothing.
+HELP_FLAGS: frozenset[str] = frozenset({"--help", "-h"})
+
+
+def _prepare_verb(
+    verb: str,
+    arguments: Sequence[str],
+    paths: AppPaths | None,
+    verbosity: Verbosity,
+) -> AppPaths | None:
+    """Resolve the layout, point the hub cache at `<data>/models/hf`, then configure logging.
+
+    `huggingface_hub` reads `HF_HOME` into its `constants` when the package is first
+    imported and ignores later changes, so for a verb that can load a model the cache has
+    to be set before `configure_third_party` imports the hub, and the same order runs for
+    `run`, `watch` and `models`. The resolved layout is handed to the verb, which is also
+    the `--home` layout a watch child passes on. A help request loads nothing and leaves
+    the data directory alone.
+    """
+    if verb not in THIRD_PARTY_VERBS or any(flag in HELP_FLAGS for flag in arguments):
+        return paths
+    layout = paths if paths is not None else app_paths()
+    configure_model_cache(layout)
+    log.configure_third_party(verbosity)
+    return layout
 
 
 def _use_thread_write_lock() -> None:
@@ -275,8 +303,7 @@ def main(
         except PathError as error:
             print(f"subsmith-cli: --home: {error}", file=sys.stderr)
             return 2
-    if verb in THIRD_PARTY_VERBS:
-        log.configure_third_party(verbosity)
+    paths = _prepare_verb(verb, arguments[1:], paths, verbosity)
     return _dispatch(
         verb,
         arguments[1:],
