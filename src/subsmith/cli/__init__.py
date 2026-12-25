@@ -1,4 +1,4 @@
-"""The `subsmith-cli` entry point: two global flags, then one verb.
+"""The `subsmith-cli` entry point: global flags, then one verb or the help page.
 
 `run` turns a video or a job description into deliverables, `watch` keeps a directory
 tree subtitled in the background, `settings` writes, validates and prints the settings
@@ -6,13 +6,16 @@ file, and `models` installs the weights a run needs. `languages` lists
 the source-target pairs this build can run, `probe` reads a video's streams and skip verdict
 without a job, `inspect` reports a job directory's artifacts and QA fields, and `status`
 answers whether the watch loop is fresh. `--home <dir>` moves config, data and state under
-one directory, which is the container layout, and `--verbose` widens the log; both come
-before the verb. `--version` prints the package version and exits 0 without importing a
-verb's modules, which is what a packaged build or a container image is checked with.
+one directory, which is the container layout. `--verbose` widens the log to debug detail
+(third-party logs and per-step timings) and `--quiet` leaves errors and final paths only;
+all three come before the verb. `--version` prints the package version and exits 0 without
+importing a verb's modules, which is what a packaged build or a container image is checked
+with. `--help`, `-h` and the `help` verb print the top-level page, and `help <verb>` hands
+off to that verb's own parser.
 
-The verbs are imported inside `main` so that the settings and model commands do not load the
-pipeline's heavy modules: a machine is provisioned and a file validated without importing a
-recogniser.
+The verbs are imported inside the dispatch so that the settings and model commands do not
+load the pipeline's heavy modules: a machine is provisioned and a file validated without
+importing a recogniser.
 """
 
 from __future__ import annotations
@@ -21,6 +24,9 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 
 from subsmith import __version__
+from subsmith.cli import log
+from subsmith.cli.help import VERBS, help_text, unknown_verb_message
+from subsmith.cli.log import Verbosity
 from subsmith.languages.profile import LanguageProfile
 from subsmith.languages.profiles import REGISTRY, LanguageRegistry
 from subsmith.model_lock import Fetcher
@@ -30,6 +36,10 @@ from subsmith.pipeline.ingest import Runner
 from subsmith.pipeline.protocols import LanguageDetector, TermNominator, Transcriber, Translator
 
 TranslatorFactory = Callable[[LanguageProfile], Translator]
+
+# The verbs that may import onnxruntime or the Hugging Face hub, so third-party logging is
+# configured for them at dispatch and stays untouched for the fast status verbs.
+THIRD_PARTY_VERBS: frozenset[str] = frozenset({"run", "watch", "models"})
 
 
 def _use_thread_write_lock() -> None:
@@ -48,10 +58,12 @@ def _use_thread_write_lock() -> None:
     tqdm.tqdm.set_lock(threading.RLock())
 
 
-def _strip_global_flags(arguments: Sequence[str]) -> tuple[list[str], str | None]:
-    """Take `--home` and `--verbose` before the verb, as the command line specifies."""
+def _strip_global_flags(arguments: Sequence[str]) -> tuple[list[str], str | None, Verbosity]:
+    """Take `--home`, `--verbose` and `--quiet` before the verb, as the command line specifies."""
     remaining = list(arguments)
     home: str | None = None
+    verbose = False
+    quiet = False
     index = 0
     while index < len(remaining):
         argument = remaining[index]
@@ -66,10 +78,149 @@ def _strip_global_flags(arguments: Sequence[str]) -> tuple[list[str], str | None
             index += 1
             continue
         if argument == "--verbose":
+            verbose = True
+            index += 1
+            continue
+        if argument == "--quiet":
+            quiet = True
             index += 1
             continue
         break
-    return remaining[index:], home
+    if verbose and quiet:
+        raise ValueError("--verbose and --quiet cannot both be set")
+    level = Verbosity.VERBOSE if verbose else Verbosity.QUIET if quiet else Verbosity.INFO
+    return remaining[index:], home, level
+
+
+def _dispatch(
+    verb: str,
+    arguments: Sequence[str],
+    *,
+    paths: AppPaths | None,
+    environ: Mapping[str, str] | None,
+    transcriber: Transcriber | None,
+    translator_for: TranslatorFactory | None,
+    nominator: TermNominator | None,
+    runner: Runner | None,
+    onscreen: OnscreenStage | None,
+    fetcher: Fetcher | None,
+    registry: LanguageRegistry,
+    detector: LanguageDetector | None,
+) -> int:
+    """Route one verb to its module. The caller has already checked the verb name."""
+    layout = paths if paths is not None else app_paths()
+    if verb == "settings":
+        from subsmith.cli.settings import main as settings_main
+
+        return settings_main(arguments, paths=layout, environ=environ)
+    if verb == "models":
+        from subsmith.models_cli import main as models_main
+
+        return models_main(arguments, fetcher=fetcher, paths=paths)
+    if verb == "languages":
+        from subsmith.cli.languages import main as languages_main
+
+        return languages_main(arguments, registry=registry)
+    if verb == "inspect":
+        from subsmith.cli.inspect import main as inspect_main
+
+        return inspect_main(arguments)
+    if verb == "probe":
+        from subsmith.cli.probe import main as probe_main
+
+        return probe_main(
+            arguments,
+            paths=layout,
+            environ=environ,
+            runner=runner,
+            registry=registry,
+        )
+    if verb == "status":
+        from subsmith.cli.status import main as status_main
+
+        return status_main(arguments, paths=layout, environ=environ)
+    if verb == "run":
+        _use_thread_write_lock()
+        from subsmith.cli.run import main as run_main
+
+        return run_main(
+            arguments,
+            paths=layout,
+            environ=environ,
+            transcriber=transcriber,
+            translator_for=translator_for,
+            nominator=nominator,
+            runner=runner,
+            onscreen=onscreen,
+            registry=registry,
+            detector=detector,
+        )
+    if verb == "watch":
+        _use_thread_write_lock()
+        from subsmith.cli.watch import main as watch_main
+
+        return watch_main(
+            arguments,
+            paths=layout,
+            environ=environ,
+            registry=registry,
+        )
+    raise AssertionError(f"unrouted verb: {verb}")
+
+
+def _help(
+    arguments: Sequence[str],
+    *,
+    home: str | None,
+    environ: Mapping[str, str] | None,
+    transcriber: Transcriber | None,
+    translator_for: TranslatorFactory | None,
+    nominator: TermNominator | None,
+    runner: Runner | None,
+    onscreen: OnscreenStage | None,
+    fetcher: Fetcher | None,
+    registry: LanguageRegistry,
+    detector: LanguageDetector | None,
+) -> int:
+    """Print the top-level page, or hand `help <verb> [subverb]` to that verb's parser."""
+    if not arguments:
+        print(help_text(), end="")
+        return 0
+    verb = arguments[0]
+    rest = list(arguments[1:])
+    if verb == "help":
+        if rest:
+            print(unknown_verb_message(rest[0]), file=sys.stderr)
+            return 2
+        print(help_text(), end="")
+        return 0
+    if verb not in VERBS:
+        print(unknown_verb_message(verb), file=sys.stderr)
+        return 2
+    try:
+        paths: AppPaths | None = app_paths(home=home) if home is not None else None
+    except PathError as error:
+        print(f"subsmith-cli: --home: {error}", file=sys.stderr)
+        return 2
+    try:
+        return _dispatch(
+            verb,
+            [*rest, "--help"],
+            paths=paths,
+            environ=environ,
+            transcriber=transcriber,
+            translator_for=translator_for,
+            nominator=nominator,
+            runner=runner,
+            onscreen=onscreen,
+            fetcher=fetcher,
+            registry=registry,
+            detector=detector,
+        )
+    except SystemExit as exit_request:
+        # `settings` and `models` let argparse's `--help` exit 0; every verb's help is
+        # still a successful help request.
+        return int(exit_request.code or 0)
 
 
 def main(
@@ -88,13 +239,35 @@ def main(
     """Run one verb. The seams exist so each verb's wiring is testable without its world."""
     arguments = list(sys.argv[1:] if argv is None else argv)
     try:
-        arguments, home = _strip_global_flags(arguments)
+        arguments, home, verbosity = _strip_global_flags(arguments)
     except ValueError as error:
         print(f"subsmith-cli: {error}", file=sys.stderr)
         return 2
+    log.set_verbosity(verbosity)
+    if arguments[:1] in (["--help"], ["-h"]):
+        print(help_text(), end="")
+        return 0
     if arguments[:1] == ["--version"]:
         print(f"subsmith-cli {__version__}")
         return 0
+    if arguments[:1] == ["help"]:
+        return _help(
+            arguments[1:],
+            home=home,
+            environ=environ,
+            transcriber=transcriber,
+            translator_for=translator_for,
+            nominator=nominator,
+            runner=runner,
+            onscreen=onscreen,
+            fetcher=fetcher,
+            registry=registry,
+            detector=detector,
+        )
+    verb = arguments[0] if arguments else None
+    if verb is None or verb not in VERBS:
+        print(unknown_verb_message(verb), file=sys.stderr)
+        return 2
     paths: AppPaths | None = None
     if home is not None:
         try:
@@ -102,70 +275,22 @@ def main(
         except PathError as error:
             print(f"subsmith-cli: --home: {error}", file=sys.stderr)
             return 2
-    layout = paths if paths is not None else app_paths()
-    verb = arguments[:1]
-    if verb == ["settings"]:
-        from subsmith.cli.settings import main as settings_main
-
-        return settings_main(arguments[1:], paths=layout, environ=environ)
-    if verb == ["models"]:
-        from subsmith.models_cli import main as models_main
-
-        return models_main(arguments[1:], fetcher=fetcher, paths=paths)
-    if verb == ["languages"]:
-        from subsmith.cli.languages import main as languages_main
-
-        return languages_main(arguments[1:], registry=registry)
-    if verb == ["inspect"]:
-        from subsmith.cli.inspect import main as inspect_main
-
-        return inspect_main(arguments[1:])
-    if verb == ["probe"]:
-        from subsmith.cli.probe import main as probe_main
-
-        return probe_main(
-            arguments[1:],
-            paths=layout,
-            environ=environ,
-            runner=runner,
-            registry=registry,
-        )
-    if verb == ["status"]:
-        from subsmith.cli.status import main as status_main
-
-        return status_main(arguments[1:], paths=layout, environ=environ)
-    if verb == ["run"]:
-        _use_thread_write_lock()
-        from subsmith.cli.run import main as run_main
-
-        return run_main(
-            arguments[1:],
-            paths=layout,
-            environ=environ,
-            transcriber=transcriber,
-            translator_for=translator_for,
-            nominator=nominator,
-            runner=runner,
-            onscreen=onscreen,
-            registry=registry,
-            detector=detector,
-        )
-    if verb == ["watch"]:
-        _use_thread_write_lock()
-        from subsmith.cli.watch import main as watch_main
-
-        return watch_main(
-            arguments[1:],
-            paths=layout,
-            environ=environ,
-            registry=registry,
-        )
-    print(
-        "subsmith-cli: name a verb: run, watch, settings, models, languages, probe, inspect"
-        " or status",
-        file=sys.stderr,
+    if verb in THIRD_PARTY_VERBS:
+        log.configure_third_party(verbosity)
+    return _dispatch(
+        verb,
+        arguments[1:],
+        paths=paths,
+        environ=environ,
+        transcriber=transcriber,
+        translator_for=translator_for,
+        nominator=nominator,
+        runner=runner,
+        onscreen=onscreen,
+        fetcher=fetcher,
+        registry=registry,
+        detector=detector,
     )
-    return 2
 
 
 __all__ = ["main"]

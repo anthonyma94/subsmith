@@ -14,6 +14,7 @@ from typing import Any
 
 from pydantic import SecretStr
 
+from subsmith.cli import log
 from subsmith.paths import AppPaths
 from subsmith.settings import (
     BARE_KEY,
@@ -98,7 +99,10 @@ def main(
     read_text: Callable[[Path], str] | None = None,
 ) -> int:
     """Run one settings subcommand; a file or value the loader refuses is exit 2."""
-    arguments = _parser().parse_args(list(sys.argv[1:] if argv is None else argv))
+    try:
+        arguments = _parser().parse_args(list(sys.argv[1:] if argv is None else argv))
+    except SystemExit as exit_request:  # argparse already printed the help or usage problem
+        return int(exit_request.code or 0)
     try:
         if arguments.command == "init":
             target = write_default(paths)
@@ -108,8 +112,9 @@ def main(
         if arguments.command == "show":
             print(render(settings, reveal=bool(arguments.reveal)))
         else:
-            for warning in settings_warnings(settings):
-                print(f"subsmith-cli: warning: {warning}", file=sys.stderr)
+            if not log.is_quiet():
+                for warning in settings_warnings(settings):
+                    print(f"subsmith-cli: warning: {warning}", file=sys.stderr)
             print(f"{paths.settings}: ok")
         return 0
     except SettingsError as error:

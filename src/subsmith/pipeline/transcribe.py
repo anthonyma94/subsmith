@@ -151,10 +151,31 @@ class FasterWhisperTranscriber:
     def model(self) -> str:
         return self._model_name
 
-    def _load(self) -> Any:
+    def _load(self, on_progress: ProgressCallback | None = None) -> Any:
+        """Open the model once; a first run fetches the weights with byte progress.
+
+        An injected `model_factory` or `model_dir` names an already-resolved model, so no
+        fetch runs and `on_progress` is not called. A model name is fetched into `HF_HOME`
+        through the catalogue's own snapshot download with a byte meter, and the local
+        directory that yields is what `WhisperModel` opens, so the library does not fetch
+        a second time.
+        """
         if self._model is None:
             factory = self._model_factory or _model_class()
-            source = str(self._model_dir) if self._model_dir is not None else self._model_name
+            if self._model_factory is not None or self._model_dir is not None:
+                source = str(self._model_dir) if self._model_dir is not None else self._model_name
+            else:
+                candidate = Path(self._model_name).expanduser()
+                if candidate.is_dir():
+                    source = str(candidate)
+                else:
+                    from subsmith.models import fetch_whisper
+
+                    def report(_name: str, done: int, total: int) -> None:
+                        if on_progress is not None:
+                            on_progress(done, total)
+
+                    source = str(fetch_whisper(self._model_name, progress=report))
             self._model = factory(
                 source,
                 device=self._device,
@@ -195,7 +216,13 @@ class FasterWhisperTranscriber:
             )
         return tuple(runs)
 
-    def detect_language(self, audio_path: Path, run: SpeechRun) -> str | None:
+    def detect_language(
+        self,
+        audio_path: Path,
+        run: SpeechRun,
+        *,
+        on_progress: ProgressCallback | None = None,
+    ) -> str | None:
         """The model's language token for one speech run, from its first 30 seconds.
 
         One detection per run keeps the cost to one call per VAD run; the lane measured
@@ -207,7 +234,9 @@ class FasterWhisperTranscriber:
         stop = min(end, start + round(DETECTION_WINDOW_MS * SAMPLE_RATE_HZ / 1000))
         if stop <= start:
             return None
-        language, _probability, _all = self._load().detect_language(audio=samples[start:stop])
+        language, _probability, _all = self._load(on_progress=on_progress).detect_language(
+            audio=samples[start:stop]
+        )
         if not isinstance(language, str) or not language.strip():
             return None
         return language.strip().lower()
@@ -256,7 +285,8 @@ class FasterWhisperTranscriber:
             options["clip_timestamps"] = [
                 edge / 1000 for span in spans for edge in (span.start_ms, span.end_ms)
             ]
-        segments, _info = self._load().transcribe(str(audio_path), **options)
+        segments, info = self._load(on_progress=on_progress).transcribe(str(audio_path), **options)
+        total_ms = max(0, round(float(getattr(info, "duration", 0.0) or 0.0) * _MILLI))
         recognized: list[Segment] = []
         for raw in segments:
             segment = self._segment(raw, pass_index=pass_index, id=len(recognized) + 1)
@@ -264,8 +294,9 @@ class FasterWhisperTranscriber:
                 continue
             recognized.append(segment)
             if on_progress is not None:
-                # The total is not known before the generator is exhausted; 0 says so.
-                on_progress(len(recognized), 0)
+                # A segment's end against the media duration: how much of the audio the
+                # decoder has reached, in milliseconds. A zero duration says it cannot say.
+                on_progress(segment.end_ms, total_ms)
         return recognized
 
     def _segment(self, raw: Any, *, pass_index: int, id: int) -> Segment | None:

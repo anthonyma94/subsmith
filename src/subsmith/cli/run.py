@@ -21,7 +21,15 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TextIO
 
+from subsmith.cli import log
 from subsmith.cli.interrupts import InterruptGuard
+from subsmith.cli.progress import (
+    TRANSCRIBE_PASSES,
+    Progress,
+    ProgressView,
+    build_plan,
+    json_printer,
+)
 from subsmith.cuda_runtime import CudaError, prepare_cuda_runtime
 from subsmith.languages import LanguagePair, LanguageRegistry, ProfileError
 from subsmith.languages.profile import (
@@ -67,6 +75,7 @@ from subsmith.pipeline.run import (
     RunError,
     RunResult,
     StageCallback,
+    StageProgress,
     run_targets,
 )
 from subsmith.pipeline.srt import SrtError, SrtExistsError
@@ -204,7 +213,10 @@ def build_onscreen(
     try:
         resolved = resolve_for_pair(pair, directory=layout.models)
         ocr = OnnxOcrEngine.for_language(
-            pair.source.tag, files=resolved.files, server=prefer_server()
+            pair.source.tag,
+            files=resolved.files,
+            server=prefer_server(),
+            logger_severity=log.onnx_severity(),
         )
         stage = OnscreenStage(
             engine=EngineName.LOCAL,
@@ -214,8 +226,9 @@ def build_onscreen(
     except (ModelError, OnscreenError) as error:
         raise ConfigurationError(str(error)) from error
     destination = sys.stdout if stream is None else stream
-    for line in resolved.lines():
-        print(line, file=destination)
+    if not log.is_quiet():
+        for line in resolved.lines():
+            print(f"subsmith-cli: onscreen: {line}", file=destination)
     return stage
 
 
@@ -275,16 +288,17 @@ class _Events:
     line as one object; the human rendering still goes out, on stderr, for an operator
     watching a terminal. A declined skip event is the exception: it prints its JSON object
     and nothing else, because declining is a successful outcome and stderr stays empty.
+    Stage progress is written by the progress view; this class owns the outcome lines a
+    run finishes with: wrote, dropped and skip. Under `--quiet` the human stream carries
+    only the written paths in non-JSON mode, and the structured outcome events still go
+    out under `--json`.
     """
 
     def __init__(self, *, json_mode: bool) -> None:
         self._json_mode = json_mode
 
-    def stage(self, stage: str, status: str) -> None:
-        self._emit({"event": "stage", "stage": stage, "status": status}, f"{stage}: {status}")
-
     def wrote(self, path: Path) -> None:
-        self._emit({"event": "wrote", "path": str(path)}, f"wrote {path}")
+        self._emit({"event": "wrote", "path": str(path)}, f"wrote {path}", is_path=True)
 
     def dropped(self, spans: Sequence[DroppedSpan]) -> None:
         """Print one line naming every span the interpretation rule kept out of the file."""
@@ -315,43 +329,65 @@ class _Events:
                 payload["hint"] = "--regenerate generates without asking"
             print(json.dumps(payload, ensure_ascii=False))
             return
+        if log.is_quiet():
+            return
         suffix = "; pass --regenerate to generate anyway" if hint else ""
         for match, described in evidence:
             print(f"skip {video} {match.target.tag}: {described}{suffix}")
 
-    def _emit(self, payload: Mapping[str, object], human: str) -> None:
+    def _emit(self, payload: Mapping[str, object], human: str, *, is_path: bool = False) -> None:
         if self._json_mode:
             print(json.dumps(payload, ensure_ascii=False))
-            print(human, file=sys.stderr)
-        else:
+            if not log.is_quiet():
+                print(human, file=sys.stderr)
+            return
+        if is_path or not log.is_quiet():
             print(human)
 
 
-def _stage_printer(events: _Events, interrupts: InterruptGuard) -> StageCallback:
-    """The event stream: one `transcribe` line, three `translate`/`fit`/`write` for three.
+def _stage_printer(view: ProgressView, interrupts: InterruptGuard) -> StageCallback:
+    """The stage boundary: finish the step, then honour a pending interrupt.
 
-    Recognition runs twice inside the transcribe stage (raw, then biased by the glossary).
-    The lane's stream names that stage once, so the glossary-biased pass is reported under
-    the same stage rather than as a second one. After each stage the guard is checked, so a
-    SIGINT that arrived during the stage stops the run before the next one starts. Probe
-    defers to extract because ingestion commits both together, and write defers to the
-    pipeline's target boundary, which runs after the wrote events for its deliverables.
+    Recognition runs twice inside the transcribe stage (raw, then biased by the glossary),
+    and the progress plan has one step for each pass, in the order the pipeline reports
+    them. After each stage the guard is checked, so a SIGINT that arrived during the stage
+    stops the run before the next one starts. Probe defers to extract because ingestion
+    commits both together, and write defers to the pipeline's target boundary, which runs
+    after the wrote events for its deliverables.
     """
-    seen_transcribe = False
+    passes = 0
 
     def report(stage: str, status: str) -> None:
-        nonlocal seen_transcribe
+        nonlocal passes
         if stage == "transcribe":
-            if seen_transcribe:
-                interrupts.check()
-                return
-            seen_transcribe = True
-        events.stage(stage, status)
+            passes += 1
+            label = TRANSCRIBE_PASSES.get(passes, "transcribe")
+        else:
+            label = stage
+        view.advance(label)
         if stage in ("probe", "write"):
             return
         interrupts.check()
 
     return report
+
+
+def _progress_printer(view: ProgressView) -> Callable[[StageProgress], None]:
+    """Forward the pipeline's stage progress to the view under the plan's step label."""
+
+    def report(item: StageProgress) -> None:
+        if item.stage == "transcribe":
+            label = TRANSCRIBE_PASSES.get(item.pass_index, "transcribe")
+        else:
+            label = item.stage
+        view.update(label, item.current, item.total)
+
+    return report
+
+
+def _is_stdout_terminal() -> bool:
+    """Whether stdout is a terminal the single updating progress line can be drawn on."""
+    return bool(getattr(sys.stdout, "isatty", lambda: False)())
 
 
 def _wrote_printer(events: _Events) -> Callable[[RunResult], None]:
@@ -529,8 +565,9 @@ def _execute(
         engine = model
         identifying = detector if detector is not None else model
         if warn_cpu_fallback and job.device == "auto" and model.device == "cpu":
-            line = _cpu_fallback_line(prepared.cuda_failure, prepared.cuda_attempted)
-            print(line, file=sys.stderr)
+            if not log.is_quiet():
+                line = _cpu_fallback_line(prepared.cuda_failure, prepared.cuda_attempted)
+                print(line, file=sys.stderr)
             warned = True
     if translator_for is None and any(pair.translates for pair in pairs):
         client = chat_client_from_settings(settings.translate)
@@ -547,6 +584,20 @@ def _execute(
             paths,
             stream=sys.stderr if options.json else sys.stdout,
         )
+    plan = build_plan(
+        [(str(pair.target.tag), pair.translates) for pair in pairs],
+        onscreen=onscreen is not None,
+    )
+    progress = Progress(plan)
+    view = ProgressView(
+        progress,
+        human_stream=sys.stderr if options.json else sys.stdout,
+        json_emit=json_printer(sys.stdout) if options.json else None,
+        terminal=_is_stdout_terminal() and not options.json,
+        enabled=not log.is_quiet(),
+        verbose=log.is_verbose(),
+    )
+    view.start()
     try:
         run_targets(
             job,
@@ -557,7 +608,7 @@ def _execute(
             nominator=nominator,
             cue_for=lambda target: _cue_for(settings, target),
             runner=runner,
-            on_stage=_stage_printer(events, interrupts),
+            on_stage=_stage_printer(view, interrupts),
             onscreen=onscreen,
             source_path=options.job,
             deliverables=_deliverables(settings, job.input_path),
@@ -566,6 +617,7 @@ def _execute(
             reading=reading,
             detector=identifying,
             language_tag_for=registry.tag_for_whisper,
+            on_progress=_progress_printer(view),
         )
     except ProviderRefusal as refusal:
         raise ProviderRefusal(
@@ -573,6 +625,8 @@ def _execute(
             f" {job.input_path}: {refusal}",
             call=refusal.call,
         ) from refusal
+    finally:
+        view.close()
     return warned
 
 

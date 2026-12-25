@@ -14,11 +14,12 @@ import argparse
 import sys
 from collections.abc import Mapping, Sequence
 
+from subsmith.cli import log
 from subsmith.languages import LanguagePair, LanguageRegistry, ProfileError
 from subsmith.languages.profile import require_role_fragments
 from subsmith.languages.profiles import REGISTRY
 from subsmith.paths import AppPaths
-from subsmith.watch.loop import WatchLoop
+from subsmith.watch.loop import ChildVerbosity, WatchLoop
 from subsmith.watch.settings import WatchRun
 from subsmith.watch.settings import main as watch_settings_main
 
@@ -65,6 +66,9 @@ def main(
         targets = [registry.profile(str(tag)) for tag in run.settings.output.target_languages]
         for target in targets:
             require_role_fragments(LanguagePair(source=source, target=target))
+        verbosity: ChildVerbosity = (
+            "verbose" if log.is_verbose() else "quiet" if log.is_quiet() else "info"
+        )
         loop = WatchLoop(
             settings=run.settings,
             include=run.include,
@@ -72,6 +76,8 @@ def main(
             source=source,
             targets=targets,
             force=options.force,
+            logger_severity=log.onnx_severity(),
+            verbosity=verbosity,
         )
         return loop.run(max_iterations=1 if options.once else None)
 

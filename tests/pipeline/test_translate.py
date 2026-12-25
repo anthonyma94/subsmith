@@ -276,3 +276,17 @@ def test_a_provider_refusal_is_not_retried_and_writes_nothing(tmp_path: Path) ->
 
     assert len(translator.requests) == 1
     assert not path.exists()
+
+
+def test_progress_reports_each_finished_chunk_against_the_planned_count(tmp_path: Path) -> None:
+    seen: list[tuple[int, int]] = []
+
+    run(
+        segments(5),
+        FakeTranslator(),
+        tmp_path / "translated.json",
+        chunk_size=2,
+        on_progress=lambda current, total: seen.append((current, total)),
+    )
+
+    assert seen == [(1, 3), (2, 3), (3, 3)]

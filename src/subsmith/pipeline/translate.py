@@ -35,7 +35,12 @@ from typing import Any
 
 from pydantic import ConfigDict, RootModel, ValidationError, ValidationInfo, model_validator
 
-from subsmith.pipeline.protocols import TranslationRequest, TranslationUnit, Translator
+from subsmith.pipeline.protocols import (
+    ProgressCallback,
+    TranslationRequest,
+    TranslationUnit,
+    Translator,
+)
 from subsmith.pipeline.types import FieldError, Segment
 
 # One request per chunk of twenty cues: small enough that a chunk which fails validation
@@ -371,11 +376,14 @@ def translate_segments(
     context: str = "",
     glossary: Sequence[tuple[str, str]] = (),
     chunk_size: int = CHUNK_SIZE,
+    on_progress: ProgressCallback | None = None,
 ) -> TranslationResult:
     """Translate every segment and write `translated.json` after each chunk.
 
     A failed chunk is recorded with its ids rather than dropped, and every write carries
     a fingerprint of the inputs so resume can tell whether the file still applies.
+    `on_progress` is called once per finished chunk with the finished count and the
+    planned chunk count, which is the translate stage's progress source.
     """
     chunks = chunk_segments(segments, size=chunk_size)
     path = Path(output_path)
@@ -458,6 +466,8 @@ def translate_segments(
                 fingerprint=fingerprint,
             ),
         )
+        if on_progress is not None:
+            on_progress(chunk.index + 1, len(chunks))
 
     return TranslationResult(
         source_lang=source_lang,

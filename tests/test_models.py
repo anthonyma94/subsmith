@@ -10,11 +10,13 @@ Nothing here touches the network: a download is a `file://` URL or an injected o
 """
 
 import hashlib
+import logging
 import os
 from collections.abc import Sequence
 from http.client import IncompleteRead
 from pathlib import Path
-from typing import BinaryIO, cast
+from types import SimpleNamespace
+from typing import Any, BinaryIO, cast
 
 import pytest
 
@@ -623,6 +625,115 @@ def test_fetch_whisper_returns_the_path_the_library_downloaded(
 
     assert subsmith.models.fetch_whisper("small") == tmp_path / "whisper-small"
     assert seen == ["small"]
+
+
+def test_fetch_whisper_reports_download_bytes_from_the_snapshot_meter(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    seen: list[tuple[str, int, int]] = []
+
+    def snapshot(repo_id: str, *, allow_patterns: list[str], tqdm_class: Any) -> str:
+        assert repo_id == "Systran/faster-whisper-tiny"
+        assert "model.bin" in allow_patterns
+        bar = tqdm_class(desc="model.bin", total=1000, initial=0, unit="B", unit_scale=True)
+        bar.update(250)
+        bar.update(250)
+        # The outer file counter is counted in files, not bytes, and is ignored.
+        outer = tqdm_class(desc="Fetching 4 files", total=4, initial=0, unit="it")
+        outer.update(1)
+        bar.close()
+        return str(tmp_path / "snapshot")
+
+    monkeypatch.setattr(subsmith.models, "configure_model_cache", lambda paths: paths.model_cache)
+
+    location = subsmith.models.fetch_whisper(
+        "Systran/faster-whisper-tiny",
+        progress=lambda name, done, total: seen.append((name, done, total)),
+        snapshot=snapshot,
+    )
+
+    assert location == tmp_path / "snapshot"
+    assert seen == [("model.bin", 250, 1000), ("model.bin", 500, 1000)]
+
+
+def test_the_download_meter_survives_the_hub_xet_rate_postfix_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The hub's Xet reporter reads `format_dict` and sets a postfix on every update.
+
+    The bars and the reporter are the hub's real classes around the meter, not a fake
+    snapshot: `_set_aggregate_rate_postfix` is the call that raised AttributeError, and the
+    reporter's byte counts still have to reach the meter's progress callback.
+    """
+    from huggingface_hub.utils import _xet_progress_reporting as reporting
+    from huggingface_hub.utils.tqdm import _create_progress_bar
+
+    seen: list[tuple[str, int, int]] = []
+
+    def snapshot(repo_id: str, *, allow_patterns: list[str], tqdm_class: Any) -> str:
+        del repo_id, allow_patterns
+        reconstruct = _create_progress_bar(
+            cls=tqdm_class,
+            log_level=logging.ERROR,
+            name="huggingface_hub.snapshot_download",
+            desc="Reconstructing (incomplete total...)",
+            total=0,
+            initial=0,
+            unit="B",
+            unit_scale=True,
+            bar_format=reporting.XET_BYTES_BAR_FORMAT,
+        )
+        transfer = _create_progress_bar(
+            cls=tqdm_class,
+            log_level=logging.ERROR,
+            name="huggingface_hub.snapshot_download.transfer",
+            desc="Downloading bytes",
+            total=0,
+            initial=0,
+            unit="B",
+            unit_scale=True,
+            bar_format=reporting.XET_TRANSFER_BAR_FORMAT,
+        )
+        # The snapshot aggregator grows each parent bar, then the Xet reporter reports bytes
+        # and sets the summed rate postfix on the shared bars.
+        reconstruct.total = 1000
+        transfer.total = 1000
+        assert set(reconstruct.format_dict) >= {"n", "total", "elapsed", "rate", "unit", "desc"}
+        reporter = reporting.XetDownloadProgressReporter(
+            reconstruction_desc="model.bin: reconstructing file",
+            transfer_desc="model.bin: downloading bytes",
+            total=1000,
+            log_level=logging.ERROR,
+            name="huggingface_hub.xet_get",
+            tqdm_class=tqdm_class,
+            external_reconstruction_bar=reconstruct,
+        )
+        report = SimpleNamespace(
+            total_bytes_completed=400,
+            total_transfer_bytes_completed=500,
+            total_bytes_completion_rate=400.0,
+            total_transfer_bytes_completion_rate=500.0,
+            total_bytes=1000,
+        )
+        reporter.update_progress(report, None)
+        reporting._set_aggregate_rate_postfix(reconstruct)
+        reporting._set_aggregate_rate_postfix(transfer)
+        reporter.close()
+        return str(tmp_path / "snapshot")
+
+    monkeypatch.setattr(subsmith.models, "configure_model_cache", lambda paths: paths.model_cache)
+
+    location = subsmith.models.fetch_whisper(
+        "Systran/faster-whisper-tiny",
+        progress=lambda name, done, total: seen.append((name, done, total)),
+        snapshot=snapshot,
+    )
+
+    assert location == tmp_path / "snapshot"
+    assert seen == [
+        ("Reconstructing (incomplete total...)", 400, 1000),
+        ("Reconstructing (incomplete total...)", 900, 1000),
+    ]
 
 
 # --- the invariant the refactor exists for --------------------------------------------

@@ -28,12 +28,12 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from subsmith.languages.profile import LanguageProfile
 from subsmith.models import ModelError
 from subsmith.onscreen.frames import FfmpegFrameSource
-from subsmith.onscreen.onnx_engine import OnnxOcrEngine
+from subsmith.onscreen.onnx_engine import DEFAULT_LOGGER_SEVERITY, OnnxOcrEngine
 from subsmith.paths import AppPaths, new_job_id
 from subsmith.pipeline.ingest import IngestError
 from subsmith.pipeline.output import write_json
@@ -270,6 +270,11 @@ def _warn_to_stderr(message: str) -> None:
     print(f"subsmith-cli: {message}", file=sys.stderr)
 
 
+def _silent(message: str) -> None:
+    """Drop one status or warning line under `--quiet`."""
+    del message
+
+
 class _WatchdogAdapter:
     """One event queue fed by the per-root watchdog observers."""
 
@@ -438,21 +443,27 @@ def _default_probe(video: Path) -> Probe | None:
     return probe_media(video)
 
 
+ChildVerbosity = Literal["info", "verbose", "quiet"]
+_VERBOSITY_FLAGS: dict[str, str] = {"verbose": "--verbose", "quiet": "--quiet"}
+
+
 def child_argv(
     job_path: Path,
     targets: Sequence[str],
     *,
     home: Path | None = None,
+    verbosity: ChildVerbosity = "info",
     frozen: bool | None = None,
 ) -> list[str]:
     """The command one job child runs: `run --job <job.json> --target <tag>...`.
 
     `--home` comes before the verb because the child is another process and must read the
-    same settings file as the parent. An installed build runs the verb through
-    `subsmith.cli.__main__` with `-m subsmith.cli`; a frozen build is its own executable and
-    takes the verb directly, because `-m` would reach `main()` as an unknown verb. `frozen`
-    defaults to `sys.frozen` (set by PyInstaller) and is injectable for tests, so both modes
-    are decided here and cannot drift.
+    same settings file as the parent; `--verbose` or `--quiet` is inserted the same way so
+    a watched job logs at the level the watch command was given. An installed build runs
+    the verb through `subsmith.cli.__main__` with `-m subsmith.cli`; a frozen build is its
+    own executable and takes the verb directly, because `-m` would reach `main()` as an
+    unknown verb. `frozen` defaults to `sys.frozen` (set by PyInstaller) and is injectable
+    for tests, so both modes are decided here and cannot drift.
     """
     if frozen is None:
         frozen = bool(getattr(sys, "frozen", False))
@@ -461,6 +472,9 @@ def child_argv(
         argv.extend(["-m", "subsmith.cli"])
     if home is not None:
         argv.extend(["--home", str(home)])
+    flag = _VERBOSITY_FLAGS.get(verbosity)
+    if flag is not None:
+        argv.append(flag)
     argv.extend(["run", "--job", str(job_path)])
     for tag in targets:
         argv.extend(["--target", tag])
@@ -507,10 +521,13 @@ class WatchLoop:
         stop_grace_s: float = 2.0,
         warn: Callable[[str], None] | None = None,
         emit: Callable[[str], None] | None = None,
+        logger_severity: int = DEFAULT_LOGGER_SEVERITY,
+        verbosity: ChildVerbosity = "info",
     ) -> None:
         self._settings = settings
         self._include = tuple(include)
         self._paths = paths
+        self._logger_severity = logger_severity
         self._source = source
         self._targets = tuple(targets)
         self._launcher: JobLauncher = launcher or SubprocessJobLauncher()
@@ -531,8 +548,12 @@ class WatchLoop:
         self._force = force
         self._retry_backoff_s = retry_backoff_s
         self._stop_grace_s = stop_grace_s
-        self._warn = warn or _warn_to_stderr
-        self._emit = emit or print
+        self._verbosity = verbosity
+        quiet = verbosity == "quiet"
+        # `--quiet` leaves errors and the recorded verdicts only: the loop's own status
+        # lines and warnings are info level and the children inherit the same flag.
+        self._warn = _silent if quiet else (warn or _warn_to_stderr)
+        self._emit = _silent if quiet else (emit or print)
         self._globs = tuple(_canonical_include(pattern) for pattern in include)
         self._roots = _watch_roots(self._globs)
         self._state_dir = paths.state / WATCH_STATE_DIR
@@ -560,7 +581,10 @@ class WatchLoop:
         engine = self._ocr_engines.get(key)
         if engine is None:
             engine = OnnxOcrEngine.for_language(
-                key, directory=self._paths.models, allow_download=False
+                key,
+                directory=self._paths.models,
+                allow_download=False,
+                logger_severity=self._logger_severity,
             )
             self._ocr_engines[key] = engine
         return engine
@@ -979,6 +1003,7 @@ class WatchLoop:
             item.job_dir / "job.json",
             [str(target.tag) for target in item.targets],
             home=self._paths.home,
+            verbosity=self._verbosity,
         )
         child = self._launcher.spawn(argv, timeout_s=item.timeout_s)
         self._child = child
@@ -1198,6 +1223,7 @@ __all__ = [
     "WINDOWS_CTRL_BREAK_EVENT",
     "ChildOutcome",
     "ChildProcess",
+    "ChildVerbosity",
     "Clock",
     "FailureClass",
     "FileEvent",

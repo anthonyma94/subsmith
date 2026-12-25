@@ -247,11 +247,15 @@ Where: `src/subsmith/pipeline/interpretation.py` (`DroppedSpan`, `interpret_runs
 
 ## event stream
 
-The lines a run writes as its stages and deliverables complete: `<stage>: ok` per stage and
-`wrote <path>` per deliverable on stdout, or with `--json` one JSON object per line on
-stdout and the human rendering on stderr, so stdout holds nothing but parseable objects.
+The lines a run writes on stdout as its steps and deliverables complete: a progress line per
+finished step (and, when piped, throttled running lines) in the `subsmith-cli: <stage>: ...`
+shape, and `wrote <path>` per deliverable. Under `--json` stdout holds one JSON object per
+line and the human rendering moves to stderr, so stdout is nothing but parseable objects;
+a stage event carries `stage`, `status`, `step`, `total`, `fraction` and `eta_ms`, plus
+`target` for a per-target stage.
 
-Where: `src/subsmith/cli/run.py` (`_Events`, `_stage_printer`)
+Where: `src/subsmith/cli/progress.py` (`ProgressView`, `event_payload`),
+`src/subsmith/cli/run.py` (`_Events`, `_stage_printer`)
 
 ## execution provider
 
@@ -319,6 +323,15 @@ land in `qa.json`, so a drifted name is a reported number and not a silent chang
 
 Where: `src/subsmith/pipeline/output.py` (`glossary_audit`),
 `src/subsmith/pipeline/glossary.py`
+
+## help
+
+The top-level page `subsmith-cli --help`, `-h` and `help` print: every verb, the global
+flags, an example per common workflow and the exit codes. `help <verb> [subcommand]` hands
+off to that verb's own argparse parser, so `help run` and `run --help` print the same text
+and cannot drift from the flags the parser accepts.
+
+Where: `src/subsmith/cli/help.py`, `src/subsmith/cli/__init__.py` (`_help`)
 
 ## home
 
@@ -545,6 +558,21 @@ exits 2 with its tag in the message.
 
 Where: `src/subsmith/pipeline/ingest.py`, `src/subsmith/pipeline/types.py` (`Probe`,
 `Stream`), `src/subsmith/cli/probe.py`
+
+## progress
+
+The per-run view over the plan of steps: probe, extract, transcribe 1/2, glossary,
+transcribe 2/2, onscreen (the fixed head), then translate, fit and write once per target.
+Each step reports `step/total`, fraction, elapsed and an ETA from its own measured rate
+(`estimating` until a sample exists). Its sources are transcription segment ends against
+the media duration (both passes), on-screen frames against the sample count, translation
+chunks against the planned count and model download bytes against the file's size; probe,
+extract, fit and write are fast, and the single-call glossary step is indeterminate. A
+terminal gets one line rewritten with `\r`; piped stdout and `--json` get a line per
+finished step or on a throttle.
+
+Where: `src/subsmith/cli/progress.py` (`Progress`, `ProgressView`),
+`src/subsmith/cli/run.py` (`_execute`)
 
 ## provider refusal
 
@@ -908,6 +936,23 @@ config, a detector installs the ONNX file only. The recogniser's crop cap follow
 variant, because a server model is dynamic to a larger input.
 
 Where: `models.toml`, `src/subsmith/model_lock.py`, `src/subsmith/models.py`
+
+## verbosity
+
+The three log levels the global flags select: default info (the progress view and our own
+warnings), `--verbose` debug (third-party library detail and per-step timings) and `--quiet`
+errors and final paths only. Third-party noise is silent by default: Hugging Face hub logging
+is set to error with its progress bars disabled (`HF_HUB_DISABLE_PROGRESS_BARS`), and the
+OCR engine sets onnxruntime's logger severity to error immediately before it opens sessions;
+`--verbose` restores warnings and bars. A watch run hands its level to every job child as
+`--verbose` or `--quiet` before the verb and gates the loop's own status lines and warnings
+the same way. Under `--quiet` a non-JSON run prints only written paths: the skip and dropped
+human lines are suppressed, while their structured events still go out under `--json`.
+
+Where: `src/subsmith/cli/log.py` (`Verbosity`, `configure_third_party`, `onnx_severity`),
+`src/subsmith/onscreen/onnx_engine.py` (`set_logger_severity`),
+`src/subsmith/cli/__init__.py` (`_strip_global_flags`), `src/subsmith/watch/loop.py`
+(`child_argv`, `WatchLoop`), `src/subsmith/cli/run.py` (`_Events`)
 
 ## watch state
 

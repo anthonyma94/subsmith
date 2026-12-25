@@ -26,6 +26,7 @@ from subsmith.onscreen.engine import OcrEngine
 from subsmith.onscreen.grouping import FrameRead, group_cards
 from subsmith.onscreen.sampling import FrameSource, sample_times
 from subsmith.onscreen.types import ONSCREEN_FILENAME, Card
+from subsmith.pipeline.protocols import ProgressCallback
 from subsmith.pipeline.types import EngineName, Probe, Segment
 
 ENGINES: tuple[EngineName, ...] = tuple(EngineName)
@@ -52,11 +53,10 @@ NO_SAMPLE_NOTE = (
 
 
 def _missed_note(missed: Sequence[int], total: int) -> str:
-    """One sentence naming the sampled seconds whose frame could not be decoded."""
-    times = ", ".join(str(time_ms) for time_ms in missed)
+    """One sentence naming the first hole and its count, never a multi-kilobyte list."""
     return (
-        f"no frame could be decoded at {len(missed)} of {total} sampled seconds "
-        f"({times} ms); those seconds are missing from onscreen.json"
+        f"no frame could be decoded at {len(missed)} of {total} sampled seconds"
+        f" (first at {missed[0]} ms); those seconds are missing from onscreen.json"
     )
 
 
@@ -174,6 +174,7 @@ def run_onscreen(
     engine: EngineName = EngineName.LOCAL,
     ocr: OcrEngine | None = None,
     frames: FrameSource | None = None,
+    on_progress: ProgressCallback | None = None,
 ) -> OnscreenResult:
     """Read the picture's text into `onscreen.json` and return what it found.
 
@@ -181,6 +182,8 @@ def run_onscreen(
     fragment is compared against. `profile` is the source language profile, which
     supplies the attribution rule. `frames` is the seam the real extractor sits
     behind, and `ocr` the engine; the local engine needs both and `off` ignores them.
+    `on_progress` is called once per sampled second with the finished count and the
+    sample count, which is the onscreen stage's progress source.
     """
     engine = resolve_engine(engine)
     directory = Path(job_dir)
@@ -231,6 +234,8 @@ def run_onscreen(
             # are counted in the block's notes so a gap is stated rather than silent.
             missed.append(time_ms)
             first_failure = first_failure or str(error)
+            if on_progress is not None:
+                on_progress(index + 1, len(times))
             continue
         if frame.time_ms != time_ms:
             raise OnscreenError(
@@ -245,11 +250,13 @@ def run_onscreen(
             else:
                 kept.append(fragment)
         reads.append(FrameRead(index=index, time_ms=time_ms, fragments=tuple(kept)))
+        if on_progress is not None:
+            on_progress(index + 1, len(times))
 
     if times and len(missed) == len(times):
         raise OnscreenError(
-            f"the picture could not be read at any of the {len(times)} sampled seconds "
-            f"({', '.join(str(time_ms) for time_ms in times)} ms): {first_failure}"
+            f"the picture could not be read at any of the {len(times)} sampled seconds:"
+            f" {first_failure}"
         )
 
     cards = group_cards(reads, profile.attribution)

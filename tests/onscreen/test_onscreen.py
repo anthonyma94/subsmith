@@ -511,3 +511,47 @@ def test_a_frame_stamped_for_another_second_is_refused_and_writes_no_card_file(
         )
 
     assert not (tmp_path / ONSCREEN_FILENAME).exists()
+
+
+def test_progress_reports_each_sampled_second_against_the_sample_count(tmp_path: Path) -> None:
+    seen: list[tuple[int, int]] = []
+
+    run_onscreen(
+        probe(4000),
+        (),
+        tmp_path,
+        engine=EngineName.LOCAL,
+        ocr=FakeEngine(),
+        frames=FakeFrameSource(),
+        on_progress=lambda current, total: seen.append((current, total)),
+    )
+
+    assert seen == [(1, 4), (2, 4), (3, 4), (4, 4)]
+
+
+def test_many_missed_seconds_are_counted_without_a_multi_kilobyte_list(tmp_path: Path) -> None:
+    frames = FakeFrameSource(fail_on=range(1000, 60_000, 1000))
+
+    result = run_onscreen(
+        probe(60_000), (), tmp_path, engine=EngineName.LOCAL, ocr=FakeEngine(), frames=frames
+    )
+
+    note = next(note for note in result.qa.notes if "could be decoded" in note)
+    assert "59 of 60" in note
+    assert "first at 1000 ms" in note
+    assert len(note) < 200
+
+
+def test_an_unreadable_picture_names_the_count_and_first_failure_not_every_time(
+    tmp_path: Path,
+) -> None:
+    frames = FakeFrameSource(fail_on=range(0, 120_000, 1000))
+
+    with pytest.raises(OnscreenError) as refusal:
+        run_onscreen(
+            probe(120_000), (), tmp_path, engine=EngineName.LOCAL, ocr=FakeEngine(), frames=frames
+        )
+
+    message = str(refusal.value)
+    assert "could not be read at any of the 120 sampled seconds" in message
+    assert len(message) < 300

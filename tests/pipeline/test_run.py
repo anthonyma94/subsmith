@@ -1460,3 +1460,27 @@ def test_a_silent_fixture_yields_no_segments_and_fails_by_name_before_any_output
         run(job, segments=())
     for name in (SEGMENTS_FILENAME, CUES_FILENAME, QA_FILENAME, "input.en.srt"):
         assert not (job.job_dir / name).exists(), name
+
+
+def test_run_targets_forwards_stage_progress_with_pass_and_target(
+    source: Path, tmp_path: Path
+) -> None:
+    pair = load_pair("ko", "en")
+    seen: list[Any] = []
+
+    run_targets(
+        make_job(source, tmp_path),
+        source=pair.source,
+        targets=[pair.target],
+        transcriber=FakeTranscriber(),
+        translator_for=lambda target: FakeTranslator(),
+        runner=FakeMediaRunner(),
+        on_progress=seen.append,
+    )
+
+    transcribe = [item for item in seen if item.stage == "transcribe"]
+    assert {item.pass_index for item in transcribe} == {PASS_ONE, PASS_TWO}
+    assert all((item.current, item.total) == (3, 3) for item in transcribe)
+    translate = [item for item in seen if item.stage == "translate"]
+    assert translate and all(item.target == "en" for item in translate)
+    assert not any(item.stage == "onscreen" for item in seen)
