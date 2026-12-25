@@ -283,7 +283,7 @@ video the skip rule would skip, and `--once` reconciles one pass and exits.
 |---|---|
 | `subsmith-cli models install` | Resolves the model pins in a source checkout and downloads the on-screen models for the shipped language profiles, verifying every file. `--lang <tag>` narrows it to one profile, `--whisper <name>` also fetches a speech model, and `--cuda` provisions the pinned CUDA 12 runtime (cuBLAS and cuDNN 9) for this platform; with no other selector it installs only that runtime. |
 | `subsmith-cli models status` | Lists the models already installed, without downloading; `models dir` prints the model directory. |
-| `subsmith-cli languages` | Lists the source-target pairs the shipped language profiles can run. Pass a target tag to filter, or `--json` for one object per pair. |
+| `subsmith-cli languages` | Lists the shipped languages with their tags and names. Pass a language tag to filter to that one language, or `--json` for one object per language with `tag` and `name`. |
 | `subsmith-cli probe <video> --target en` | Prints a video's streams and the skip rule's verdict for each target without creating a job directory or extracting audio. |
 | `subsmith-cli inspect <job_dir>` | Reports each artifact of a job directory as valid, missing or invalid, and prints the fields of each target's `qa.json`. |
 | `subsmith-cli status` | Reports whether every watched root reconciled within two intervals, and exits non-zero when one is stale. |
