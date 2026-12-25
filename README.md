@@ -133,6 +133,16 @@ flake input. The release workflow records each published Linux archive in
 latest recorded release. `nix build github:anthonyma94/subsmith` builds the package for
 `x86_64-linux`, whose `bin/subsmith-cli` starts and prints its version.
 
+The release workflow creates the `v<version>` tag on the commit that pins that release, so
+pinning the flake input to a tag installs that release:
+
+```nix
+subsmith.url = "github:anthonyma94/subsmith/v0.3.0";
+```
+
+Tags made before the pin flow (`v0.1.0` and `v0.2.0`) do not carry a pin and fetch the
+latest release instead.
+
 ### From source
 
 Python 3.14 and ffmpeg on `PATH` are required:

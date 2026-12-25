@@ -664,56 +664,125 @@ def _squash_land(repo: Repo, subject: str, version: str) -> str:
     return head
 
 
-def test_tag_release_tags_a_squash_merged_release_commit_and_pushes_the_tag(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "shape", ["squash", "bare", "merge", "merge-follow-up", "merge-of-main", "rebase"]
+)
+def test_release_tag_reports_every_landing_shape_without_creating_a_tag(
+    tmp_path: Path, shape: str
+) -> None:
+    """Detection covers every landing shape and writes nothing; the workflow makes the tag."""
     repo = init_repo(tmp_path, "0.0.0")
     commit(repo, "feat(cli): add a status verb")
     push_main(repo)
-    head = _squash_land(repo, "chore(release): 0.1.0 (#67)", "0.1.0")
+    if shape == "squash":
+        _squash_land(repo, "chore(release): 0.1.0 (#67)", "0.1.0")
+    elif shape == "bare":
+        _squash_land(repo, "chore(release): 0.1.0", "0.1.0")
+    elif shape == "merge":
+        _merge_land(repo, "0.1.0")
+    elif shape == "merge-follow-up":
+        _merge_land_branch(repo, "0.1.0")
+    elif shape == "merge-of-main":
+        owner = rev(repo, "HEAD")
+        git(repo.path, "switch", "-q", "-c", "chore/release-0.1.0", env=repo.env)
+        write_version(repo.path, "0.1.0")
+        git(repo.path, "add", VERSION_FILE, env=repo.env)
+        git(repo.path, "commit", "-q", "-m", "chore(release): 0.1.0", env=repo.env)
+        git(repo.path, "switch", "-q", "main", env=repo.env)
+        commit(repo, "fix(cli): repair a verb")
+        assert rev(repo, "HEAD") != owner
+        git(repo.path, "switch", "-q", "chore/release-0.1.0", env=repo.env)
+        merged_main = git(
+            repo.path,
+            "merge",
+            "-q",
+            "--no-ff",
+            "-m",
+            "Merge branch 'main' into chore/release-0.1.0",
+            "main",
+            env=repo.env,
+        )
+        assert merged_main.returncode == 0, merged_main.stderr
+        git(repo.path, "switch", "-q", "main", env=repo.env)
+        landed = git(
+            repo.path,
+            "merge",
+            "-q",
+            "--no-ff",
+            "-m",
+            "Merge pull request #67 from example/chore/release-0.1.0",
+            "chore/release-0.1.0",
+            env=repo.env,
+        )
+        assert landed.returncode == 0, landed.stderr
+        push_main(repo)
+    else:
+        _rebase_land_branch(repo, "0.1.0")
+    before = snapshot(repo)
 
-    result = run_release(repo, "--tag-release")
+    result = run_release(repo, "--release-tag")
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "v0.1.0"
-    assert rev(repo, "refs/tags/v0.1.0") == head
-    assert remote_ref(repo, "refs/tags/v0.1.0") == head
+    assert git(repo.path, "tag", "--list", env=repo.env).stdout.strip() == ""
+    assert remote_ref(repo, "refs/tags/v0.1.0") is None
+    assert snapshot(repo) == before
 
 
-def test_tag_release_also_tags_a_bare_release_subject(tmp_path: Path) -> None:
-    repo = init_repo(tmp_path, "0.0.0")
-    commit(repo, "feat(cli): add a status verb")
-    push_main(repo)
-    head = _squash_land(repo, "chore(release): 0.1.0", "0.1.0")
-
-    result = run_release(repo, "--tag-release")
-
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "v0.1.0"
-    assert rev(repo, "refs/tags/v0.1.0") == head
-
-
-def test_tag_release_prints_nothing_for_an_ordinary_commit(tmp_path: Path) -> None:
+def test_release_tag_prints_nothing_for_an_ordinary_commit(tmp_path: Path) -> None:
     repo = init_repo(tmp_path, "0.0.0")
     commit(repo, "feat(cli): add a status verb")
     push_main(repo)
     before = snapshot(repo)
 
-    result = run_release(repo, "--tag-release")
+    result = run_release(repo, "--release-tag")
 
     assert result.returncode == 0, result.stderr
     assert result.stdout == ""
     assert snapshot(repo) == before
 
 
-def test_tag_release_refuses_a_subject_whose_version_disagrees_with_the_literal(
-    tmp_path: Path,
+def test_release_tag_prints_nothing_for_a_merge_landing_with_no_release(tmp_path: Path) -> None:
+    repo = init_repo(tmp_path, "0.0.0")
+    commit(repo, "feat(cli): add a status verb")
+    push_main(repo)
+    git(repo.path, "switch", "-q", "-c", "feature/status", env=repo.env)
+    commit(repo, "feat(cli): add a second verb")
+    git(repo.path, "switch", "-q", "main", env=repo.env)
+    git(
+        repo.path,
+        "merge",
+        "-q",
+        "--no-ff",
+        "-m",
+        "Merge pull request #68 from example/feature/status",
+        "feature/status",
+        env=repo.env,
+    )
+    push_main(repo)
+    before = snapshot(repo)
+
+    result = run_release(repo, "--release-tag")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == ""
+    assert snapshot(repo) == before
+
+
+@pytest.mark.parametrize("shape", ["squash", "merge"])
+def test_release_tag_refuses_a_release_whose_version_disagrees_with_the_literal(
+    tmp_path: Path, shape: str
 ) -> None:
     repo = init_repo(tmp_path, "0.0.0")
     commit(repo, "feat(cli): add a status verb")
     push_main(repo)
-    _squash_land(repo, "chore(release): 0.1.0 (#67)", "0.2.0")
+    if shape == "squash":
+        _squash_land(repo, "chore(release): 0.1.0 (#67)", "0.2.0")
+    else:
+        _merge_land(repo, "0.2.0", subject="chore(release): 0.1.0")
     before = snapshot(repo)
 
-    result = run_release(repo, "--tag-release")
+    result = run_release(repo, "--release-tag")
 
     assert result.returncode != 0
     lines = result.stderr.strip().splitlines()
@@ -723,22 +792,67 @@ def test_tag_release_refuses_a_subject_whose_version_disagrees_with_the_literal(
     assert snapshot(repo) == before
 
 
-def test_tag_release_is_idempotent_when_the_tag_already_points_at_head(tmp_path: Path) -> None:
+def test_release_tag_refuses_a_release_subject_that_is_not_semver(tmp_path: Path) -> None:
     repo = init_repo(tmp_path, "0.0.0")
     commit(repo, "feat(cli): add a status verb")
     push_main(repo)
-    head = _squash_land(repo, "chore(release): 0.1.0 (#67)", "0.1.0")
-    first = run_release(repo, "--tag-release")
-    assert first.returncode == 0, first.stderr
+    _squash_land(repo, "chore(release): one (#67)", "0.1.0")
 
-    second = run_release(repo, "--tag-release")
+    result = run_release(repo, "--release-tag")
+
+    assert result.returncode != 0
+    assert "SemVer" in result.stderr
+    assert git(repo.path, "tag", "--list", env=repo.env).stdout.strip() == ""
+
+
+def test_release_tag_reports_the_same_release_on_a_second_run_without_touching_tags(
+    tmp_path: Path,
+) -> None:
+    repo = init_repo(tmp_path, "0.0.0")
+    commit(repo, "feat(cli): add a status verb")
+    push_main(repo)
+    _merge_land(repo, "0.1.0")
+
+    first = run_release(repo, "--release-tag")
+    assert first.returncode == 0, first.stderr
+    assert first.stdout.strip() == "v0.1.0"
+    before = snapshot(repo)
+
+    second = run_release(repo, "--release-tag")
 
     assert second.returncode == 0, second.stderr
     assert second.stdout.strip() == "v0.1.0"
-    assert rev(repo, "refs/tags/v0.1.0") == head
+    assert snapshot(repo) == before
 
 
-def test_tag_release_refuses_a_tag_that_exists_at_another_commit(tmp_path: Path) -> None:
+def test_release_tag_reports_the_release_after_a_pin_commit_and_tag_landed(
+    tmp_path: Path,
+) -> None:
+    """A tag on the pin commit one commit later does not hide the landed release."""
+    repo = init_repo(tmp_path, "0.0.0")
+    commit(repo, "feat(cli): add a status verb")
+    push_main(repo)
+    _squash_land(repo, "chore(release): 0.1.0 (#67)", "0.1.0")
+    pin = commit_file(
+        repo,
+        "packaging/release-archive.json",
+        '{"version": "0.1.0"}\n',
+        "build(packaging): pin the v0.1.0 release archive",
+    )
+    git(repo.path, "tag", "v0.1.0", pin, env=repo.env)
+    git(repo.path, "push", "-q", "origin", "refs/tags/v0.1.0", env=repo.env)
+    git(repo.path, "reset", "-q", "--hard", "HEAD^", env=repo.env)
+    before = snapshot(repo)
+
+    result = run_release(repo, "--release-tag")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "v0.1.0"
+    assert rev(repo, "refs/tags/v0.1.0") == pin
+    assert snapshot(repo) == before
+
+
+def test_release_tag_leaves_a_tag_at_an_earlier_commit_alone(tmp_path: Path) -> None:
     repo = init_repo(tmp_path, "0.0.0")
     earlier = rev(repo, "HEAD")
     commit(repo, "feat(cli): add a status verb")
@@ -746,25 +860,53 @@ def test_tag_release_refuses_a_tag_that_exists_at_another_commit(tmp_path: Path)
     git(repo.path, "tag", "v0.1.0", earlier, env=repo.env)
     _squash_land(repo, "chore(release): 0.1.0 (#67)", "0.1.0")
 
-    result = run_release(repo, "--tag-release")
+    result = run_release(repo, "--release-tag")
 
-    assert result.returncode != 0
-    assert "v0.1.0" in result.stderr
-    assert "already exists" in result.stderr
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "v0.1.0"
     assert rev(repo, "refs/tags/v0.1.0") == earlier
+    assert remote_ref(repo, "refs/tags/v0.1.0") is None
 
 
-def test_tag_release_refuses_a_release_subject_that_is_not_semver(tmp_path: Path) -> None:
+def test_prepare_after_the_tag_landed_on_the_pin_commit_is_not_unfinished(
+    tmp_path: Path,
+) -> None:
     repo = init_repo(tmp_path, "0.0.0")
     commit(repo, "feat(cli): add a status verb")
     push_main(repo)
-    _squash_land(repo, "chore(release): one (#67)", "0.1.0")
+    _squash_land(repo, "chore(release): 0.1.0 (#67)", "0.1.0")
+    pin = commit_file(
+        repo,
+        "packaging/release-archive.json",
+        '{"version": "0.1.0"}\n',
+        "build(packaging): pin the v0.1.0 release archive",
+    )
+    push_main(repo)
+    git(repo.path, "tag", "v0.1.0", pin, env=repo.env)
+    git(repo.path, "push", "-q", "origin", "refs/tags/v0.1.0", env=repo.env)
 
-    result = run_release(repo, "--tag-release")
+    result = run_release(repo, "--dry-run")
 
     assert result.returncode != 0
-    assert "SemVer" in result.stderr
-    assert git(repo.path, "tag", "--list", env=repo.env).stdout.strip() == ""
+    assert "unfinished release" not in result.stderr
+    assert "no commit in v0.1.0..HEAD bumps the version" in result.stderr
+
+
+def test_a_merge_commit_landing_an_untagged_release_blocks_the_next_prepare(tmp_path: Path) -> None:
+    repo = init_repo(tmp_path, "0.0.0")
+    commit(repo, "feat(cli): add a status verb")
+    push_main(repo)
+    _merge_land(repo, "0.1.0")
+    before = snapshot(repo)
+
+    result = run_release(repo, "--dry-run")
+
+    assert result.returncode != 0
+    lines = result.stderr.strip().splitlines()
+    assert len(lines) == 1, result.stderr
+    assert "unfinished release" in lines[0]
+    assert "v0.1.0" in lines[0]
+    assert snapshot(repo) == before
 
 
 def _merge_land(repo: Repo, version: str, *, subject: str | None = None) -> str:
@@ -814,209 +956,6 @@ def _merge_land_branch(repo: Repo, version: str) -> str:
     return head
 
 
-def test_tag_release_tags_a_merge_commit_that_lands_a_release_commit(tmp_path: Path) -> None:
-    repo = init_repo(tmp_path, "0.0.0")
-    commit(repo, "feat(cli): add a status verb")
-    push_main(repo)
-    head = _merge_land(repo, "0.1.0")
-
-    result = run_release(repo, "--tag-release")
-
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "v0.1.0"
-    assert rev(repo, "refs/tags/v0.1.0") == head
-    assert remote_ref(repo, "refs/tags/v0.1.0") == head
-
-
-def test_tag_release_refuses_a_merge_commit_whose_release_version_disagrees_with_the_literal(
-    tmp_path: Path,
-) -> None:
-    repo = init_repo(tmp_path, "0.0.0")
-    commit(repo, "feat(cli): add a status verb")
-    push_main(repo)
-    _merge_land(repo, "0.2.0", subject="chore(release): 0.1.0")
-    before = snapshot(repo)
-
-    result = run_release(repo, "--tag-release")
-
-    assert result.returncode != 0
-    assert "0.1.0" in result.stderr
-    assert "0.2.0" in result.stderr
-    assert snapshot(repo) == before
-
-
-def test_tag_release_tags_nothing_for_a_merge_commit_that_lands_no_release(tmp_path: Path) -> None:
-    repo = init_repo(tmp_path, "0.0.0")
-    commit(repo, "feat(cli): add a status verb")
-    push_main(repo)
-    git(repo.path, "switch", "-q", "-c", "feature/status", env=repo.env)
-    commit(repo, "feat(cli): add a second verb")
-    git(repo.path, "switch", "-q", "main", env=repo.env)
-    git(
-        repo.path,
-        "merge",
-        "-q",
-        "--no-ff",
-        "-m",
-        "Merge pull request #68 from example/feature/status",
-        "feature/status",
-        env=repo.env,
-    )
-    push_main(repo)
-    before = snapshot(repo)
-
-    result = run_release(repo, "--tag-release")
-
-    assert result.returncode == 0, result.stderr
-    assert result.stdout == ""
-    assert snapshot(repo) == before
-
-
-def test_tag_release_pushes_a_local_tag_at_head_that_origin_lacks(tmp_path: Path) -> None:
-    repo = init_repo(tmp_path, "0.0.0")
-    commit(repo, "feat(cli): add a status verb")
-    push_main(repo)
-    head = _squash_land(repo, "chore(release): 0.1.0 (#67)", "0.1.0")
-    git(repo.path, "tag", "v0.1.0", head, env=repo.env)
-    assert remote_ref(repo, "refs/tags/v0.1.0") is None
-
-    result = run_release(repo, "--tag-release")
-
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "v0.1.0"
-    assert remote_ref(repo, "refs/tags/v0.1.0") == head
-
-
-def test_tag_release_refuses_a_local_tag_at_head_that_origin_carries_at_another_commit(
-    tmp_path: Path,
-) -> None:
-    repo = init_repo(tmp_path, "0.0.0")
-    earlier = rev(repo, "HEAD")
-    commit(repo, "feat(cli): add a status verb")
-    push_main(repo)
-    git(repo.path, "tag", "v0.1.0", earlier, env=repo.env)
-    git(repo.path, "push", "-q", "origin", "refs/tags/v0.1.0", env=repo.env)
-    head = _squash_land(repo, "chore(release): 0.1.0 (#67)", "0.1.0")
-    git(repo.path, "tag", "-f", "v0.1.0", head, env=repo.env)
-
-    result = run_release(repo, "--tag-release")
-
-    assert result.returncode != 0
-    assert "v0.1.0" in result.stderr
-    assert "origin" in result.stderr
-
-
-def test_a_merge_commit_landing_an_untagged_release_blocks_the_next_prepare(tmp_path: Path) -> None:
-    repo = init_repo(tmp_path, "0.0.0")
-    commit(repo, "feat(cli): add a status verb")
-    push_main(repo)
-    _merge_land(repo, "0.1.0")
-    before = snapshot(repo)
-
-    result = run_release(repo, "--dry-run")
-
-    assert result.returncode != 0
-    lines = result.stderr.strip().splitlines()
-    assert len(lines) == 1, result.stderr
-    assert "unfinished release" in lines[0]
-    assert "v0.1.0" in lines[0]
-    assert snapshot(repo) == before
-
-
-def test_tag_release_tags_a_merge_commit_carrying_a_commit_after_the_release_commit(
-    tmp_path: Path,
-) -> None:
-    repo = init_repo(tmp_path, "0.0.0")
-    commit(repo, "feat(cli): add a status verb")
-    push_main(repo)
-    head = _merge_land_branch(repo, "0.1.0")
-
-    result = run_release(repo, "--tag-release")
-
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "v0.1.0"
-    assert rev(repo, "refs/tags/v0.1.0") == head
-    assert remote_ref(repo, "refs/tags/v0.1.0") == head
-
-
-def test_tag_release_tags_a_merge_of_main_into_the_release_branch(tmp_path: Path) -> None:
-    repo = init_repo(tmp_path, "0.0.0")
-    commit(repo, "feat(cli): add a status verb")
-    push_main(repo)
-    owner = rev(repo, "HEAD")
-    created = git(repo.path, "switch", "-q", "-c", "chore/release-0.1.0", env=repo.env)
-    assert created.returncode == 0, created.stderr
-    write_version(repo.path, "0.1.0")
-    git(repo.path, "add", VERSION_FILE, env=repo.env)
-    git(repo.path, "commit", "-q", "-m", "chore(release): 0.1.0", env=repo.env)
-    git(repo.path, "switch", "-q", "main", env=repo.env)
-    commit(repo, "fix(cli): repair a verb")
-    assert rev(repo, "HEAD") != owner
-    git(repo.path, "switch", "-q", "chore/release-0.1.0", env=repo.env)
-    merged_main = git(
-        repo.path,
-        "merge",
-        "-q",
-        "--no-ff",
-        "-m",
-        "Merge branch 'main' into chore/release-0.1.0",
-        "main",
-        env=repo.env,
-    )
-    assert merged_main.returncode == 0, merged_main.stderr
-    git(repo.path, "switch", "-q", "main", env=repo.env)
-    landed = git(
-        repo.path,
-        "merge",
-        "-q",
-        "--no-ff",
-        "-m",
-        "Merge pull request #67 from example/chore/release-0.1.0",
-        "chore/release-0.1.0",
-        env=repo.env,
-    )
-    assert landed.returncode == 0, landed.stderr
-    head = rev(repo, "HEAD")
-    push_main(repo)
-
-    result = run_release(repo, "--tag-release")
-
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "v0.1.0"
-    assert rev(repo, "refs/tags/v0.1.0") == head
-
-
-def test_tag_release_tags_a_rebase_landing_whose_release_commit_is_not_the_tip(
-    tmp_path: Path,
-) -> None:
-    repo = init_repo(tmp_path, "0.0.0")
-    commit(repo, "feat(cli): add a status verb")
-    push_main(repo)
-    owner = rev(repo, "HEAD")
-    git(repo.path, "switch", "-q", "-c", "chore/release-0.1.0", env=repo.env)
-    write_version(repo.path, "0.1.0")
-    git(repo.path, "add", VERSION_FILE, env=repo.env)
-    git(repo.path, "commit", "-q", "-m", "chore(release): 0.1.0", env=repo.env)
-    commit(repo, "fix(docs): correct a release note line")
-    rebased = git(repo.path, "rebase", "-q", "main", env=repo.env)
-    assert rebased.returncode == 0, rebased.stderr
-    git(repo.path, "switch", "-q", "main", env=repo.env)
-    fast_forward = git(repo.path, "merge", "-q", "--ff-only", "chore/release-0.1.0", env=repo.env)
-    assert fast_forward.returncode == 0, fast_forward.stderr
-    head = rev(repo, "HEAD")
-    assert rev(repo, "HEAD^") != owner
-    tip_subject = git(repo.path, "log", "-1", "--format=%s", env=repo.env).stdout.strip()
-    assert tip_subject == "fix(docs): correct a release note line"
-    push_main(repo)
-
-    result = run_release(repo, "--tag-release")
-
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "v0.1.0"
-    assert rev(repo, "refs/tags/v0.1.0") == head
-    assert remote_ref(repo, "refs/tags/v0.1.0") == head
-
-
 def _rebase_land_branch(repo: Repo, version: str) -> str:
     """A rebase landing whose release commit is followed by one later commit, fast-forwarded."""
     git(repo.path, "switch", "-q", "-c", f"chore/release-{version}", env=repo.env)
@@ -1036,89 +975,6 @@ def _rebase_land_branch(repo: Repo, version: str) -> str:
     return head
 
 
-def test_tag_release_tags_a_merge_commit_again_on_a_second_run(tmp_path: Path) -> None:
-    repo = init_repo(tmp_path, "0.0.0")
-    commit(repo, "feat(cli): add a status verb")
-    push_main(repo)
-    head = _merge_land(repo, "0.1.0")
-    first = run_release(repo, "--tag-release")
-    assert first.returncode == 0, first.stderr
-    assert first.stdout.strip() == "v0.1.0"
-
-    second = run_release(repo, "--tag-release")
-
-    assert second.returncode == 0, second.stderr
-    assert second.stdout.strip() == "v0.1.0"
-    assert rev(repo, "refs/tags/v0.1.0") == head
-    assert remote_ref(repo, "refs/tags/v0.1.0") == head
-
-
-def test_tag_release_tags_a_merge_landing_with_a_follow_up_commit_again_on_a_second_run(
-    tmp_path: Path,
-) -> None:
-    repo = init_repo(tmp_path, "0.0.0")
-    commit(repo, "feat(cli): add a status verb")
-    push_main(repo)
-    head = _merge_land_branch(repo, "0.1.0")
-    first = run_release(repo, "--tag-release")
-    assert first.returncode == 0, first.stderr
-    assert first.stdout.strip() == "v0.1.0"
-
-    second = run_release(repo, "--tag-release")
-
-    assert second.returncode == 0, second.stderr
-    assert second.stdout.strip() == "v0.1.0"
-    assert rev(repo, "refs/tags/v0.1.0") == head
-
-
-def test_tag_release_tags_a_rebase_landing_again_on_a_second_run(tmp_path: Path) -> None:
-    repo = init_repo(tmp_path, "0.0.0")
-    commit(repo, "feat(cli): add a status verb")
-    push_main(repo)
-    head = _rebase_land_branch(repo, "0.1.0")
-    first = run_release(repo, "--tag-release")
-    assert first.returncode == 0, first.stderr
-    assert first.stdout.strip() == "v0.1.0"
-
-    second = run_release(repo, "--tag-release")
-
-    assert second.returncode == 0, second.stderr
-    assert second.stdout.strip() == "v0.1.0"
-    assert rev(repo, "refs/tags/v0.1.0") == head
-
-
-def test_tag_release_pushes_a_local_tag_at_head_after_a_merge_commit_landing(
-    tmp_path: Path,
-) -> None:
-    repo = init_repo(tmp_path, "0.0.0")
-    commit(repo, "feat(cli): add a status verb")
-    push_main(repo)
-    head = _merge_land(repo, "0.1.0")
-    git(repo.path, "tag", "v0.1.0", head, env=repo.env)
-    assert remote_ref(repo, "refs/tags/v0.1.0") is None
-
-    result = run_release(repo, "--tag-release")
-
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "v0.1.0"
-    assert remote_ref(repo, "refs/tags/v0.1.0") == head
-
-
-def test_tag_release_pushes_a_local_tag_at_head_after_a_rebase_landing(tmp_path: Path) -> None:
-    repo = init_repo(tmp_path, "0.0.0")
-    commit(repo, "feat(cli): add a status verb")
-    push_main(repo)
-    head = _rebase_land_branch(repo, "0.1.0")
-    git(repo.path, "tag", "v0.1.0", head, env=repo.env)
-    assert remote_ref(repo, "refs/tags/v0.1.0") is None
-
-    result = run_release(repo, "--tag-release")
-
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "v0.1.0"
-    assert remote_ref(repo, "refs/tags/v0.1.0") == head
-
-
 def test_a_reverted_untagged_merge_landing_lets_the_next_prepare_rerun(tmp_path: Path) -> None:
     repo = init_repo(tmp_path, "0.0.0")
     commit(repo, "feat(cli): add a status verb")
@@ -1129,10 +985,10 @@ def test_a_reverted_untagged_merge_landing_lets_the_next_prepare_rerun(tmp_path:
     assert reverted.returncode == 0, reverted.stderr
     push_main(repo)
 
-    tagged = run_release(repo, "--tag-release")
+    detected = run_release(repo, "--release-tag")
 
-    assert tagged.returncode == 0, tagged.stderr
-    assert tagged.stdout == ""
+    assert detected.returncode == 0, detected.stderr
+    assert detected.stdout == ""
     assert remote_ref(repo, "refs/tags/v0.1.0") is None
 
     dry = run_release(repo, "--dry-run")
@@ -1150,10 +1006,10 @@ def test_a_reverted_untagged_squash_landing_lets_the_next_prepare_rerun(tmp_path
     assert reverted.returncode == 0, reverted.stderr
     push_main(repo)
 
-    tagged = run_release(repo, "--tag-release")
+    detected = run_release(repo, "--release-tag")
 
-    assert tagged.returncode == 0, tagged.stderr
-    assert tagged.stdout == ""
+    assert detected.returncode == 0, detected.stderr
+    assert detected.stdout == ""
     assert remote_ref(repo, "refs/tags/v0.1.0") is None
 
     dry = run_release(repo, "--dry-run")
@@ -1249,47 +1105,6 @@ def test_a_release_commit_with_no_git_identity_rolls_back_and_names_the_cause(
     assert "prepared v0.1.0 on chore/release-0.1.0" in retried.stdout
 
 
-def test_tag_release_pushes_an_annotated_tag_at_head_and_accepts_it_once_it_landed(
-    tmp_path: Path,
-) -> None:
-    repo = init_repo(tmp_path, "0.0.0")
-    commit(repo, "feat(cli): add a status verb")
-    push_main(repo)
-    head = _squash_land(repo, "chore(release): 0.1.0 (#67)", "0.1.0")
-    git(repo.path, "tag", "-a", "v0.1.0", "-m", "subsmith 0.1.0", head, env=repo.env)
-    assert remote_ref(repo, "refs/tags/v0.1.0") is None
-
-    first = run_release(repo, "--tag-release")
-
-    assert first.returncode == 0, first.stderr
-    assert first.stdout.strip() == "v0.1.0"
-    peeled = git(repo.path, "rev-parse", "refs/tags/v0.1.0^{commit}", env=repo.env).stdout.strip()
-    assert peeled == head
-    assert remote_ref(repo, "refs/tags/v0.1.0") is not None
-
-    second = run_release(repo, "--tag-release")
-
-    assert second.returncode == 0, second.stderr
-    assert second.stdout.strip() == "v0.1.0"
-
-
-def test_tag_release_accepts_an_annotated_tag_on_origin_at_head_without_a_local_tag(
-    tmp_path: Path,
-) -> None:
-    repo = init_repo(tmp_path, "0.0.0")
-    commit(repo, "feat(cli): add a status verb")
-    push_main(repo)
-    head = _squash_land(repo, "chore(release): 0.1.0 (#67)", "0.1.0")
-    git(repo.path, "tag", "-a", "v0.1.0", "-m", "subsmith 0.1.0", head, env=repo.env)
-    git(repo.path, "push", "-q", "origin", "refs/tags/v0.1.0", env=repo.env)
-    git(repo.path, "tag", "-d", "v0.1.0", env=repo.env)
-
-    result = run_release(repo, "--tag-release")
-
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "v0.1.0"
-
-
 def test_prepare_does_not_call_an_annotated_tagged_release_unfinished(tmp_path: Path) -> None:
     repo = init_repo(tmp_path, "0.0.0")
     commit(repo, "feat(cli): add a status verb")
@@ -1320,22 +1135,6 @@ def test_prepare_accepts_an_annotated_tag_at_head_on_origin(tmp_path: Path) -> N
     assert result.returncode == 0, result.stderr
     assert "unfinished release" not in result.stderr
     assert_dry_run(result.stdout, "0.2.0", "v0.2.0")
-
-
-def test_tag_release_refuses_an_annotated_tag_at_another_commit(tmp_path: Path) -> None:
-    repo = init_repo(tmp_path, "0.0.0")
-    earlier = rev(repo, "HEAD")
-    commit(repo, "feat(cli): add a status verb")
-    push_main(repo)
-    git(repo.path, "tag", "-a", "v0.1.0", "-m", "subsmith 0.1.0", earlier, env=repo.env)
-    _squash_land(repo, "chore(release): 0.1.0 (#67)", "0.1.0")
-
-    result = run_release(repo, "--tag-release")
-
-    assert result.returncode != 0
-    assert "v0.1.0" in result.stderr
-    assert "already exists" in result.stderr
-    assert rev(repo, "refs/tags/v0.1.0^{commit}") == earlier
 
 
 def test_notes_render_every_conventional_message_under_its_section(tmp_path: Path) -> None:
@@ -1467,6 +1266,30 @@ def test_notes_leave_out_the_landed_release_commit(tmp_path: Path) -> None:
 
     assert result.returncode == 0, result.stderr
     assert "chore(release)" not in result.stdout
+    assert "- feat(cli): add a status verb" in sections_of(result.stdout)["Features"]
+
+
+def test_notes_leave_out_the_release_pin_commit(tmp_path: Path) -> None:
+    """The tag sits on the pin commit; its machinery subject is not a changelog entry."""
+    repo = init_repo(tmp_path, "0.1.0", with_remote=False)
+    git(repo.path, "tag", "v0.1.0", env=repo.env)
+    commit(repo, "feat(cli): add a status verb")
+    write_version(repo.path, "0.2.0")
+    git(repo.path, "add", VERSION_FILE, env=repo.env)
+    git(repo.path, "commit", "-q", "-m", "chore(release): 0.2.0 (#71)", env=repo.env)
+    commit_file(
+        repo,
+        "packaging/release-archive.json",
+        '{"version": "0.2.0"}\n',
+        "build(packaging): pin the v0.2.0 release archive",
+    )
+    git(repo.path, "tag", "v0.2.0", env=repo.env)
+    add_github_origin(repo)
+
+    result = run_release(repo, "--notes", "v0.2.0")
+
+    assert result.returncode == 0, result.stderr
+    assert "build(packaging)" not in result.stdout
     assert "- feat(cli): add a status verb" in sections_of(result.stdout)["Features"]
 
 
@@ -1614,5 +1437,5 @@ def test_the_release_workflow_triggers_on_main_and_guards_every_job_on_the_tag()
     trigger = workflow.split("\njobs:\n", 1)[0].split("\non:\n", 1)[1]
     assert trigger.split("\npermissions:", 1)[0].rstrip() == "  push:\n    branches: [main]"
 
-    for job in ("ci", "archives", "images", "publish", "release-pin"):
-        assert "if: needs.tag.outputs.tag != ''" in workflow_job(workflow, job)
+    for job in ("ci", "archives", "images", "publish"):
+        assert "if: needs.detect.outputs.tag != ''" in workflow_job(workflow, job)

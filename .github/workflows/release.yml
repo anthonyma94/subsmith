@@ -3,15 +3,21 @@ name: release
 # A merged release pull request is the release. The pull request carries the next version in
 # the one __version__ literal and the title `chore(release): <version>`; once it is merged
 # (squash merged, so the landed subject is `chore(release): <version> (#N)`; a rebase merge or
-# a merge commit, including a release branch with later commits or a merge of main), this
-# workflow tags that commit, runs the shared check on both runners, builds the Windows and Linux
-# archives, builds and publishes the CPU and CUDA container images, and creates the GitHub
-# release with the notes rendered from the commits since the previous v tag, then records
-# that Linux archive's version, tag URL and sha256 in packaging/release-archive.json on main
-# through the release environment's deploy key, which is on the ruleset bypass list.
-# Re-running the workflow on the same head reports the same tag, and a release landing that
-# is reverted before it was tagged is abandoned. Every other push to main exits without
-# tagging or publishing anything.
+# a merge commit, including a release branch with later commits or a merge of main), the
+# `detect` job reports that release, the shared check runs on both runners, the Windows and
+# Linux archives are built and the CPU and CUDA container images are published, then the
+# `publish` job writes the Linux archive's version, tag URL and sha256 into
+# packaging/release-archive.json, commits the pin on a temporary branch, creates the v tag and
+# the GitHub release at that commit, checks the published download and the tag's flake as a
+# user reaches them, and only then fast-forwards main to the pin commit through the release
+# environment's deploy key, which is on the ruleset bypass list. A tag therefore names the
+# commit that pins its own archive: `github:anthonyma94/subsmith/v<version>` installs that
+# release, and `github:anthonyma94/subsmith` follows main, so `nix flake update` moves it to
+# the latest release. A failed check deletes the release, the tag and the temporary branch
+# and leaves main untouched, so the previous release keeps serving. Re-running the workflow
+# on the same head repairs or reports the release, and a release landing reverted before its
+# archive exists is abandoned. Every other push to main detects no release and publishes
+# nothing.
 on:
   push:
     branches: [main]
@@ -21,7 +27,7 @@ permissions:
   packages: write
 
 jobs:
-  tag:
+  detect:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.release.outputs.tag }}
@@ -31,27 +37,27 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
-      - name: tag the landed release commit
+      - name: detect the landed release
         id: release
         run: |
-          tag="$(python3 scripts/release.py --tag-release)"
+          tag="$(python3 scripts/release.py --release-tag)"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           if [ -n "$tag" ]; then
-            echo "releasing $tag at $GITHUB_SHA"
+            echo "releasing $tag for $GITHUB_SHA"
           else
             echo "push $(git rev-parse --short HEAD) is not a release; nothing to publish"
           fi
 
   ci:
-    needs: tag
-    if: needs.tag.outputs.tag != ''
+    needs: detect
+    if: needs.detect.outputs.tag != ''
     uses: ./.github/workflows/check.yml
     with:
       full: true
 
   archives:
-    needs: [tag, ci]
-    if: needs.tag.outputs.tag != ''
+    needs: [detect, ci]
+    if: needs.detect.outputs.tag != ''
     strategy:
       fail-fast: false
       matrix:
@@ -135,8 +141,8 @@ jobs:
           if-no-files-found: error
 
   images:
-    needs: [tag, ci]
-    if: needs.tag.outputs.tag != ''
+    needs: [detect, ci]
+    if: needs.detect.outputs.tag != ''
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -147,7 +153,7 @@ jobs:
 
       - name: build and push the CPU and CUDA images
         env:
-          TAG: ${{ needs.tag.outputs.tag }}
+          TAG: ${{ needs.detect.outputs.tag }}
           REPO: ${{ github.repository }}
         run: |
           owner="$(echo "$REPO" | tr '[:upper:]' '[:lower:]')"
@@ -156,104 +162,42 @@ jobs:
             docker build -f "Dockerfile.$variant" -t "$image" .
             docker push "$image"
             docker tag "$image" "ghcr.io/$owner:$variant"
-            docker push "ghcr.io/$owner:$variant"
+            docker push "$image"
           done
 
   publish:
-    needs: [tag, archives, images]
-    if: needs.tag.outputs.tag != ''
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          fetch-tags: true
-      - uses: actions/download-artifact@v8
-        with:
-          path: release
-          merge-multiple: true
-      - name: write the release notes for the tag
-        env:
-          TAG: ${{ needs.tag.outputs.tag }}
-        run: python3 scripts/release.py --notes "$TAG" > release-notes.md
-      - name: attach both archives to the GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ needs.tag.outputs.tag }}
-        run: |
-          gh release create "$TAG" \
-            release/subsmith-windows-x64.zip release/subsmith-linux-x64.tar.gz \
-            --title "$TAG" --notes-file release-notes.md
-
-  release-pin:
-    needs: [tag, publish]
-    if: needs.tag.outputs.tag != ''
+    needs: [detect, ci, archives, images]
+    if: needs.detect.outputs.tag != ''
     runs-on: ubuntu-latest
     environment: release
     env:
-      RELEASE_TAG: ${{ needs.tag.outputs.tag }}
+      RELEASE_TAG: ${{ needs.detect.outputs.tag }}
     steps:
       # The release environment's deploy key is on the ruleset bypass list; checkout
-      # configures it locally so the pin commit can be pushed straight to main.
+      # configures it locally so the pin branch, the tag and the fast-forward of main use it.
       - uses: actions/checkout@v7
         with:
           ref: main
           fetch-depth: 0
+          fetch-tags: true
           ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
           persist-credentials: true
 
-      - name: download the published archive and digest it
-        id: archive
-        run: |
-          version="${RELEASE_TAG#v}"
-          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/subsmith-linux-x64.tar.gz"
-          downloaded=false
-          for attempt in $(seq 1 12); do
-            rm -f subsmith-linux-x64.tar.gz
-            if curl -fsSL --retry 3 "$url" -o subsmith-linux-x64.tar.gz && [ -s subsmith-linux-x64.tar.gz ]; then
-              downloaded=true
-              break
-            fi
-            echo "release asset not ready (attempt $attempt): $url" >&2
-            sleep 10
-          done
-          if [ "$downloaded" != true ]; then
-            echo "release archive did not appear: $url" >&2
-            exit 1
-          fi
-          sha256="$(sha256sum subsmith-linux-x64.tar.gz | cut -d' ' -f1)"
-          rm subsmith-linux-x64.tar.gz
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+      - name: point origin at the deploy-key SSH remote
+        run: git remote set-url origin "git@github.com:${GITHUB_REPOSITORY}.git"
 
-      - name: rewrite the release archive pin
-        run: |
-          python3 scripts/update_release_archive.py \
-            "${{ steps.archive.outputs.version }}" "${{ steps.archive.outputs.sha256 }}"
+      - uses: actions/download-artifact@v8
+        with:
+          path: release
+          merge-multiple: true
 
       - uses: cachix/install-nix-action@v32
 
-      - name: build the pinned package and check its version
+      - name: pin the archive, publish the release at that commit and advance main
         env:
-          VERSION: ${{ steps.archive.outputs.version }}
-        run: |
-          out="$(nix build --no-link --print-out-paths .#default)"
-          version="$("$out/bin/subsmith-cli" --version)"
-          test "$version" = "subsmith-cli ${VERSION}"
-          test "$(nix eval --raw .#packages.x86_64-linux.default.version)" = "${VERSION}"
-
-      - name: commit the pin to main
-        env:
-          VERSION: ${{ steps.archive.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add packaging/release-archive.json
-          if git diff --cached --quiet; then
-            echo "release pin already names v${VERSION}"
-            exit 0
-          fi
-          git commit -m "build(packaging): pin the v${VERSION} release archive"
-          git remote set-url origin "git@github.com:${GITHUB_REPOSITORY}.git"
-          git push origin HEAD:main
+          python3 scripts/publish_release.py "${RELEASE_TAG}" release
