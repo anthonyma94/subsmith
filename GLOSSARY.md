@@ -250,16 +250,20 @@ Where: `src/subsmith/pipeline/interpretation.py` (`DroppedSpan`, `interpret_runs
 The lines a run writes on stdout as its steps and deliverables complete: a progress line per
 finished step (and, when piped, throttled running lines and a line at each phase change) in
 the `subsmith-cli: <step>/<total> <caption>: ...` shape, and `wrote <path>` per deliverable.
-Under `--json` stdout holds one JSON object per line and the human rendering moves to
-stderr, so stdout is nothing but parseable objects; a stage event carries `stage`,
-`stage_id`, `pass`, `caption`, `phase`, `status`, `step`, `total`, `fraction`, `eta_ms` and
-`elapsed_ms`, plus `target` for a per-target step. `stage` keeps the legacy plan label
-(`transcribe 1/2` for the two passes, the step id otherwise), `stage_id` is the step spec's
-machine id, `pass` is the recognition pass or null, and `phase` is the phase's human label
-or null.
+A run that processed at least one video exits 0 with one closing line after its last
+outcome line, `subsmith-cli: finished in <duration>`, the wall time of the whole invocation;
+a non-zero exit, an interrupted run and a run whose inputs were all skipped print neither
+that line nor its event. Under `--json` stdout holds one JSON object per line and the human
+rendering moves to stderr, so stdout is nothing but parseable objects; a stage event carries
+`stage`, `stage_id`, `pass`, `caption`, `phase`, `status`, `step`, `total`, `fraction`,
+`eta_ms` and `elapsed_ms`, plus `target` for a per-target step, and the closing event is
+`{"event": "finished", "elapsed_ms": <int>}` on stdout while its human line goes to stderr.
+`stage` keeps the legacy plan label (`transcribe 1/2` for the two passes, the step id
+otherwise), `stage_id` is the step spec's machine id, `pass` is the recognition pass or
+null, and `phase` is the phase's human label or null.
 
-Where: `src/subsmith/cli/progress.py` (`ProgressView`, `event_payload`, `spec_for`),
-`src/subsmith/cli/run.py` (`_Events`, `_stage_printer`)
+Where: `src/subsmith/cli/progress.py` (`ProgressView`, `event_payload`, `spec_for`,
+`format_duration`), `src/subsmith/cli/run.py` (`_Events`, `_stage_printer`)
 
 ## execution provider
 
@@ -758,7 +762,10 @@ span kept out of the file and writes only the declared source's cues; a file who
 speech is the interpreter's exits 1 naming the detected language and writes no subtitle.
 `--json` makes stdout one JSON object per event with human lines on stderr (`dropped`
 carries the dropped spans); one SIGINT stops the run after the stage it is in and exits
-130, and a second SIGINT ends it at once.
+130, and a second SIGINT ends it at once. A run that processed at least one video closes
+with `subsmith-cli: finished in <duration>`, the wall time of the whole invocation, after
+its last outcome line; a non-zero exit, an interrupt and a run whose inputs were all skipped
+print neither that line nor a `finished` event.
 
 Where: `src/subsmith/cli/run.py` (`main`, `_embedded_matches`),
 `src/subsmith/cli/__init__.py`
@@ -964,13 +971,14 @@ Where: `models.toml`, `src/subsmith/model_lock.py`, `src/subsmith/models.py`
 
 The three log levels the global flags select: default info (the progress view and our own
 warnings), `--verbose` debug (third-party library detail and per-step timings) and `--quiet`
-errors and final paths only. Third-party noise is silent by default: Hugging Face hub logging
-is set to error with its progress bars disabled (`HF_HUB_DISABLE_PROGRESS_BARS`), and the
-OCR engine sets onnxruntime's logger severity to error immediately before it opens sessions;
-`--verbose` restores warnings and bars. A watch run hands its level to every job child as
-`--verbose` or `--quiet` before the verb and gates the loop's own status lines and warnings
-the same way. Under `--quiet` a non-JSON run prints only written paths: the skip and dropped
-human lines are suppressed, while their structured events still go out under `--json`.
+errors and final paths only. Third-party noise is silent by default: Hugging Face hub
+logging is set to error with its progress bars disabled (`HF_HUB_DISABLE_PROGRESS_BARS`),
+and the OCR engine sets onnxruntime's logger severity to error immediately before it opens
+sessions; `--verbose` restores warnings and bars. A watch run hands its level to every job
+child as `--verbose` or `--quiet` before the verb and gates the loop's own status lines and
+warnings the same way. Under `--quiet` a non-JSON run prints only written paths: the skip,
+dropped and finished human lines are suppressed, while their structured events still go out
+under `--json`.
 
 Where: `src/subsmith/cli/log.py` (`Verbosity`, `configure_third_party`, `onnx_severity`),
 `src/subsmith/onscreen/onnx_engine.py` (`set_logger_severity`),
