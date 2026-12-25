@@ -1304,27 +1304,28 @@ def test_the_default_burned_in_checker_builds_the_target_ocr_and_skips_on_covera
 
 
 @pytest.mark.parametrize(
-    ("frozen", "home", "expected_prefix"),
+    ("frozen", "home"),
     [
-        (True, None, [sys.executable]),
-        (True, Path("/home/somebody"), [sys.executable, "--home", "/home/somebody"]),
-        (False, None, [sys.executable, "-m", "subsmith.cli"]),
-        (
-            False,
-            Path("/home/somebody"),
-            [sys.executable, "-m", "subsmith.cli", "--home", "/home/somebody"],
-        ),
+        (True, None),
+        (True, Path("/home/somebody")),
+        (False, None),
+        (False, Path("/home/somebody")),
     ],
 )
 def test_the_child_argv_matrix_keeps_the_verb_direct_for_a_frozen_build(
-    tmp_path: Path, frozen: bool, home: Path | None, expected_prefix: list[str]
+    tmp_path: Path, frozen: bool, home: Path | None
 ) -> None:
     """A frozen exe takes the verb directly; `-m subsmith.cli` only works installed."""
     job = tmp_path / "job.json"
+    expected_prefix = [sys.executable] if frozen else [sys.executable, "-m", "subsmith.cli"]
+    if home is not None:
+        expected_prefix += ["--home", str(home)]
 
     argv = child_argv(job, ["en"], home=home, frozen=frozen)
 
     assert argv == [*expected_prefix, "run", "--job", str(job), "--target", "en"]
+    verb_at = argv.index("run")
+    assert argv[verb_at : verb_at + 2] == ["run", "--job"]
     if frozen:
         assert "-m" not in argv
 
