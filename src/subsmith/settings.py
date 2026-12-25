@@ -92,9 +92,6 @@ device = "auto"
 [display]
 offset_ms = 0
 
-[paths]
-job_root = "~/subsmith"
-
 [onscreen]
 engine = "local"
 sample_fps = 1
@@ -161,10 +158,6 @@ class TranscribeSettings(_Strict):
 
 class DisplaySettings(_Strict):
     offset_ms: int = 0
-
-
-class PathsSettings(_Strict):
-    job_root: str = Field(default="~/subsmith", min_length=1)
 
 
 class OnscreenLlmSettings(_Strict):
@@ -288,7 +281,6 @@ class Settings(BaseSettings):
     translate: TranslateSettings
     transcribe: TranscribeSettings = Field(default_factory=TranscribeSettings)
     display: DisplaySettings = Field(default_factory=DisplaySettings)
-    paths: PathsSettings = Field(default_factory=PathsSettings)
     onscreen: OnscreenSettings = Field(default_factory=OnscreenSettings)
     output: OutputSettings = Field(default_factory=OutputSettings)
     watch: WatchSettings = Field(default_factory=WatchSettings)

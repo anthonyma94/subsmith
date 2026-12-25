@@ -48,9 +48,6 @@ name = "plex"
 location = "same_dir"
 target_languages = ["en"]
 
-[paths]
-job_root = {job_root}
-
 [onscreen]
 engine = "off"
 
@@ -61,7 +58,7 @@ reconcile_interval_s = {interval}
 
 def write_home(tmp_path: Path, *, interval: int = 900) -> Path:
     home = tmp_path / "home"
-    text = SETTINGS.format(job_root=json.dumps(str(tmp_path / "jobs")), interval=interval)
+    text = SETTINGS.format(interval=interval)
     path = home / "config" / "settings.toml"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
@@ -143,7 +140,6 @@ def test_probe_prints_the_stream_inventory_and_reports_a_skip_when_a_sidecar_exi
     assert "verdict: run" in out
     # A probe never extracts audio or writes a job directory.
     assert all(call[0] == "ffprobe" for call in runner.calls)
-    assert not (tmp_path / "jobs").exists()
     assert not (home / "data" / "jobs").exists()
 
     (tmp_path / "input.en.srt").write_text(
@@ -190,7 +186,7 @@ def run_a_job(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> tuple[Path,
     )
     err = capsys.readouterr().err
     assert code == 0, err
-    job_dir = next(path for path in (tmp_path / "jobs").iterdir() if path.is_dir())
+    job_dir = next(path for path in (home / "data" / "jobs").iterdir() if path.is_dir())
     return home, video, job_dir
 
 
@@ -588,7 +584,7 @@ def run_two_target_job(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> tu
     )
     captured = capsys.readouterr()
     assert code == 0, captured.err
-    job_dir = next(path for path in (tmp_path / "jobs").iterdir() if path.is_dir())
+    job_dir = next(path for path in (home / "data" / "jobs").iterdir() if path.is_dir())
     return home, job_dir
 
 

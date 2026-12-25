@@ -34,7 +34,7 @@ from subsmith.languages.profile import LanguageProfile
 from subsmith.models import ModelError
 from subsmith.onscreen.frames import FfmpegFrameSource
 from subsmith.onscreen.onnx_engine import OnnxOcrEngine
-from subsmith.paths import AppPaths, new_job_id, resolve_user_path
+from subsmith.paths import AppPaths, new_job_id
 from subsmith.pipeline.ingest import IngestError
 from subsmith.pipeline.output import write_json
 from subsmith.pipeline.types import JobConfig, Probe
@@ -1110,7 +1110,7 @@ class WatchLoop:
         self._note_consecutive(failure, detail)
 
     def _job_root(self) -> Path:
-        return resolve_user_path(self._settings.paths.job_root, Path.cwd())
+        return self._paths.jobs
 
     def _watched(self, path: Path) -> bool:
         if path.suffix.lower() not in VIDEO_EXTENSIONS:

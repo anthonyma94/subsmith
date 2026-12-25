@@ -56,7 +56,7 @@ from tests.fakes import (
 from tests.onscreen.fakes import FakeEngine, FakeFrameSource
 
 # A complete settings file: the translate table is what a run reads once at start, and the
-# job root is redirected into the test's own tree. `engine = "off"` keeps a test that
+# job directories land under the home's data tree. `engine = "off"` keeps a test that
 # forgets to inject the stage from fetching a model.
 SETTINGS = """\
 [translate]
@@ -74,9 +74,6 @@ name = "plex"
 location = "same_dir"
 target_languages = ["en"]
 
-[paths]
-job_root = {job_root}
-
 [onscreen]
 engine = "off"
 """
@@ -86,15 +83,13 @@ def write_home(
     tmp_path: Path,
     *,
     format: str | None = "both",
-    job_root: Path | None = None,
     engine: str = "off",
     name: str = "plex",
     location: str = "same_dir",
 ) -> Path:
-    """A `--home` layout with a complete settings file, and the job root inside the tree."""
+    """A `--home` layout with a complete settings file; job directories go under its data."""
     home = tmp_path / "home"
-    root = tmp_path / "jobs" if job_root is None else job_root
-    text = SETTINGS.format(job_root=json.dumps(str(root)))
+    text = SETTINGS
     if format is None:
         text = text.replace('format = "both"\n', "")
     elif format != "both":
@@ -319,7 +314,7 @@ def test_the_name_and_location_settings_select_the_deliverable_path(
         assert not (tmp_path / "Subs").exists()
 
 
-def test_run_keeps_the_working_files_in_a_job_directory_under_the_job_root(
+def test_run_keeps_the_working_files_in_a_job_directory_under_the_app_data_jobs_leaf(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     home = write_home(tmp_path)
@@ -328,9 +323,11 @@ def test_run_keeps_the_working_files_in_a_job_directory_under_the_job_root(
     code, _, err = run_cli(home, [str(video), "--source", "ko"], capsys)
 
     assert code == 0, err
-    job_dirs = [path for path in (tmp_path / "jobs").iterdir() if path.is_dir()]
+    jobs = home / "data" / "jobs"
+    job_dirs = [path for path in jobs.iterdir() if path.is_dir()]
     assert len(job_dirs) == 1
     job_dir = job_dirs[0]
+    assert job_dir.parent == jobs
     for name in ("job.json", "segments.json", "glossary.tsv", "translated.json", "cues.json"):
         assert (job_dir / name).is_file(), name
     assert (job_dir / "qa.json").is_file()
@@ -454,7 +451,7 @@ def test_three_targets_transcribe_once_and_write_one_deliverable_set_each(
         assert (video.parent / f"input.{tag}.ass").is_file(), tag
     job_dir = next(
         path
-        for path in (tmp_path / "jobs").iterdir()
+        for path in (home / "data" / "jobs").iterdir()
         if path.is_dir() and (path / "en").is_dir() and (path / "de").is_dir()
     )
     for tag in ("en", "de", "fr"):
@@ -711,7 +708,7 @@ def test_several_videos_run_with_a_job_directory_each(
     assert code == 0, err
     assert (tmp_path / "first.en.srt").is_file()
     assert (tmp_path / "second.en.srt").is_file()
-    job_dirs = [path for path in (tmp_path / "jobs").iterdir() if path.is_dir()]
+    job_dirs = [path for path in (home / "data" / "jobs").iterdir() if path.is_dir()]
     assert len(job_dirs) == 2
 
 
@@ -1069,7 +1066,7 @@ def test_the_onscreen_engine_setting_decides_whether_the_stage_runs(
     code, out, err = run_cli(home, [str(video), "--source", "ko"], capsys, onscreen=None)
 
     assert code == 0, err
-    job_dir = next(path for path in (tmp_path / "jobs").iterdir() if path.is_dir())
+    job_dir = next(path for path in (home / "data" / "jobs").iterdir() if path.is_dir())
     if engine == "off":
         assert resolved == []
         assert "onscreen" not in stages_of(out)
@@ -1144,7 +1141,7 @@ def test_a_terminal_run_asks_before_extraction_and_declining_exits_zero(
     assert err == ""
     assert prompts and "embedded stream 2" in prompts[0]
     assert [call[0] for call in runner.calls] == ["ffprobe"]
-    assert not (tmp_path / "jobs").exists()
+    assert not (home / "data" / "jobs").exists()
     assert not (tmp_path / "input.en.srt").exists()
     assert not (tmp_path / "input.en.ass").exists()
 
@@ -1184,7 +1181,7 @@ def test_without_a_terminal_a_run_does_not_generate_and_names_regenerate(
     assert "--regenerate" in lines[0]
     assert err == ""
     assert [call[0] for call in runner.calls] == ["ffprobe"]
-    assert not (tmp_path / "jobs").exists()
+    assert not (home / "data" / "jobs").exists()
     assert not (tmp_path / "input.en.srt").exists()
 
 
@@ -1209,7 +1206,7 @@ def test_json_run_never_generates_by_default_and_emits_one_json_skip_event(
     assert "--regenerate" in payload["hint"]
     assert err == ""
     assert [call[0] for call in runner.calls] == ["ffprobe"]
-    assert not (tmp_path / "jobs").exists()
+    assert not (home / "data" / "jobs").exists()
     assert not (tmp_path / "input.en.srt").exists()
 
 
@@ -1272,7 +1269,7 @@ def test_skipping_one_video_does_not_drop_the_rest_of_the_invocation(
     assert (tmp_path / "second.en.srt").is_file()
     assert (tmp_path / "second.en.ass").is_file()
     assert err == ""
-    assert len([path for path in (tmp_path / "jobs").iterdir() if path.is_dir()]) == 1
+    assert len([path for path in (home / "data" / "jobs").iterdir() if path.is_dir()]) == 1
 
 
 def test_a_run_probes_the_input_once(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -1287,7 +1284,7 @@ def test_a_run_probes_the_input_once(tmp_path: Path, capsys: pytest.CaptureFixtu
     assert code == 0, err
     probes = [Path(call[-1]).name for call in runner.calls if call[0] == "ffprobe"]
     assert probes == ["input.mkv", "audio.wav.part"]
-    job_dir = next(path for path in (tmp_path / "jobs").iterdir() if path.is_dir())
+    job_dir = next(path for path in (home / "data" / "jobs").iterdir() if path.is_dir())
     stored = json.loads((job_dir / "probe.json").read_text(encoding="utf-8"))
     assert stored["device"] == "cpu"
     assert stored["model"] == "fake-whisper"
@@ -1389,7 +1386,7 @@ def test_a_run_that_drops_interpreter_spans_prints_one_line_naming_them(
     assert dropped_lines == ["dropped 1 span: 10000-19000 ms ja (not the declared source language)"]
     srt = (tmp_path / "input.en.srt").read_text(encoding="utf-8")
     assert "通訳の文です" not in srt
-    job_dir = next(path for path in (tmp_path / "jobs").iterdir() if path.is_dir())
+    job_dir = next(path for path in (home / "data" / "jobs").iterdir() if path.is_dir())
     qa = json.loads((job_dir / "qa.json").read_text(encoding="utf-8"))
     assert qa["dropped"] == [
         {
@@ -1458,6 +1455,6 @@ def test_a_file_whose_only_speech_is_the_interpreters_exits_1_naming_it(
     assert transcriber.calls == []
     assert list(tmp_path.glob("*.srt")) == []
     assert list(tmp_path.glob("*.ass")) == []
-    job_dir = next(path for path in (tmp_path / "jobs").iterdir() if path.is_dir())
+    job_dir = next(path for path in (home / "data" / "jobs").iterdir() if path.is_dir())
     for name in ("segments.json", "cues.json", "qa.json", "translated.json"):
         assert not (job_dir / name).exists(), name
