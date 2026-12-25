@@ -232,12 +232,15 @@ def build_plan(
 
 
 def format_duration(ms: int) -> str:
-    """A duration in integer seconds: `0s`, `42s`, `1m05s`."""
+    """A duration in integer seconds: `0s`, `42s`, `1m05s`, `1h02m05s`."""
     seconds = max(0, round(ms / _MS))
     if seconds < 60:
         return f"{seconds}s"
     minutes, remainder = divmod(seconds, 60)
-    return f"{minutes}m{remainder:02d}s"
+    if minutes < 60:
+        return f"{minutes}m{remainder:02d}s"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h{minutes:02d}m{remainder:02d}s"
 
 
 def format_fraction(snapshot: Snapshot) -> str:

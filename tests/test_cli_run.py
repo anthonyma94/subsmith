@@ -19,7 +19,7 @@ import os
 import signal
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from types import FrameType
 from typing import Any
@@ -37,7 +37,7 @@ from subsmith.languages.script import LATIN
 from subsmith.languages.tags import Tag
 from subsmith.models import ModelFiles, ModelInstall, ModelSpec
 from subsmith.onscreen import OnscreenStage
-from subsmith.paths import JobLock
+from subsmith.paths import JobLock, app_paths
 from subsmith.pipeline.glossary import NominatedTerm
 from subsmith.pipeline.interpretation import SpeechRun
 from subsmith.pipeline.protocols import ProgressCallback
@@ -209,6 +209,38 @@ def run_cli(
     kwargs.setdefault("labeller", FakeLabeller())
     kwargs.setdefault("onscreen", OnscreenStage(engine=EngineName.OFF))
     code = main(["--home", str(home), "run", *arguments], **kwargs)  # type: ignore[arg-type]
+    captured = capsys.readouterr()
+    return code, captured.out, captured.err
+
+
+class ElapsedClock:
+    """A monotonic clock that answers the start of an invocation, then its finish."""
+
+    def __init__(self, elapsed_s: float, *, start: float = 100.0) -> None:
+        self._times = iter((start, start + elapsed_s))
+
+    def __call__(self) -> float:
+        return next(self._times)
+
+
+def run_cli_clocked(
+    home: Path,
+    arguments: list[str],
+    capsys: pytest.CaptureFixture[str],
+    clock: Callable[[], float],
+    **kwargs: object,
+) -> tuple[int, str, str]:
+    """Run the `run` verb with a scripted clock and every other seam faked."""
+    kwargs.setdefault("transcriber", FakeTranscriber())
+    kwargs.setdefault("runner", FakeMediaRunner())
+    kwargs.setdefault("translator_for", lambda target: FakeTranslator())
+    kwargs.setdefault("onscreen", OnscreenStage(engine=EngineName.OFF))
+    code = subsmith.cli.run.main(
+        arguments,
+        paths=app_paths(home=home),
+        clock=clock,
+        **kwargs,  # type: ignore[arg-type]
+    )
     captured = capsys.readouterr()
     return code, captured.out, captured.err
 
@@ -1830,6 +1862,7 @@ def test_quiet_run_keeps_only_written_paths_for_dropped_spans_and_keeps_json_eve
         "wrote",
         "wrote",
         "dropped",
+        "finished",
     ]
     assert captured.err == ""
 
@@ -1919,3 +1952,167 @@ def test_a_file_whose_only_speech_has_no_shipped_profile_exits_1_naming_it(
     job_dir = next(path for path in (home / "data" / "jobs").iterdir() if path.is_dir())
     for name in ("segments.json", "cues.json", "qa.json", "translated.json"):
         assert not (job_dir / name).exists(), name
+
+
+# --- the total elapsed time at the end of a successful run ------------------------------
+
+
+@pytest.mark.parametrize(
+    ("elapsed_s", "expected"),
+    [(9.4, "9s"), (65.0, "1m05s"), (3725.0, "1h02m05s")],
+)
+def test_a_successful_run_prints_its_elapsed_time_after_the_last_wrote_line(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    elapsed_s: float,
+    expected: str,
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+
+    code, out, err = run_cli_clocked(
+        home, [str(video), "--source", "ko"], capsys, ElapsedClock(elapsed_s)
+    )
+
+    assert code == 0, err
+    lines = out.splitlines()
+    assert lines[-1] == f"subsmith-cli: finished in {expected}"
+    assert sum(1 for line in lines if line.startswith("subsmith-cli: finished in ")) == 1
+    wrote = [index for index, line in enumerate(lines) if line.startswith("wrote ")]
+    assert wrote and wrote[-1] < len(lines) - 1
+
+
+def test_a_json_run_emits_the_finished_event_on_stdout_and_the_human_line_on_stderr(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+
+    code, out, err = run_cli_clocked(
+        home, [str(video), "--source", "ko", "--json"], capsys, ElapsedClock(12.0)
+    )
+
+    assert code == 0, err
+    events = [json.loads(line) for line in out.splitlines()]
+    finished = [event for event in events if event["event"] == "finished"]
+    assert finished == [{"event": "finished", "elapsed_ms": 12_000}]
+    assert err.splitlines()[-1] == "subsmith-cli: finished in 12s"
+    assert "finished in" not in out
+
+
+def test_quiet_drops_the_finished_human_line_and_json_still_emits_the_event(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    seams: dict[str, Any] = {
+        "transcriber": FakeTranscriber(),
+        "runner": FakeMediaRunner(),
+        "translator_for": lambda target: FakeTranslator(),
+        "onscreen": OnscreenStage(engine=EngineName.OFF),
+    }
+
+    code = main(["--home", str(home), "--quiet", "run", str(video), "--source", "ko"], **seams)
+    captured = capsys.readouterr()
+
+    assert code == 0, captured.err
+    assert captured.out.splitlines() == [
+        f"wrote {video.parent / 'input.en.srt'}",
+        f"wrote {video.parent / 'input.en.ass'}",
+    ]
+    assert "subsmith-cli: finished in" not in captured.err
+
+    second = write_video(tmp_path, "second.mkv")
+    code = main(
+        ["--home", str(home), "--quiet", "run", str(second), "--source", "ko", "--json"],
+        **seams,
+    )
+    captured = capsys.readouterr()
+
+    assert code == 0, captured.err
+    events = [json.loads(line) for line in captured.out.splitlines()]
+    finished = [event for event in events if event["event"] == "finished"]
+    assert len(finished) == 1
+    assert isinstance(finished[0]["elapsed_ms"], int)
+    assert captured.err == ""
+
+
+def test_a_run_that_skipped_one_video_still_prints_the_finished_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = write_home(tmp_path)
+    first = write_video(tmp_path, "first.mkv")
+    second = write_video(tmp_path, "second.mkv")
+    monkeypatch.setattr(subsmith.cli.run, "_is_terminal", lambda: False)
+    refuse_a_prompt(monkeypatch)
+    runner = OneEmbeddedTrackRunner("first.mkv")
+
+    code, out, err = run_cli(
+        home, [str(first), str(second), "--source", "ko"], capsys, runner=runner
+    )
+
+    assert code == 0, err
+    lines = out.splitlines()
+    assert lines[0].startswith("skip ")
+    assert lines[-1].startswith("subsmith-cli: finished in ")
+    assert sum(1 for line in lines if line.startswith("subsmith-cli: finished in ")) == 1
+    assert err == ""
+
+
+def test_no_finished_line_when_the_run_exits_non_zero(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+
+    code, out, err = run_cli(
+        home, [str(video), "--source", "ko"], capsys, transcriber=FakeTranscriber(segments=())
+    )
+
+    assert code == 1
+    assert "subsmith-cli: finished in" not in out
+    assert "subsmith-cli: finished in" not in err
+
+
+def test_no_finished_line_when_the_run_is_interrupted(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class Interrupting(FakeTranscriber):
+        def transcribe(self, *args: Any, **kwargs: Any) -> list[Segment]:
+            raise KeyboardInterrupt
+
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+
+    code, out, err = run_cli(
+        home,
+        [str(video), "--source", "ko", "--json"],
+        capsys,
+        transcriber=Interrupting(),
+    )
+
+    assert code == 130
+    assert "subsmith-cli: interrupted" in err
+    assert "subsmith-cli: finished in" not in err
+    events = [json.loads(line) for line in out.splitlines()]
+    assert [event for event in events if event["event"] == "finished"] == []
+
+
+def test_no_finished_line_when_every_input_was_skipped(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    monkeypatch.setattr(subsmith.cli.run, "_is_terminal", lambda: False)
+    refuse_a_prompt(monkeypatch)
+
+    code, out, err = run_cli(
+        home, [str(video), "--source", "ko"], capsys, runner=EmbeddedTrackRunner()
+    )
+
+    assert code == 0
+    lines = out.splitlines()
+    assert len(lines) == 1
+    assert lines[0].startswith("skip ")
+    assert "subsmith-cli: finished in" not in out
+    assert err == ""
