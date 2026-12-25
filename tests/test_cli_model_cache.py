@@ -222,7 +222,7 @@ def test_a_download_already_under_the_data_directory_is_reused_without_network(
         assert Path(location).resolve() == snapshot.resolve()
 
 
-@pytest.mark.parametrize("flag", ["--help", "-h"])
+@pytest.mark.parametrize("flag", ["--help", "-h", "--h", "--he", "--hel"])
 @pytest.mark.parametrize("verb", MODEL_VERBS)
 def test_a_verb_help_request_leaves_the_home_directory_and_the_hub_alone(
     verb: str,
@@ -231,7 +231,11 @@ def test_a_verb_help_request_leaves_the_home_directory_and_the_hub_alone(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """A help request loads no model, so it sets no cache and creates no data directory."""
+    """A help request loads no model, so it sets no cache and creates no data directory.
+
+    argparse resolves any prefix of `--help` to the help flag, so `run --he` prints help and
+    must leave the cache and the hub alone just like `run --help`.
+    """
     home = tmp_path / "home"
     monkeypatch.delenv("HF_HOME", raising=False)
 
@@ -240,15 +244,39 @@ def test_a_verb_help_request_leaves_the_home_directory_and_the_hub_alone(
             code = main(["--home", str(home), verb, flag])
         except SystemExit as exit_request:
             code = int(exit_request.code or 0)
-        capsys.readouterr()
+        captured = capsys.readouterr()
 
         assert code == 0
+        assert "usage: subsmith-cli" in captured.out
         assert not (home / "data").exists()
         assert "HF_HOME" not in os.environ
         assert HUB_MODULE not in sys.modules
 
 
-@pytest.mark.parametrize("flag", ["--help", "-h"])
+def test_a_subcommand_abbreviated_help_flag_leaves_the_home_directory_and_the_hub_alone(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`models status --he` reaches the subcommand parser's help, so it configures no cache."""
+    home = tmp_path / "home"
+    monkeypatch.delenv("HF_HOME", raising=False)
+
+    with first_hub_import():
+        try:
+            code = main(["--home", str(home), "models", "status", "--he"])
+        except SystemExit as exit_request:
+            code = int(exit_request.code or 0)
+        captured = capsys.readouterr()
+
+        assert code == 0
+        assert "usage: subsmith-cli models status" in captured.out
+        assert not (home / "data").exists()
+        assert "HF_HOME" not in os.environ
+        assert HUB_MODULE not in sys.modules
+
+
+@pytest.mark.parametrize("flag", ["--help", "-h", "--h", "--he"])
 def test_a_help_flag_after_the_separator_is_an_operand_and_still_configures_the_cache(
     flag: str,
     tmp_path: Path,
