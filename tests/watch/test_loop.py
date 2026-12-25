@@ -34,7 +34,7 @@ from subsmith.languages.profiles._defaults import CUE_DEFAULTS
 from subsmith.languages.script import LATIN
 from subsmith.languages.tags import Tag
 from subsmith.onscreen.types import Box, Fragment, Frame
-from subsmith.paths import AppPaths, app_paths
+from subsmith.paths import JOB_ID, AppPaths, app_paths
 from subsmith.pipeline.types import JobConfig, Probe
 from subsmith.settings import DEFAULT_SETTINGS, Settings, load_settings
 from subsmith.watch import state as watch_state
@@ -67,9 +67,6 @@ format = "both"
 name = "plex"
 location = "same_dir"
 target_languages = ["en"]
-
-[paths]
-job_root = {job_root}
 
 [onscreen]
 engine = "off"
@@ -111,7 +108,6 @@ def write_home(
     home = tmp_path / "home"
     excludes = ("**/.*", "**/*.sample*", "**/Subs/**") if exclude is None else tuple(exclude)
     text = SETTINGS.format(
-        job_root=json.dumps(str(tmp_path / "jobs")),
         include=json.dumps(str(include)),
         exclude=json.dumps(list(excludes)),
         events=events,
@@ -337,11 +333,9 @@ def write_shipped_home(
     interval: int | None = None,
     events: str | None = None,
 ) -> tuple[AppPaths, Settings]:
-    """A home whose settings are the shipped defaults, with only the job root and include set."""
+    """A home whose settings are the shipped defaults, with only the include set."""
     home = tmp_path / "home"
-    text = DEFAULT_SETTINGS.replace(
-        'job_root = "~/subsmith"', f"job_root = {json.dumps(str(tmp_path / 'jobs'))}"
-    ).replace("include = []", f"include = [{json.dumps(str(include))}]")
+    text = DEFAULT_SETTINGS.replace("include = []", f"include = [{json.dumps(str(include))}]")
     if interval is not None:
         text = text.replace("reconcile_interval_s = 900", f"reconcile_interval_s = {interval}")
     if events is not None:
@@ -591,6 +585,26 @@ def test_the_queue_runs_serially_in_mtime_order(tmp_path: Path) -> None:
     assert order == [oldest, middle, newest]
 
 
+def test_a_queued_job_directory_lands_under_the_app_data_jobs_leaf(tmp_path: Path) -> None:
+    root = tmp_path / "tv"
+    root.mkdir()
+    write_video(root / "show.mkv")
+    paths, settings = write_home(tmp_path, include=root)
+    launcher = RecordingLauncher([0])
+    loop = build_loop(paths, settings, root, launcher=launcher)
+
+    code = run_loop(loop, iterations=10)
+
+    assert code == 0
+    assert paths.jobs == tmp_path / "home" / "data" / "jobs"
+    record = state_for(paths, root.resolve()).files["show.mkv"]
+    assert record.job_dir is not None
+    job_dir = Path(record.job_dir)
+    assert job_dir.parent == paths.jobs
+    assert JOB_ID.fullmatch(job_dir.name) is not None
+    assert (job_dir / "job.json").is_file()
+
+
 def test_each_job_runs_as_a_child_in_its_own_process_group(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -793,7 +807,7 @@ def test_an_event_for_an_unchanged_failed_file_does_not_reopen_it(tmp_path: Path
                     timestamp=datetime.now(UTC).isoformat(),
                     size=stat.st_size,
                     mtime_ns=stat.st_mtime_ns,
-                    job_dir=str(transient_base / "jobs" / ("c" * 32)),
+                    job_dir=str(transient_paths.jobs / ("c" * 32)),
                 )
             },
         ),
@@ -1301,6 +1315,58 @@ def test_the_default_burned_in_checker_builds_the_target_ocr_and_skips_on_covera
 
 
 # --- the real child command: runnable entry point, parent home, real observer defaults ----
+
+
+@pytest.mark.parametrize(
+    ("frozen", "home"),
+    [
+        (True, None),
+        (True, Path("/home/somebody")),
+        (False, None),
+        (False, Path("/home/somebody")),
+    ],
+)
+def test_the_child_argv_matrix_keeps_the_verb_direct_for_a_frozen_build(
+    tmp_path: Path, frozen: bool, home: Path | None
+) -> None:
+    """A frozen exe takes the verb directly; `-m subsmith.cli` only works installed."""
+    job = tmp_path / "job.json"
+    expected_prefix = [sys.executable] if frozen else [sys.executable, "-m", "subsmith.cli"]
+    if home is not None:
+        expected_prefix += ["--home", str(home)]
+
+    argv = child_argv(job, ["en"], home=home, frozen=frozen)
+
+    assert argv == [*expected_prefix, "run", "--job", str(job), "--target", "en"]
+    verb_at = argv.index("run")
+    assert argv[verb_at : verb_at + 2] == ["run", "--job"]
+    if frozen:
+        assert "-m" not in argv
+
+
+def test_the_frozen_trigger_defaults_to_sys_frozen_and_reaches_the_spawned_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no flag injected, `sys.frozen` (set by PyInstaller) drops `-m` from the argv."""
+    root = tmp_path / "tv"
+    root.mkdir()
+    write_video(root / "show.mkv")
+    paths, settings = write_home(tmp_path, include=root)
+    launcher = RecordingLauncher([0])
+    job = tmp_path / "job.json"
+    assert child_argv(job, ["en"], frozen=False)[1:3] == ["-m", "subsmith.cli"]
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    loop = build_loop(paths, settings, root, launcher=launcher)
+    code = run_loop(loop, iterations=8)
+
+    assert code == 0
+    assert child_argv(job, ["en"]) == [sys.executable, "run", "--job", str(job), "--target", "en"]
+    argv = launcher.argvs[0]
+    assert argv[0] == sys.executable
+    assert argv[argv.index("run") : argv.index("run") + 2] == ["run", "--job"]
+    assert "--home" in argv
+    assert "-m" not in argv
 
 
 @pytest.mark.integration
@@ -1835,7 +1901,8 @@ def test_an_unwritable_job_directory_exits_four_with_one_line(
     root.mkdir()
     write_video(root / "show.mkv")
     paths, settings = write_home(tmp_path, include=root)
-    blocked = tmp_path / "jobs"
+    blocked = paths.jobs
+    blocked.parent.mkdir(parents=True, exist_ok=True)
     blocked.write_text("not a directory", encoding="utf-8")
     loop = build_loop(paths, settings, root)
 

@@ -13,6 +13,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -48,9 +49,6 @@ name = "plex"
 location = "same_dir"
 target_languages = ["en"]
 
-[paths]
-job_root = {job_root}
-
 [onscreen]
 engine = "off"
 
@@ -61,7 +59,7 @@ reconcile_interval_s = {interval}
 
 def write_home(tmp_path: Path, *, interval: int = 900) -> Path:
     home = tmp_path / "home"
-    text = SETTINGS.format(job_root=json.dumps(str(tmp_path / "jobs")), interval=interval)
+    text = SETTINGS.format(interval=interval)
     path = home / "config" / "settings.toml"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
@@ -143,7 +141,6 @@ def test_probe_prints_the_stream_inventory_and_reports_a_skip_when_a_sidecar_exi
     assert "verdict: run" in out
     # A probe never extracts audio or writes a job directory.
     assert all(call[0] == "ffprobe" for call in runner.calls)
-    assert not (tmp_path / "jobs").exists()
     assert not (home / "data" / "jobs").exists()
 
     (tmp_path / "input.en.srt").write_text(
@@ -190,7 +187,7 @@ def run_a_job(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> tuple[Path,
     )
     err = capsys.readouterr().err
     assert code == 0, err
-    job_dir = next(path for path in (tmp_path / "jobs").iterdir() if path.is_dir())
+    job_dir = next(path for path in (home / "data" / "jobs").iterdir() if path.is_dir())
     return home, video, job_dir
 
 
@@ -588,7 +585,7 @@ def run_two_target_job(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> tu
     )
     captured = capsys.readouterr()
     assert code == 0, captured.err
-    job_dir = next(path for path in (tmp_path / "jobs").iterdir() if path.is_dir())
+    job_dir = next(path for path in (home / "data" / "jobs").iterdir() if path.is_dir())
     return home, job_dir
 
 
@@ -627,3 +624,25 @@ def test_watch_refuses_a_profile_that_cannot_be_the_source_naming_the_flag(
     assert code == 2
     assert "en" in err
     assert "source_rules" in err
+
+
+def test_the_cli_startup_installs_tqdm_thread_lock_without_a_multiprocessing_lock(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """tqdm's default multiprocessing lock re-execs `sys.executable` to start a tracker.
+
+    A frozen build reads that `-c ...` re-exec as an unknown verb and prints `name a verb`
+    mid-run. The `run` and `watch` startup path installs a thread lock before any library
+    can create a bar, so no `TqdmDefaultWriteLock` and no `mp_lock` exists.
+    """
+    from tqdm import tqdm as tqdm_class
+    from tqdm.std import TqdmDefaultWriteLock
+
+    home = write_home(tmp_path)
+
+    code = main(["--home", str(home), "run"])
+    capsys.readouterr()
+
+    assert code == 2
+    assert isinstance(tqdm_class.get_lock(), type(threading.RLock()))
+    assert not hasattr(TqdmDefaultWriteLock, "mp_lock")

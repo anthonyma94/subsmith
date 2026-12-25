@@ -46,7 +46,7 @@ TRANSLATION = "Hello from the archive smoke"
 REPLY = json.dumps({"1": TRANSLATION}, ensure_ascii=False)
 BUILDCONF = (
     "configuration: --disable-gpl --disable-version3 --disable-nonfree"
-    " --disable-libx264 --disable-libx265"
+    " --disable-libx264 --disable-libx265 --enable-libdav1d"
 )
 
 PROBE_PAYLOAD: dict[str, Any] = {
@@ -139,7 +139,7 @@ def write_stub_ffmpeg(directory: Path, work: Path) -> None:
         "#!/bin/sh\n"
         'if [ "${1:-}" = "-buildconf" ]; then\n'
         "  printf 'configuration: --disable-gpl --disable-version3"
-        " --disable-nonfree --disable-libx264 --disable-libx265\\n'\n"
+        " --disable-nonfree --disable-libx264 --disable-libx265 --enable-libdav1d\\n'\n"
         "  exit 0\n"
         "fi\n"
         'echo "archive_smoke: the ffmpeg stub only answers -buildconf" >&2\n'

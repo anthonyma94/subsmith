@@ -34,7 +34,7 @@ from subsmith.languages.profile import LanguageProfile
 from subsmith.models import ModelError
 from subsmith.onscreen.frames import FfmpegFrameSource
 from subsmith.onscreen.onnx_engine import OnnxOcrEngine
-from subsmith.paths import AppPaths, new_job_id, resolve_user_path
+from subsmith.paths import AppPaths, new_job_id
 from subsmith.pipeline.ingest import IngestError
 from subsmith.pipeline.output import write_json
 from subsmith.pipeline.types import JobConfig, Probe
@@ -443,14 +443,22 @@ def child_argv(
     targets: Sequence[str],
     *,
     home: Path | None = None,
+    frozen: bool | None = None,
 ) -> list[str]:
     """The command one job child runs: `run --job <job.json> --target <tag>...`.
 
     `--home` comes before the verb because the child is another process and must read the
-    same settings file as the parent; the verb runs through `subsmith.cli.__main__`, which
-    is what makes `-m subsmith.cli` executable.
+    same settings file as the parent. An installed build runs the verb through
+    `subsmith.cli.__main__` with `-m subsmith.cli`; a frozen build is its own executable and
+    takes the verb directly, because `-m` would reach `main()` as an unknown verb. `frozen`
+    defaults to `sys.frozen` (set by PyInstaller) and is injectable for tests, so both modes
+    are decided here and cannot drift.
     """
-    argv = [sys.executable, "-m", "subsmith.cli"]
+    if frozen is None:
+        frozen = bool(getattr(sys, "frozen", False))
+    argv = [sys.executable]
+    if not frozen:
+        argv.extend(["-m", "subsmith.cli"])
     if home is not None:
         argv.extend(["--home", str(home)])
     argv.extend(["run", "--job", str(job_path)])
@@ -1110,7 +1118,7 @@ class WatchLoop:
         self._note_consecutive(failure, detail)
 
     def _job_root(self) -> Path:
-        return resolve_user_path(self._settings.paths.job_root, Path.cwd())
+        return self._paths.jobs
 
     def _watched(self, path: Path) -> bool:
         if path.suffix.lower() not in VIDEO_EXTENSIONS:

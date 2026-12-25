@@ -61,25 +61,47 @@ jobs:
         with:
           enable-cache: true
 
-      - name: install nasm for the ffmpeg build on Linux
+      - name: install the dav1d and ffmpeg build tools on Linux
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y nasm
+          sudo apt-get install -y nasm meson ninja-build pkg-config
+
+      - name: build static dav1d on Linux
+        if: runner.os == 'Linux'
+        run: |
+          curl -fsSL https://downloads.videolan.org/pub/videolan/dav1d/1.5.5/dav1d-1.5.5.tar.xz \
+            -o dav1d.tar.xz
+          echo "ca96b1d0ba3f01f55de7231d775892b64994ba061aaeeaaa4f662a390b3abf9e  dav1d.tar.xz" \
+            | sha256sum -c -
+          tar -xf dav1d.tar.xz
+          bash packaging/dav1d.sh dav1d-1.5.5 "$PWD/packaging/dav1d"
 
       - name: build the decode-only ffmpeg on Linux
         if: runner.os == 'Linux'
         run: |
           curl -fsSL https://ffmpeg.org/releases/ffmpeg-8.0.1.tar.xz -o ffmpeg.tar.xz
           tar -xf ffmpeg.tar.xz
-          bash packaging/ffmpeg.sh ffmpeg-8.0.1 "$PWD/packaging/ffmpeg"
+          PKG_CONFIG_PATH="$PWD/packaging/dav1d/lib/pkgconfig" \
+            bash packaging/ffmpeg.sh ffmpeg-8.0.1 "$PWD/packaging/ffmpeg"
 
       - uses: msys2/setup-msys2@v2
         if: runner.os == 'Windows'
         with:
           msystem: MINGW64
           update: true
-          install: make tar xz curl mingw-w64-x86_64-gcc mingw-w64-x86_64-nasm
+          install: make tar xz curl mingw-w64-x86_64-gcc mingw-w64-x86_64-nasm mingw-w64-x86_64-meson mingw-w64-x86_64-ninja mingw-w64-x86_64-pkgconf
+
+      - name: build static dav1d on Windows
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          curl -fsSL https://downloads.videolan.org/pub/videolan/dav1d/1.5.5/dav1d-1.5.5.tar.xz \
+            -o dav1d.tar.xz
+          echo "ca96b1d0ba3f01f55de7231d775892b64994ba061aaeeaaa4f662a390b3abf9e  dav1d.tar.xz" \
+            | sha256sum -c -
+          tar -xf dav1d.tar.xz
+          bash packaging/dav1d.sh dav1d-1.5.5 "$PWD/packaging/dav1d"
 
       - name: build the decode-only ffmpeg on Windows
         if: runner.os == 'Windows'
@@ -87,7 +109,8 @@ jobs:
         run: |
           curl -fsSL https://ffmpeg.org/releases/ffmpeg-8.0.1.tar.xz -o ffmpeg.tar.xz
           tar -xf ffmpeg.tar.xz
-          bash packaging/ffmpeg.sh ffmpeg-8.0.1 "$PWD/packaging/ffmpeg"
+          PKG_CONFIG_PATH="$PWD/packaging/dav1d/lib/pkgconfig" \
+            bash packaging/ffmpeg.sh ffmpeg-8.0.1 "$PWD/packaging/ffmpeg"
 
       - name: install the project and PyInstaller
         shell: bash
