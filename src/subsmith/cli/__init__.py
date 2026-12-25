@@ -50,9 +50,11 @@ HELP_FLAGS: frozenset[str] = frozenset({"--help", "-h"})
 def _is_help_request(arguments: Sequence[str]) -> bool:
     """Whether the verb invocation asks for help while argparse is still reading options.
 
-    argparse resolves any prefix of `--help` (`--h`, `--he`, `--hel`) to the help flag, so a
-    prefix counts as a help request too; no long option on a model-using verb other than
-    `--help` starts with `--h`, so each of those prefixes is unambiguous. argparse stops
+    argparse resolves any prefix of `--help` (`--h`, `--he`, `--hel`) to the help flag, and
+    reads a single-dash token as concatenated short options, so `-help`, `-hx` and `-hh` all
+    resolve to the `-h` help action as well; `-h=1` and `-h-` are argparse errors rather than
+    help, so the two characters that start them do not count. No long option on a model-using
+    verb other than `--help` starts with `--h`, so each prefix is unambiguous. argparse stops
     reading options at the first `--`, so a later help flag is an operand (a media file with
     that name), not a help request.
     """
@@ -60,6 +62,8 @@ def _is_help_request(arguments: Sequence[str]) -> bool:
         if argument == "--":
             return False
         if argument in HELP_FLAGS or (len(argument) > 2 and "--help".startswith(argument)):
+            return True
+        if len(argument) > 2 and argument.startswith("-h") and argument[2] not in "-=":
             return True
     return False
 
