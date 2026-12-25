@@ -16,7 +16,6 @@ from collections.abc import Mapping, Sequence
 
 from subsmith.cli import log
 from subsmith.languages import LanguageRegistry, ProfileError
-from subsmith.languages.profile import LanguageProfile
 from subsmith.languages.profiles import REGISTRY
 from subsmith.paths import AppPaths
 from subsmith.watch.loop import ChildVerbosity, WatchLoop
@@ -63,10 +62,9 @@ def main(
         return int(exit_request.code or 0)
 
     def run_loop(run: WatchRun) -> int:
-        configured = run.settings.watch.source_lang
-        source: LanguageProfile | None = (
-            registry.profile(str(configured)) if configured is not None else None
-        )
+        # `watch.source_lang` is accepted from a v0.2.0 file and ignored: every spoken
+        # line's language is detected automatically, so the loop runs with no source
+        # language and the burned-in check reports burned_in_ambiguous.
         targets = [registry.profile(str(tag)) for tag in run.settings.output.target_languages]
         verbosity: ChildVerbosity = (
             "verbose" if log.is_verbose() else "quiet" if log.is_quiet() else "info"
@@ -75,7 +73,7 @@ def main(
             settings=run.settings,
             include=run.include,
             paths=paths,
-            source=source,
+            source=None,
             targets=targets,
             force=options.force,
             logger_severity=log.onnx_severity(),

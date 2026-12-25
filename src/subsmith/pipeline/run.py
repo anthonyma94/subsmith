@@ -18,9 +18,9 @@ Three decisions live here because they span stages:
 A fixture with no recognition is refused by name before anything is written: an
 empty SRT is a failure the user cannot see, so it must not be produced.
 
-A target whose tag equals the source's writes the recognised text as that language's
-subtitles: translation and glossary nomination are skipped, because the text is already in
-the language being written.
+A target whose tag equals the spoken line's language keeps that line as spoken and writes
+the recognised text as subtitles for it, without translating it, because the text is
+already in the language being written.
 """
 
 from __future__ import annotations
@@ -98,6 +98,7 @@ from subsmith.pipeline.translate import (
 from subsmith.pipeline.types import (
     PASS_ONE,
     PASS_TWO,
+    EngineName,
     FieldError,
     JobConfig,
     Probe,
@@ -224,7 +225,6 @@ class RunSet:
     onscreen: OnscreenResult | None
     disagreements: tuple[int, ...]
     targets: tuple[RunResult, ...]
-    dropped: tuple[DroppedSpan, ...] = ()
 
     @property
     def deliverables(self) -> tuple[Path, ...]:
@@ -245,7 +245,7 @@ class _Head:
     probe: Probe
     audio: AudioFile
     segments: tuple[Segment, ...]
-    routing: Routing
+    shipped: tuple[str, ...]
     glossary: Glossary
     disagreements: tuple[int, ...]
     onscreen: OnscreenResult | None
@@ -463,6 +463,31 @@ def _source_tag(kept: Sequence[Segment]) -> str:
     return source_lang_header(kept) or "unknown"
 
 
+def _reference_profile(
+    kept: Sequence[Segment],
+    profiles: Mapping[str, LanguageProfile],
+    fallback: LanguageProfile,
+) -> LanguageProfile:
+    """The profile the on-screen stage reads the picture for: the speech's own language.
+
+    Routing runs after recognition, so the source language is the label that carries the
+    most kept lines (the earliest line breaks a tie); the first target answers only when
+    no kept line names a shipped profile.
+    """
+    counts: dict[str, int] = {}
+    first_seen: dict[str, int] = {}
+    for index, segment in enumerate(kept):
+        label = (segment.language or "").strip().lower()
+        if not label:
+            continue
+        counts[label] = counts.get(label, 0) + 1
+        first_seen.setdefault(label, index)
+    if not counts:
+        return fallback
+    label = max(counts, key=lambda tag: (counts[tag], -first_seen[tag]))
+    return profiles.get(label, fallback)
+
+
 def _head(
     job: JobConfig,
     *,
@@ -470,7 +495,7 @@ def _head(
     nominator: TermNominator | None,
     profiles: Mapping[str, LanguageProfile],
     targets: Sequence[str],
-    reference: LanguageProfile,
+    fallback: LanguageProfile,
     runner: Runner | None,
     on_stage: StageCallback | None,
     onscreen: OnscreenStage | None,
@@ -622,16 +647,22 @@ def _head(
     assert routing is not None
 
     # The picture's text is read once the speech that classifies it exists, and before
-    # translation, which is where the cards it keeps would go next.
+    # translation, which is where the cards it keeps would go next. The profile is the
+    # language routing kept, not the first target: a Korean video aimed at English reads
+    # its picture with the Korean recognisers and attribution rule.
+    reference = _reference_profile(routing.kept, profiles, fallback)
     onscreen_result: OnscreenResult | None = None
     if onscreen is not None:
+        ocr = onscreen.ocr
+        if ocr is None and onscreen.ocr_for is not None and onscreen.engine != EngineName.OFF:
+            ocr = onscreen.ocr_for(reference)
         onscreen_result = run_onscreen(
             ingested.probe,
             routing.kept,
             job_dir,
             profile=reference,
             engine=onscreen.engine,
-            ocr=onscreen.ocr,
+            ocr=ocr,
             frames=onscreen.frames,
             on_progress=_progress_callback(on_progress, "onscreen"),
         )
@@ -642,7 +673,7 @@ def _head(
         probe=ingested.probe,
         audio=ingested.audio,
         segments=segments,
-        routing=routing,
+        shipped=shipped,
         glossary=glossary,
         disagreements=disagreements,
         onscreen=onscreen_result,
@@ -657,6 +688,7 @@ def _tail(
     head: _Head,
     *,
     job: JobConfig,
+    routing: Routing,
     target: LanguageProfile,
     translator: Translator | None,
     cue: CueSettings,
@@ -680,7 +712,7 @@ def _tail(
             f"cannot create deliverable directory {deliverables.directory}: {error}"
         ) from error
 
-    kept = head.routing.kept
+    kept = routing.kept
     to_translate = tuple(
         segment for segment in kept if (segment.language or "").strip().lower() != target_tag
     )
@@ -813,7 +845,7 @@ def _tail(
         onset_ms=first_speech_onset_ms(head.audio.path),
         offset_ms=head.probe.start_offset_ms,
         glossary_warning=head.glossary_warning,
-        dropped=head.routing.dropped,
+        dropped=routing.dropped,
     )
     if head.onscreen is not None:
         block = head.onscreen.qa.to_dict()
@@ -841,7 +873,7 @@ def _tail(
         onscreen=head.onscreen,
         ass_path=written.get("ass"),
         work_dir=work_dir,
-        dropped=head.routing.dropped,
+        dropped=routing.dropped,
     )
 
 
@@ -920,7 +952,6 @@ def run_targets(
             f"the job asks for target {job.target_lang}, but this run starts with {target_tags[0]}"
         )
     profile_map = _profiles(profiles, target_list)
-    reference = target_list[0]
     job.job_dir.mkdir(parents=True, exist_ok=True)
     try:
         with JobLock(job.job_dir):
@@ -930,7 +961,7 @@ def run_targets(
                 nominator=nominator,
                 profiles=profile_map,
                 targets=target_tags,
-                reference=reference,
+                fallback=target_list[0],
                 runner=runner,
                 on_stage=on_stage,
                 onscreen=onscreen,
@@ -947,8 +978,9 @@ def run_targets(
                 checkpoint()
             for target in target_list:
                 tag = str(target.tag)
+                routing = _route(job, head.segments, targets=(tag,), shipped=head.shipped)
                 translator: Translator | None = None
-                if _needs_translation(head.routing.kept, (tag,)):
+                if _needs_translation(routing.kept, (tag,)):
                     if translator_for is None:
                         raise RunError(
                             f"the target {tag} needs a translator for the speech in this file"
@@ -957,6 +989,7 @@ def run_targets(
                 result = _tail(
                     head,
                     job=replace(job, target_lang=tag),
+                    routing=routing,
                     target=target,
                     translator=translator,
                     cue=(cue_for or _target_cue)(target),
@@ -980,7 +1013,6 @@ def run_targets(
                 onscreen=head.onscreen,
                 disagreements=head.disagreements,
                 targets=tuple(results),
-                dropped=head.routing.dropped,
             )
     except JobLockedError as error:
         raise JobHeldError(str(error)) from error
@@ -1012,9 +1044,9 @@ def run_job(
     This is the single-target shape the pipeline's own tests and the job-file contract
     drive: the subtitle lands beside the video and the working files stay in the job
     directory. The CLI writes the deliverables a person keeps through `run_targets`, which
-    is the same head and tail. `pair` is accepted as the target profile plus the reference
-    profile the on-screen stage uses; the source half no longer decides which lines are
-    kept, because routing reads every line's label.
+    is the same head and tail. `pair` is accepted as the target profile plus one reference
+    profile placed in the routing table; neither half decides which lines are kept or which
+    profile the on-screen stage reads, because routing reads every line's label.
     """
     if onscreen is not None:
         resolve_engine(onscreen.engine)
@@ -1038,7 +1070,7 @@ def run_job(
                 nominator=nominator,
                 profiles=profile_map,
                 targets=(str(resolved_target.tag),),
-                reference=reference,
+                fallback=resolved_target,
                 runner=runner,
                 on_stage=on_stage,
                 onscreen=onscreen,
@@ -1049,9 +1081,16 @@ def run_job(
                 language_tag_for=language_tag_for,
                 on_progress=on_progress,
             )
+            routing = _route(
+                job,
+                head.segments,
+                targets=(str(resolved_target.tag),),
+                shipped=head.shipped,
+            )
             return _tail(
                 head,
                 job=job,
+                routing=routing,
                 target=resolved_target,
                 translator=translator,
                 cue=resolved_cue,

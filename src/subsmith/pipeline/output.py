@@ -200,9 +200,10 @@ def load_segments(
 ) -> tuple[tuple[Segment, ...], tuple[int, ...], str, tuple[DroppedSpan, ...]] | None:
     """Read back `segments.json`, or None when it is missing, corrupt or the wrong shape.
 
-    The values past the segments are the glossary stage's warning and the interpretation
-    rule's dropped spans, both persisted so a resumed run keeps them in `qa.json` without
-    recognizing or detecting the audio again.
+    The values past the segments are the glossary stage's warning and the dropped spans the
+    shared head routing recorded. A resumed run routes the stored language labels again for
+    each target, so a target's `qa.json` recomputes its own dropped spans rather than
+    trusting a single list here.
     """
     path = Path(job_dir) / SEGMENTS_FILENAME
     try:

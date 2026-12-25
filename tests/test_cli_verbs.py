@@ -620,6 +620,42 @@ def test_watch_accepts_a_configured_target_without_a_source_language(
     assert code == 0, err
 
 
+def test_a_legacy_watch_source_language_reaches_the_loop_as_no_source(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PR-004: watch.source_lang is ignored, so the burned-in check has no source profile."""
+    home = write_home(tmp_path)
+    media = tmp_path / "media"
+    media.mkdir()
+    path = home / "config" / "settings.toml"
+    text = path.read_text(encoding="utf-8")
+    path.write_text(
+        text.replace(
+            "[watch]\n",
+            f'[watch]\nsource_lang = "ko"\ninclude = ["{media.as_posix()}"]\n',
+        ),
+        encoding="utf-8",
+    )
+    built: dict[str, object] = {}
+
+    class RecordingLoop:
+        def __init__(self, **kwargs: object) -> None:
+            built.update(kwargs)
+
+        def run(self, *, max_iterations: int | None = None) -> int:
+            assert max_iterations == 1
+            return 0
+
+    monkeypatch.setattr("subsmith.cli.watch.WatchLoop", RecordingLoop)
+
+    code, _, err = invoke(["--home", str(home), "watch", "--once"], capsys)
+
+    assert code == 0, err
+    assert built["source"] is None
+
+
 def test_the_cli_startup_installs_tqdm_thread_lock_without_a_multiprocessing_lock(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

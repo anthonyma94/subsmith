@@ -99,7 +99,7 @@ def checker(
     frames: FakeFrameSource,
     engine: OcrEngine,
     *,
-    source: LanguageProfile = KO,
+    source: LanguageProfile | None = KO,
     detect: bool = True,
     min_coverage: float = 0.25,
 ) -> BurnedInChecker:
@@ -148,6 +148,16 @@ def test_a_same_script_pair_reports_burned_in_ambiguous_and_generates() -> None:
         assert result.verdict == BURNED_IN_AMBIGUOUS
         assert BURNED_IN_AMBIGUOUS in result.lines()[0]
         assert frames.times == []
+
+
+def test_no_configured_source_reports_burned_in_ambiguous_and_generates() -> None:
+    """Without a source profile no caption can be attributed to a script, so no frame is read."""
+    frames = FakeFrameSource()
+    result = checker(frames, FakeEngine(), source=None).check("Movie.mkv", probe(), EN)
+
+    assert not result.skip
+    assert result.verdict == BURNED_IN_AMBIGUOUS
+    assert frames.times == []
 
 
 def test_a_japanese_source_against_an_english_target_runs_the_burned_in_check() -> None:

@@ -5,8 +5,9 @@ resolves through the registry, or a token with no shipped profile (`other` from 
 gateway model, or the detector's raw token on the fallback). With target set T and a line
 labelled L:
 
-- L in T: dropped, reason `target language`.
-- L resolves to a shipped profile: kept, translated into every target whose tag differs.
+- L in T: dropped, reason `target language`. The caller is one target: a job with several
+  targets calls the rule once per target with that target's own tag as T.
+- L resolves to a shipped profile: kept and translated.
 - L unsupported: dropped, reason `unsupported language`.
 
 Adjacent dropped lines of one language and reason merge into one span, which is what

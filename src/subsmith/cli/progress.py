@@ -743,9 +743,11 @@ class Prelude:
         """Record bytes of one downloaded artifact against its size.
 
         The first sample of a new artifact is written at once, so a piped log names the
-        wheel it started on; later samples follow the pipe throttle.
+        wheel it started on; later samples follow the pipe throttle. The on-screen models
+        resolve once routing has detected the language, after the line is closed, so a
+        sample arriving after close is ignored instead of reopening the startup line.
         """
-        if not self._enabled:
+        if not self._enabled or self._stop.is_set():
             return
         with self._lock:
             now = self._clock()

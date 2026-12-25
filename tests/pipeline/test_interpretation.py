@@ -303,12 +303,17 @@ def test_every_decoded_line_carries_its_language_label_and_hangul_sits_next_to_e
     assert [segment.language for segment in result.segments] == ["ko"]
 
 
-def test_a_kept_language_is_translated_into_every_differing_target(tmp_path: Path) -> None:
+def test_each_target_routes_on_its_own_tag_and_translates_the_others_language(
+    tmp_path: Path,
+) -> None:
+    """A target keeps speech in another target's language and drops only its own."""
     english = REGISTRY.profile("en")
     japanese = REGISTRY.profile("ja")
     translators = {
         "en": FakeTranslator({2: "You really came early today."}),
-        "ja": FakeTranslator({2: "今日は本当に早く来ましたね。"}),
+        "ja": FakeTranslator(
+            {1: "インタビューは今始まります。", 2: "今日は本当に早く来ましたね。"}
+        ),
     }
     job = make_job(tmp_path)
     result = run_targets(
@@ -320,14 +325,26 @@ def test_a_kept_language_is_translated_into_every_differing_target(tmp_path: Pat
         runner=FakeMediaRunner(),
         language_tag_for=REGISTRY.tag_for_whisper,
     )
-    assert [request.target_lang for request in translators["en"].requests] == ["en"]
-    assert [request.target_lang for request in translators["ja"].requests] == ["ja"]
     assert [request.source_lang for request in translators["en"].requests] == ["ko"]
-    assert [request.source_lang for request in translators["ja"].requests] == ["ko"]
-    assert [target.dropped for target in result.targets] == [
-        (DroppedSpan(1_000, 1_900, "en", DROP_REASON_TARGET),),
-        (DroppedSpan(1_000, 1_900, "en", DROP_REASON_TARGET),),
+    assert all(request.target_lang == "en" for request in translators["en"].requests)
+    assert all(request.target_lang == "ja" for request in translators["ja"].requests)
+    assert [request.source_lang for request in translators["ja"].requests] == ["en", "ko"]
+    assert [unit.text for request in translators["ja"].requests for unit in request.units] == [
+        "The interview starts now.",
+        "오늘은 진짜 일찍 왔네요.",
     ]
+    assert result.targets[0].dropped == (DroppedSpan(1_000, 1_900, "en", DROP_REASON_TARGET),)
+    assert result.targets[1].dropped == ()
+    english_srt = result.targets[0].srt_path
+    japanese_srt = result.targets[1].srt_path
+    assert english_srt is not None and english_srt.is_file()
+    assert japanese_srt is not None and japanese_srt.is_file()
+    english_body = english_srt.read_text(encoding="utf-8")
+    japanese_body = japanese_srt.read_text(encoding="utf-8")
+    assert "You really came early today." in english_body
+    assert "The interview starts now." not in english_body
+    assert "インタビューは今始まります。" in japanese_body
+    assert "今日は本当に早く来ましたね。" in japanese_body
 
 
 def test_target_language_lines_are_dropped_reported_and_absent_from_the_srt(

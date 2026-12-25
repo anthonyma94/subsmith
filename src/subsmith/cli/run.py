@@ -41,6 +41,7 @@ from subsmith.languages.profile import (
 )
 from subsmith.languages.profiles import REGISTRY
 from subsmith.models import ModelError, prefer_server, resolve_for_pair
+from subsmith.onscreen.engine import OcrEngine
 from subsmith.onscreen.frames import FfmpegFrameSource
 from subsmith.onscreen.onnx_engine import OnnxOcrEngine
 from subsmith.onscreen.run import OnscreenError, OnscreenStage
@@ -62,6 +63,7 @@ from subsmith.pipeline.ingest import (
     read_media,
 )
 from subsmith.pipeline.interpretation import DroppedSpan, InterpretationError
+from subsmith.pipeline.labelling import LabellerUnavailable
 from subsmith.pipeline.naming import Location, NameStyle, deliverable_directory
 from subsmith.pipeline.openai_client import (
     OpenAIChatClient,
@@ -210,7 +212,6 @@ def load_job(path: Path) -> JobConfig:
 
 
 def build_onscreen(
-    pair: LanguagePair,
     job: JobConfig,
     paths: AppPaths | None = None,
     *,
@@ -218,41 +219,50 @@ def build_onscreen(
     progress: Callable[[str, int, int], None] | None = None,
     close_line: Callable[[], None] | None = None,
 ) -> OnscreenStage:
-    """The local on-screen stage for one job, after stating what it installed.
+    """The local on-screen stage for one job, resolving its OCR engine for the detected profile.
 
-    The pair names the models and this machine picks the variant, so nothing here asks the
-    user to choose or fetch a file; each pinned file gets one line saying whether this run
-    wrote it, under the step's own caption. `paths` is the resolved app layout, so `--home`
-    puts the models where the rest of the run keeps its state. The frame source decodes
-    stills from the job's own video. `stream` is where those human lines go: stdout by
-    default, stderr when stdout carries JSON; `progress` reports each pinned file's bytes
-    while it downloads, for the startup line. `close_line` runs after the stage is built
-    and before the notices print: a progress line the caller has open on `stream` (the
-    terminal prelude) is ended there, so a notice starts on its own line.
+    The recognisers and the attribution rule belong to the language the speech is in, which
+    is only known once recognition and routing have run, so the stage carries an `ocr_for`
+    factory instead of an engine built for a guessed language. `resolve_for_pair` names the
+    models and this machine picks the variant, so nothing here asks the user to choose or
+    fetch a file; each pinned file gets one line saying whether this run wrote it, under
+    the step's own caption, when the engine is built. `paths` is the resolved app layout,
+    so `--home` puts the models where the rest of the run keeps its state. The frame source
+    decodes stills from the job's own video. `stream` is where those human lines go: stdout
+    by default, stderr when stdout carries JSON; `progress` reports each pinned file's
+    bytes while it downloads; `close_line` runs before the notices print, so a progress
+    line the caller has open on `stream` is ended there and a notice starts on its own line.
     """
     layout = paths if paths is not None else app_paths()
-    try:
-        resolved = resolve_for_pair(pair, directory=layout.models, progress=progress)
-        ocr = OnnxOcrEngine.for_language(
-            pair.source.tag,
-            files=resolved.files,
-            server=prefer_server(),
-            logger_severity=log.onnx_severity(),
-        )
-        stage = OnscreenStage(
-            engine=EngineName.LOCAL,
-            ocr=ocr,
-            frames=FfmpegFrameSource(job.input_path),
-        )
-    except (ModelError, OnscreenError) as error:
-        raise ConfigurationError(str(error)) from error
     destination = sys.stdout if stream is None else stream
-    if close_line is not None:
-        close_line()
-    if not log.is_quiet():
-        for line in resolved.lines():
-            print(f"subsmith-cli: {ONSCREEN.caption}: {line}", file=destination)
-    return stage
+
+    def ocr_for(profile: LanguageProfile) -> OcrEngine:
+        try:
+            resolved = resolve_for_pair(
+                LanguagePair(source=profile, target=profile),
+                directory=layout.models,
+                progress=progress,
+            )
+            ocr = OnnxOcrEngine.for_language(
+                profile.tag,
+                files=resolved.files,
+                server=prefer_server(),
+                logger_severity=log.onnx_severity(),
+            )
+        except (ModelError, OnscreenError) as error:
+            raise ConfigurationError(str(error)) from error
+        if close_line is not None:
+            close_line()
+        if not log.is_quiet():
+            for line in resolved.lines():
+                print(f"subsmith-cli: {ONSCREEN.caption}: {line}", file=destination)
+        return ocr
+
+    return OnscreenStage(
+        engine=EngineName.LOCAL,
+        ocr_for=ocr_for,
+        frames=FfmpegFrameSource(job.input_path),
+    )
 
 
 class _ClientSlot:
@@ -276,7 +286,13 @@ class _LazyLabeller:
         self._allowed = allowed
 
     def label(self, segments: Sequence[Segment], *, context: str = "") -> Mapping[int, str]:
-        return OpenAILanguageLabeller(client=self._slot.get(), allowed=self._allowed).label(
+        try:
+            client = self._slot.get()
+        except FieldError as error:
+            # No usable key or endpoint is a labeller that is unavailable, not a job that
+            # cannot run: the speech-run detector labels the lines instead.
+            raise LabellerUnavailable(str(error)) from error
+        return OpenAILanguageLabeller(client=client, allowed=self._allowed).label(
             segments, context=context
         )
 
@@ -365,8 +381,8 @@ class _Events:
     def wrote(self, path: Path) -> None:
         self._emit({"event": "wrote", "path": str(path)}, f"wrote {path}", is_path=True)
 
-    def dropped(self, spans: Sequence[DroppedSpan]) -> None:
-        """Print one line naming every span the interpretation rule kept out of the file."""
+    def dropped(self, spans: Sequence[DroppedSpan], *, target: str = "") -> None:
+        """Print one line naming every span the routing rule kept out of one target's file."""
         if not spans:
             return
         payload: dict[str, object] = {
@@ -376,7 +392,10 @@ class _Events:
         places = ", ".join(f"{span.start_ms}-{span.end_ms} ms {span.language}" for span in spans)
         noun = "span" if len(spans) == 1 else "spans"
         reasons = "; ".join(sorted({span.reason for span in spans}))
-        self._emit(payload, f"dropped {len(spans)} {noun}: {places} ({reasons})")
+        subject = f" for {target}" if target else ""
+        if target:
+            payload["target"] = target
+        self._emit(payload, f"dropped {len(spans)} {noun}{subject}: {places} ({reasons})")
 
     def skip(self, video: Path, matches: Sequence[Existing], *, hint: bool) -> None:
         """Report each target already carried as an embedded track, with its evidence."""
@@ -450,21 +469,19 @@ def _is_stdout_terminal() -> bool:
     return bool(getattr(sys.stdout, "isatty", lambda: False)())
 
 
-def _wrote_printer(events: _Events) -> Callable[[RunResult], None]:
+def _wrote_printer(events: _Events, *, multi_target: bool = False) -> Callable[[RunResult], None]:
     """Emit one wrote event per deliverable as each target finishes.
 
-    The dropped-span line is about the file, not a target, so it is printed once after
-    the first target's deliverables are written.
+    Routing runs per target, so a target's dropped spans are its own; they are reported as
+    that target finishes, and the line names the target only when the job has several.
     """
-    reported_dropped = False
 
     def report(result: RunResult) -> None:
-        nonlocal reported_dropped
         for path in result.deliverables:
             events.wrote(path)
-        if result.dropped and not reported_dropped:
-            reported_dropped = True
-            events.dropped(result.dropped)
+        if result.dropped:
+            tag = str(result.job.target_lang) if multi_target else ""
+            events.dropped(result.dropped, target=tag)
 
     return report
 
@@ -647,7 +664,6 @@ def _execute(
         if onscreen is None and settings.onscreen.engine != EngineName.OFF:
             prelude.phase(PRELUDE_ONSCREEN)
             onscreen = build_onscreen(
-                LanguagePair(source=targets[0], target=targets[0]),
                 job,
                 paths,
                 stream=human_stream,
@@ -688,7 +704,7 @@ def _execute(
             onscreen=onscreen,
             source_path=options.job,
             deliverables=_deliverables(settings, job.input_path),
-            on_target=_wrote_printer(events),
+            on_target=_wrote_printer(events, multi_target=len(targets) > 1),
             checkpoint=interrupts.check,
             reading=reading,
             labeller=labeller,

@@ -1270,6 +1270,40 @@ def test_the_onscreen_engine_setting_decides_whether_the_stage_runs(
         assert report["onscreen"]["engine"] == "local"
 
 
+def test_the_onscreen_stage_reads_the_detected_source_language_not_the_target(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PR-001: a Korean video aimed at English reads its picture with the Korean profile."""
+    home = write_home(tmp_path, engine="local")
+    video = write_video(tmp_path)
+    install = model_install(tmp_path)
+    pairs: list[tuple[str, str]] = []
+    languages: list[str] = []
+
+    def resolving(pair: object, **kwargs: object) -> ModelInstall:
+        pairs.append((str(pair.source.tag), str(pair.target.tag)))  # type: ignore[attr-defined]
+        return install
+
+    def building(language: str, **kwargs: object) -> FakeEngine:
+        languages.append(language)
+        return FakeEngine()
+
+    monkeypatch.setattr(subsmith.cli.run, "resolve_for_pair", resolving)
+    monkeypatch.setattr(subsmith.cli.run.OnnxOcrEngine, "for_language", staticmethod(building))
+    monkeypatch.setattr(subsmith.cli.run, "FfmpegFrameSource", lambda path: FakeFrameSource())
+
+    code, out, err = run_cli(
+        home, [str(video), "--source", "ko", "--target", "en"], capsys, onscreen=None
+    )
+
+    assert code == 0, err
+    assert pairs == [("ko", "ko")]
+    assert languages == ["ko"]
+    assert "reading on-screen text" in stages_of(out)
+
+
 def test_the_job_snapshot_records_the_resolved_job(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1515,6 +1549,7 @@ def blank_api_key(home: Path) -> None:
 def test_a_same_language_run_needs_no_translation_key(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """PR-003: the real default labeller meets the blank key and the SRT is still written."""
     home = write_home(tmp_path)
     blank_api_key(home)
     video = write_video(tmp_path)
@@ -1524,6 +1559,7 @@ def test_a_same_language_run_needs_no_translation_key(
         [str(video), "--source", "ko", "--target", "ko"],
         capsys,
         translator_for=None,
+        labeller=None,
     )
 
     assert code == 0, err
@@ -1602,6 +1638,29 @@ def test_a_run_that_drops_target_language_lines_prints_one_line_naming_them(
             "language": "en",
             "reason": "target language",
         }
+    ]
+
+
+def test_a_multi_target_run_reports_each_targets_own_dropped_spans(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """PR-002: routing is per target, so a dropped line is named for the target that dropped it."""
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+
+    code, out, err = run_cli(
+        home,
+        [str(video), "--source", "ko", "--target", "en", "--target", "ko"],
+        capsys,
+        transcriber=FakeTranscriber(MIXED_SEGMENTS),
+        labeller=FakeLabeller(),
+    )
+
+    assert code == 0, err
+    dropped_lines = [line for line in out.splitlines() if line.startswith("dropped ")]
+    assert dropped_lines == [
+        "dropped 1 span for en: 10000-11000 ms en (target language)",
+        "dropped 1 span for ko: 1240-8660 ms ko (target language)",
     ]
 
 

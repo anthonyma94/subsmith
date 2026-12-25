@@ -236,15 +236,16 @@ Where: `src/subsmith/onscreen/classify.py`
 
 ## dropped span
 
-A span of decoded lines kept out of the subtitle file by the language routing rule: a line
-whose label is a requested target is dropped with reason `target language`, and a line
-whose label resolves to no shipped profile is dropped with reason `unsupported language`.
-It is recorded in `qa.json` under `dropped` with its start and end in milliseconds, its
+A span of decoded lines kept out of one target's subtitle file by the language routing
+rule, evaluated for that target: a line whose label is that target is dropped with reason
+`target language`, and a line whose label resolves to no shipped profile is dropped with
+reason `unsupported language`. A job with several targets routes each target on its own
+tag, so a line in one target's language is kept and translated for another. It is recorded
+in that target's `qa.json` under `dropped` with its start and end in milliseconds, its
 language (the shipped profile's tag when the label resolves through the registry, or the
 unsupported token, or `other` from the gateway model), and the reason. Adjacent dropped
-lines of one language and reason merge into one span, and the run prints one line naming
-the spans. `segments.json` carries the same list so a resumed run keeps it without
-labelling the audio again.
+lines of one language and reason merge into one span, and the run prints one line per
+target naming its spans.
 
 Where: `src/subsmith/pipeline/interpretation.py` (`DroppedSpan`, `route_lines`),
 `src/subsmith/pipeline/output.py` (`load_segments`), `src/subsmith/pipeline/qa.py`
@@ -375,9 +376,9 @@ Where: `src/subsmith/cli/inspect.py` (`inspect_job`, `Check`)
 ## interpretation
 
 The module holding the language routing rule, kept under its historical name. Every
-decoded line carries one label; with target set T and label L, a line in T is dropped with
-reason `target language`, a line resolving to a shipped profile is kept and translated
-into every differing target, and an unsupported label is dropped with reason
+decoded line carries one label; with target set T (a job routes each target with its own
+tag) and label L, a line in T is dropped with reason `target language`, a line resolving to
+a shipped profile is kept and translated, and an unsupported label is dropped with reason
 `unsupported language`. If no kept source line exists but a target-language line does, the
 target lines are kept as spoken (`same_language`). A file whose speech has no shipped
 profile is refused with exit 1 naming the labels detected and writes no subtitle file.
@@ -510,7 +511,11 @@ block names those seconds in its notes. A picture that yields no frame at any sa
 second is refused by name instead, and no file is written.
 A job runs the stage when it is given one, between the glossary pass's merge and translation,
 and merges the stage's QA block into `qa.json`; a job with no stage writes neither the file
-nor the block.
+nor the block. The profile the stage reads the picture with is the language of the routed
+kept speech whose label carries the most kept lines (the earliest line breaking a tie), or
+the first target when no kept line carries one; that profile's recognisers read the text
+and its attribution rule classifies the cards, so a Korean video aimed at English reads
+Korean on-screen text with the Korean profile.
 
 Where: `src/subsmith/onscreen/run.py`, `src/subsmith/onscreen/types.py`
 
@@ -553,11 +558,12 @@ Where: `src/subsmith/pipeline/run.py` (`merge_passes`), `src/subsmith/pipeline/t
 The one line shown before step 1 for startup work that is not a counted step:
 `subsmith-cli: preparing the run: <phase>`. Its phases are `checking the device`, which
 covers device resolution and any CUDA runtime wheel download and names the wheel with its
-percent and ETA while it downloads, and `loading on-screen models` while the on-screen
-recognisers are resolved. The prelude line is ended before anything else writes to the same
-stream: a terminal prelude closes its rewritten line with a newline before the on-screen
-model notices print, and the prelude is closed before the first step line. The on-screen
-model notices use the `reading on-screen text` caption.
+percent and ETA while it downloads, and `loading on-screen models`, which announces that
+the on-screen stage will resolve its models. The prelude line is ended before anything
+else writes to the same stream and is closed before the first step line. The on-screen
+stage resolves its recognisers once routing has detected the spoken language, after the
+close, so a download sample arriving then is ignored and the model notices print on their
+own lines under the `reading on-screen text` caption.
 
 Where: `src/subsmith/cli/progress.py` (`Prelude`, `render_prelude_line`),
 `src/subsmith/cli/run.py` (`_execute`)
@@ -750,8 +756,9 @@ and audio stream duration) matches the input, and the artifact's fingerprint mat
 glossary, context and cue policy it was made from. The WAV must hold every frame its header
 declares and match the probed audio duration, and `segments.json` carries the glossary
 warning so a resumed run keeps it in `qa.json`, and every segment carries a language label
-(a file without labels does not resume, so recognition labels it again) and the dropped
-spans routing recorded, so a resumed run keeps them there too. The write stage still runs so
+(a file without labels does not resume, so recognition labels it again); a resumed run
+routes the stored labels again for each target so each `qa.json` carries the same dropped
+spans as the first run. The write stage still runs so
 its overwrite contract holds and `qa.json` stays current, and the on-screen stage still runs
 because `onscreen.json` does not carry its QA block; any mismatch starts the stages over.
 When ingest has to run again, the old `segments.json` is removed before recognition begins,
@@ -788,12 +795,13 @@ terminal whether to generate anyway (Enter or `n` declines with exit 0, one skip
 no extraction) and generating without asking under `--regenerate`. Without a terminal, or
 under `--json`, it does not generate by default and its event names `--regenerate`; a skip
 on one video leaves the rest of a multi-video invocation to run, and the probe taken for the
-verdict is the one extraction reuses. It prints one line naming each dropped span in
-`qa.json`; a file whose only speech has no shipped language profile exits 1 naming the
-labels detected and writes no subtitle.
+verdict is the one extraction reuses. It prints one line per target naming that target's
+dropped spans in `qa.json`, with the target word added when the job has several targets; a
+file whose only speech has no shipped language profile exits 1 naming the labels detected
+and writes no subtitle.
 `--json` makes stdout one JSON object per event with human lines on stderr (`dropped`
-carries the dropped spans); one SIGINT stops the run after the stage it is in and exits
-130, and a second SIGINT ends it at once.
+carries the dropped spans, and the target tag when the job has several targets); one SIGINT
+stops the run after the stage it is in and exits 130, and a second SIGINT ends it at once.
 
 Where: `src/subsmith/cli/run.py` (`main`, `_embedded_matches`),
 `src/subsmith/cli/__init__.py`
@@ -846,8 +854,9 @@ Where: `src/subsmith/pipeline/types.py` (`Segment`)
 ## segments.json
 
 The recognized segments the run kept after merging the two passes, each carrying its
-language label, with the dropped spans the routing rule kept out of the subtitle file. It is
-job state for resume and for the QA numbers, never a deliverable. A file written before
+language label, with the dropped spans the shared head routing kept out of the job. Each
+target's own dropped spans are written to its `qa.json`, because routing is per target. It
+is job state for resume and for the QA numbers, never a deliverable. A file written before
 per-line labels existed does not resume, so its recognition runs again.
 
 Where: `src/subsmith/pipeline/output.py`
