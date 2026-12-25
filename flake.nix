@@ -112,6 +112,11 @@
             nativeBuildInputs = [
               pkgs.makeWrapper
               pkgs.patchelf
+              # CTranslate2 finds the NVIDIA driver's libcuda.so.1 by dlopen(), which only
+              # consults RUNPATH, so every bundled ELF needs /run/opengl-driver/lib: the
+              # setup hook adds it in fixup. On NixOS that directory is the only place the
+              # driver's libraries live, and LD_LIBRARY_PATH is not the user's to set.
+              pkgs.autoAddDriverRunpath
             ];
             dontStrip = true;
             installPhase = ''

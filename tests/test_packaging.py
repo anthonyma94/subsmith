@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import time
@@ -164,6 +165,31 @@ def test_desktop_archive_runs_the_extracted_binary_with_no_python_installed() ->
     assert "archive_smoke: pass" in completed.stdout
 
 
+def elf_runpath(path: Path) -> list[str]:
+    """The DT_RPATH and DT_RUNPATH entries of a little-endian 64-bit ELF file, in order."""
+    data = path.read_bytes()
+    if data[:6] != b"\x7fELF\x02\x01":
+        raise ValueError(f"{path} is not a little-endian 64-bit ELF")
+    (section_offset,) = struct.unpack_from("<Q", data, 0x28)
+    entry_size, section_count, _strings_index = struct.unpack_from("<HHH", data, 0x3A)
+    sections = [
+        struct.unpack_from("<IIQQQQIIQQ", data, section_offset + index * entry_size)
+        for index in range(section_count)
+    ]
+    runpaths: list[str] = []
+    for _name, kind, _flags, _addr, offset, size, link, _info, _align, entsize in sections:
+        if kind != 6:  # SHT_DYNAMIC
+            continue
+        string_offset, string_size = sections[link][4], sections[link][5]
+        strings = data[string_offset : string_offset + string_size]
+        for position in range(offset, offset + size, entsize or 16):
+            tag, value = struct.unpack_from("<QQ", data, position)
+            if tag in (15, 29):  # DT_RPATH, DT_RUNPATH
+                end = strings.index(b"\0", value)
+                runpaths.extend(strings[value:end].decode().split(":"))
+    return runpaths
+
+
 @pytest.mark.integration
 def test_nix_build_produces_a_binary_that_starts_and_reports_its_version(
     tmp_path: Path,
@@ -171,7 +197,9 @@ def test_nix_build_produces_a_binary_that_starts_and_reports_its_version(
     """Run `nix build` on the flake and start its binary from outside the source tree.
 
     The package is the locked release archive, not the working tree, so the printed
-    version is a released semver rather than necessarily this tree's literal.
+    version is a released semver rather than necessarily this tree's literal. The
+    package's executables and shared libraries lead their RUNPATH with the NixOS driver
+    directory, which is where the libcuda.so.1 CTranslate2 dlopen()s to detect a GPU lives.
     """
     nix = shutil.which("nix")
     if nix is None:
@@ -202,6 +230,12 @@ def test_nix_build_produces_a_binary_that_starts_and_reports_its_version(
     )
     assert version.returncode == 0, version.stderr
     assert re.fullmatch(r"subsmith-cli \d+\.\d+\.\d+", version.stdout.strip()), version.stdout
+    libexec = Path(outputs[-1]) / "libexec" / "subsmith"
+    libraries = list((libexec / "_internal").glob("libctranslate2*.so*"))
+    assert libraries, "the archive bundles CTranslate2"
+    for elf in [libexec / "subsmith-cli", *libraries]:
+        runpath = elf_runpath(elf)
+        assert runpath[0] == "/run/opengl-driver/lib", (elf.name, runpath)
 
 
 @pytest.mark.parametrize(

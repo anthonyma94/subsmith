@@ -131,7 +131,10 @@ system's nixpkgs:
 flake input. The release workflow records each published Linux archive in
 `packaging/release-archive.json` on `main`, so `nix flake update` moves the package to the
 latest recorded release. `nix build github:anthonyma94/subsmith` builds the package for
-`x86_64-linux`, whose `bin/subsmith-cli` starts and prints its version.
+`x86_64-linux`, whose `bin/subsmith-cli` starts and prints its version. The package puts
+`/run/opengl-driver/lib` on the RUNPATH of its executables and bundled shared libraries so
+a GPU run finds the driver's `libcuda.so.1` on NixOS without `LD_LIBRARY_PATH`; the CUDA
+runtime libraries it also needs are fetched on the first GPU run.
 
 The release workflow creates the `v<version>` tag on the commit that pins that release, so
 pinning the flake input to a tag installs that release:
