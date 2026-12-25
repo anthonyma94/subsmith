@@ -839,11 +839,19 @@ def test_probe_json_names_the_device_that_was_chosen_not_the_one_requested(
     )
 
     class OneSegment:
-        def transcribe(self, audio: str, **options: object) -> tuple[Any, Any]:
+        def detect_language(self, *, audio: Any) -> tuple[str, float, list[tuple[str, float]]]:
+            return "ko", 0.95, [("ko", 0.95)]
+
+        def transcribe(self, audio: Any, **options: object) -> tuple[Any, Any]:
             return iter([raw]), SimpleNamespace(duration=1.0, language="ko")
 
     transcriber = FasterWhisperTranscriber(
-        "tiny", device="auto", cuda_devices=0, model_factory=lambda *args, **kwargs: OneSegment()
+        "tiny",
+        device="auto",
+        cuda_devices=0,
+        model_factory=lambda *args, **kwargs: OneSegment(),
+        audio_loader=lambda _path: [0.0] * 16_000,
+        speech_segmenter=lambda samples: [{"start": 0, "end": len(samples)}],
     )
     result = run_job(
         make_job(source, tmp_path, device="auto"),

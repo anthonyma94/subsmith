@@ -387,8 +387,9 @@ a shipped profile is kept and translated, and an unsupported label is dropped wi
 target lines are kept as spoken (`same_language`). A file whose speech has no shipped
 profile is refused with exit 1 naming the labels detected and writes no subtitle file.
 Recognition decodes with faster-whisper's multilingual mode, one language per decode
-window; labelling reads the transcript text and the local speech-run detector is the
-fallback.
+window, where a window is a voice-activity utterance cut at its pauses and split at any
+language change the detector finds inside it; labelling reads the transcript text and
+the local speech-run detector is the fallback.
 
 Where: `src/subsmith/pipeline/interpretation.py` (`route_lines`, `Routing`),
 `src/subsmith/pipeline/labelling.py`, `src/subsmith/pipeline/transcribe.py`

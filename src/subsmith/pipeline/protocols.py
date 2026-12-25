@@ -111,8 +111,9 @@ class Transcriber(Protocol):
     """Speech recognition, one pass at a time, behind a seam.
 
     Recognition decodes without a forced language: the adapter runs the recogniser's
-    multilingual mode, which detects the language of each decode window, and the language
-    label used for routing comes from the labelling seam afterwards.
+    multilingual mode over clips cut at voice-activity pauses and language switches, so
+    each decode window detects its own language, and the language label used for routing
+    comes from the labelling seam afterwards.
     """
 
     @property
