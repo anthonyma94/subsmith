@@ -47,6 +47,20 @@ THIRD_PARTY_VERBS: frozenset[str] = frozenset({"run", "watch", "models"})
 HELP_FLAGS: frozenset[str] = frozenset({"--help", "-h"})
 
 
+def _is_help_request(arguments: Sequence[str]) -> bool:
+    """Whether the verb invocation asks for help while argparse is still reading options.
+
+    argparse stops reading options at the first `--`, so a later `--help` or `-h` is an
+    operand (a media file with that name), not a help request.
+    """
+    for argument in arguments:
+        if argument == "--":
+            return False
+        if argument in HELP_FLAGS:
+            return True
+    return False
+
+
 def _prepare_verb(
     verb: str,
     arguments: Sequence[str],
@@ -60,9 +74,10 @@ def _prepare_verb(
     to be set before `configure_third_party` imports the hub, and the same order runs for
     `run`, `watch` and `models`. The resolved layout is handed to the verb, which is also
     the `--home` layout a watch child passes on. A help request loads nothing and leaves
-    the data directory alone.
+    the data directory alone; a `--help` or `-h` after a `--` separator is an operand and
+    still configures the cache and logging.
     """
-    if verb not in THIRD_PARTY_VERBS or any(flag in HELP_FLAGS for flag in arguments):
+    if verb not in THIRD_PARTY_VERBS or _is_help_request(arguments):
         return paths
     layout = paths if paths is not None else app_paths()
     configure_model_cache(layout)

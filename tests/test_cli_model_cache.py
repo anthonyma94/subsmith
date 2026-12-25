@@ -14,9 +14,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 
+from subsmith import paths as paths_module
 from subsmith.cli import main
 from subsmith.models import WHISPER_ALLOW_PATTERNS
 from subsmith.paths import app_paths
@@ -66,13 +68,33 @@ def write_settings(config: Path, media: Path) -> None:
 
 
 def redirect_platform_dirs(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
-    """Point every directory variable platformdirs reads at `root`, never the real home."""
-    monkeypatch.setenv("HOME", str(root))
-    monkeypatch.setenv("USERPROFILE", str(root))
-    monkeypatch.setenv("APPDATA", str(root / "appdata"))
-    monkeypatch.setenv("LOCALAPPDATA", str(root / "localappdata"))
-    for variable in ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"):
-        monkeypatch.setenv(variable, str(root / variable.lower()))
+    """Point `app_paths()` at `root` on every platform, Windows known folders included.
+
+    `platformdirs` on Windows resolves the user directories through the Win32 known-folder
+    APIs and ignores `APPDATA`, `LOCALAPPDATA`, `USERPROFILE` and `XDG_*`, so setting only
+    environment variables still reads and writes the real profile there. Replacing the
+    `PlatformDirs` constructor keeps `write_settings`, the verb dispatch and the assertions
+    inside `tmp_path` on Linux, macOS and Windows.
+    """
+
+    class RedirectedDirs:
+        def __init__(self, appname: str = "", appauthor: str | bool = "") -> None:
+            self._root = root
+
+        @property
+        def user_data_dir(self) -> str:
+            return str(self._root / "data")
+
+        @property
+        def user_config_dir(self) -> str:
+            return str(self._root / "config")
+
+        @property
+        def user_state_dir(self) -> str:
+            return str(self._root / "state")
+
+    stub: Any = RedirectedDirs
+    monkeypatch.setattr(paths_module, "PlatformDirs", stub)
 
 
 def seed_hub_cache(cache: Path, repo_id: str) -> Path:
@@ -224,6 +246,29 @@ def test_a_verb_help_request_leaves_the_home_directory_and_the_hub_alone(
         assert not (home / "data").exists()
         assert "HF_HOME" not in os.environ
         assert HUB_MODULE not in sys.modules
+
+
+@pytest.mark.parametrize("flag", ["--help", "-h"])
+def test_a_help_flag_after_the_separator_is_an_operand_and_still_configures_the_cache(
+    flag: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`run -- --help` asks to run a file named `--help`, so the cache and hub are set up."""
+    home = tmp_path / "home"
+    monkeypatch.delenv("HF_HOME", raising=False)
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    expected = home.resolve() / "data" / "models" / "hf"
+
+    with first_hub_import():
+        code = main(["--home", str(home), "run", "--", flag])
+        capsys.readouterr()
+        from huggingface_hub import constants
+
+        assert code == 2
+        assert expected.is_dir()
+        assert Path(constants.HF_HOME).resolve() == expected
 
 
 @pytest.mark.parametrize("verbose", [False, True], ids=["default", "verbose"])
