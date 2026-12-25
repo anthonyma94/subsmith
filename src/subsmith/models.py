@@ -19,6 +19,7 @@ weights.
 import hashlib
 import os
 import re
+import time
 import tomllib
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -669,6 +670,11 @@ def _progress_meter(progress: Progress | None) -> type:
     own `tqdm` subclass is called directly, so this one receives `update` calls for the
     byte counters (`unit == "B"`) and reports `(description, done, total)` while rendering
     nothing. The outer `Fetching N files` counter is counted in files and is ignored.
+
+    The hub's snapshot aggregator and Xet reporter read `bar.format_dict` and call the
+    `set_postfix_str` / `set_transfer_postfix_str` methods on those bars; the rate postfix
+    helper derives a shared throughput from `format_dict["rate"]`, so the meter exposes
+    that mapping. Without it the hub raised AttributeError on every progress update.
     """
 
     class Meter:
@@ -678,6 +684,21 @@ def _progress_meter(progress: Progress | None) -> type:
             self.unit = kwargs.get("unit")
             self.desc = str(kwargs.get("desc") or "")
             self.disable = True
+            self._started = time.monotonic()
+
+        @property
+        def format_dict(self) -> dict[str, Any]:
+            """The bar fields a tqdm bar exposes, which the hub's rate postfix reads."""
+            elapsed = max(0.0, time.monotonic() - self._started)
+            rate = self.n / elapsed if elapsed > 0 else None
+            return {
+                "n": self.n,
+                "total": self.total,
+                "elapsed": elapsed,
+                "rate": rate,
+                "unit": self.unit,
+                "desc": self.desc,
+            }
 
         def __enter__(self) -> Meter:
             return self

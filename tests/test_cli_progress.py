@@ -189,6 +189,33 @@ def test_the_terminal_view_rewrites_one_line_with_carriage_returns() -> None:
     assert out.getvalue().endswith("\n")
 
 
+def test_verbose_timing_starts_on_a_new_line_after_the_finished_terminal_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """stdout and stderr share a terminal; the timing line must not land on the open line."""
+    shared = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", shared)
+    monkeypatch.setattr(log, "_current", Verbosity.VERBOSE)
+    clock = FakeClock()
+    progress = Progress(one_target_plan(), clock=clock)
+    view = ProgressView(
+        progress,
+        human_stream=shared,
+        clock=clock,
+        terminal=True,
+        verbose=True,
+        ticker=False,
+    )
+    view.start()
+    clock.advance(1.5)
+    view.advance("probe")
+    view.close()
+
+    lines = shared.getvalue().split("\n")
+    assert "subsmith-cli: probe: 1/8 100% 2s" in lines[0]
+    assert lines[1] == "subsmith-cli: step 1/8 probe: 1.50s"
+
+
 def test_json_events_carry_stage_step_total_fraction_and_eta() -> None:
     clock = FakeClock()
     progress = Progress(one_target_plan(), clock=clock)

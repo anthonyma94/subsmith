@@ -42,6 +42,7 @@ from subsmith.watch.burned import BurnedInVerdict
 from subsmith.watch.loop import (
     WINDOWS_CREATE_NEW_PROCESS_GROUP,
     ChildProcess,
+    ChildVerbosity,
     FileEvent,
     SubprocessJobLauncher,
     WatchLoop,
@@ -311,6 +312,7 @@ def build_loop(
     warnings: list[str] | None = None,
     emits: list[str] | None = None,
     include_patterns: Sequence[str] | None = None,
+    verbosity: ChildVerbosity = "info",
 ) -> WatchLoop:
     return WatchLoop(
         settings=settings,
@@ -327,6 +329,7 @@ def build_loop(
         stop_grace_s=0.01,
         warn=warnings.append if warnings is not None else None,
         emit=emits.append if emits is not None else None,
+        verbosity=verbosity,
     )
 
 
@@ -619,6 +622,76 @@ def test_each_job_runs_as_a_child_in_its_own_process_group(
     SubprocessJobLauncher(windows=True).spawn(["subsmith-cli", "run"], timeout_s=5.0)
     assert recorded["kwargs"] == {"creationflags": WINDOWS_CREATE_NEW_PROCESS_GROUP}
     assert "start_new_session" not in recorded["kwargs"]
+
+
+def test_child_argv_carries_the_loop_verbosity_flag_before_the_verb() -> None:
+    job = Path("job.json")
+    home = Path("home")
+
+    assert child_argv(job, ["en"]) == [
+        sys.executable,
+        "-m",
+        "subsmith.cli",
+        "run",
+        "--job",
+        str(job),
+        "--target",
+        "en",
+    ]
+    verbose = child_argv(job, ["en"], home=home, verbosity="verbose")
+    assert verbose[:5] == [sys.executable, "-m", "subsmith.cli", "--home", str(home)]
+    assert verbose[5:] == ["--verbose", "run", "--job", str(job), "--target", "en"]
+    quiet = child_argv(job, ["en"], verbosity="quiet")
+    assert quiet[3:] == ["--quiet", "run", "--job", str(job), "--target", "en"]
+
+
+@pytest.mark.parametrize(("verbosity", "flag"), [("verbose", "--verbose"), ("quiet", "--quiet")])
+def test_the_loop_forwards_its_verbosity_flag_to_the_child_command(
+    tmp_path: Path, verbosity: ChildVerbosity, flag: str
+) -> None:
+    root = tmp_path / "tv"
+    root.mkdir()
+    write_video(root / "show.mkv")
+    paths, settings = write_home(tmp_path, include=root)
+    launcher = RecordingLauncher()
+    loop = build_loop(paths, settings, root, launcher=launcher, verbosity=verbosity)
+
+    code = run_loop(loop, iterations=4)
+
+    assert code == 0
+    assert len(launcher.argvs) == 1
+    argv = launcher.argvs[0]
+    assert argv[argv.index("--home") + 2 : argv.index("run")] == [flag]
+
+
+def test_quiet_silences_the_loops_own_lines_and_warnings(tmp_path: Path) -> None:
+    root = tmp_path / "tv"
+    root.mkdir()
+    write_video(root / "show.mkv")
+    paths, settings = write_home(tmp_path, include=root)
+    state_file = watch_state.state_path(paths.state / "watch", root.resolve())
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    state_file.write_text("{not json", encoding="utf-8")
+    launcher = RecordingLauncher()
+    emits: list[str] = []
+    warnings: list[str] = []
+    loop = build_loop(
+        paths,
+        settings,
+        root,
+        launcher=launcher,
+        emits=emits,
+        warnings=warnings,
+        verbosity="quiet",
+    )
+
+    code = run_loop(loop, iterations=8)
+
+    assert code == 0
+    assert len(launcher.argvs) == 1
+    assert emits == []
+    assert warnings == []
+    assert state_for(paths, root.resolve()).files["show.mkv"].verdict == "done"
 
 
 # --- transient retries, permanent waits for size or mtime change -------------------------

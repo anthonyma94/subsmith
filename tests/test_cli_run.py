@@ -1452,6 +1452,69 @@ def test_quiet_prints_only_the_written_paths(
     assert captured.err == ""
 
 
+def test_quiet_run_prints_nothing_when_the_video_carries_the_target_track(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    monkeypatch.setattr(subsmith.cli.run, "_is_terminal", lambda: False)
+    refuse_a_prompt(monkeypatch)
+
+    code = main(
+        ["--home", str(home), "--quiet", "run", str(video), "--source", "ko"],
+        transcriber=FakeTranscriber(),
+        runner=EmbeddedTrackRunner(),
+        translator_for=lambda target: FakeTranslator(),
+        onscreen=OnscreenStage(engine=EngineName.OFF),
+    )
+    captured = capsys.readouterr()
+
+    assert code == 0, captured.err
+    assert captured.out == ""
+    assert captured.err == ""
+    assert not (tmp_path / "input.en.srt").exists()
+
+
+def test_quiet_run_keeps_only_written_paths_for_dropped_spans_and_keeps_json_events(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    seams: dict[str, Any] = {
+        "transcriber": FakeTranscriber(INTERPRETED_SEGMENTS),
+        "detector": FakeLanguageDetector(INTERPRETED_RUNS),
+        "runner": FakeMediaRunner(),
+        "onscreen": OnscreenStage(engine=EngineName.OFF),
+        "translator_for": lambda target: FakeTranslator(),
+    }
+
+    code = main(["--home", str(home), "--quiet", "run", str(video), "--source", "ko"], **seams)
+    captured = capsys.readouterr()
+
+    assert code == 0, captured.err
+    assert captured.out.splitlines() == [
+        f"wrote {video.parent / 'input.en.srt'}",
+        f"wrote {video.parent / 'input.en.ass'}",
+    ]
+    assert captured.err == ""
+
+    second = write_video(tmp_path, "second.mkv")
+    code = main(
+        ["--home", str(home), "--quiet", "run", str(second), "--source", "ko", "--json"],
+        **seams,
+    )
+    captured = capsys.readouterr()
+
+    assert code == 0, captured.err
+    events = [json.loads(line) for line in captured.out.splitlines()]
+    assert [event["event"] for event in events if event["event"] != "stage"] == [
+        "wrote",
+        "wrote",
+        "dropped",
+    ]
+    assert captured.err == ""
+
+
 def test_verbose_adds_a_per_step_timing_line_for_each_finished_step(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

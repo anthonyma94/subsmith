@@ -361,16 +361,20 @@ class ProgressView:
                 self._emit_running(snapshot)
 
     def advance(self, stage: str) -> Snapshot | None:
-        """Emit the finished line for `stage`; a finished step is never throttled."""
+        """Emit the finished line for `stage`; a finished step is never throttled.
+
+        The verbose per-step timing is written after the finished line, which always ends
+        with a newline, so the debug text never lands on the open terminal progress line.
+        """
         snapshot = self._progress.advance(stage)
         if snapshot is None:
             return None
+        self._emit(snapshot, force=True)
         if self._verbose and self._enabled:
             log.debug(
                 f"step {snapshot.step}/{snapshot.total} {snapshot.label}:"
                 f" {snapshot.elapsed_ms / _MS:.2f}s"
             )
-        self._emit(snapshot, force=True)
         return snapshot
 
     def update(self, stage: str, current: int, total: int) -> Snapshot | None:

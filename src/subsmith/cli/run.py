@@ -243,14 +243,16 @@ class _Events:
     watching a terminal. A declined skip event is the exception: it prints its JSON object
     and nothing else, because declining is a successful outcome and stderr stays empty.
     Stage progress is written by the progress view; this class owns the outcome lines a
-    run finishes with: wrote, dropped and skip.
+    run finishes with: wrote, dropped and skip. Under `--quiet` the human stream carries
+    only the written paths in non-JSON mode, and the structured outcome events still go
+    out under `--json`.
     """
 
     def __init__(self, *, json_mode: bool) -> None:
         self._json_mode = json_mode
 
     def wrote(self, path: Path) -> None:
-        self._emit({"event": "wrote", "path": str(path)}, f"wrote {path}")
+        self._emit({"event": "wrote", "path": str(path)}, f"wrote {path}", is_path=True)
 
     def dropped(self, spans: Sequence[DroppedSpan]) -> None:
         """Print one line naming every span the interpretation rule kept out of the file."""
@@ -281,15 +283,19 @@ class _Events:
                 payload["hint"] = "--regenerate generates without asking"
             print(json.dumps(payload, ensure_ascii=False))
             return
+        if log.is_quiet():
+            return
         suffix = "; pass --regenerate to generate anyway" if hint else ""
         for match, described in evidence:
             print(f"skip {video} {match.target.tag}: {described}{suffix}")
 
-    def _emit(self, payload: Mapping[str, object], human: str) -> None:
+    def _emit(self, payload: Mapping[str, object], human: str, *, is_path: bool = False) -> None:
         if self._json_mode:
             print(json.dumps(payload, ensure_ascii=False))
-            print(human, file=sys.stderr)
-        else:
+            if not log.is_quiet():
+                print(human, file=sys.stderr)
+            return
+        if is_path or not log.is_quiet():
             print(human)
 
 

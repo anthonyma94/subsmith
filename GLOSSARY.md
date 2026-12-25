@@ -917,11 +917,15 @@ warnings), `--verbose` debug (third-party library detail and per-step timings) a
 errors and final paths only. Third-party noise is silent by default: Hugging Face hub logging
 is set to error with its progress bars disabled (`HF_HUB_DISABLE_PROGRESS_BARS`), and the
 OCR engine sets onnxruntime's logger severity to error immediately before it opens sessions;
-`--verbose` restores warnings and bars.
+`--verbose` restores warnings and bars. A watch run hands its level to every job child as
+`--verbose` or `--quiet` before the verb and gates the loop's own status lines and warnings
+the same way. Under `--quiet` a non-JSON run prints only written paths: the skip and dropped
+human lines are suppressed, while their structured events still go out under `--json`.
 
 Where: `src/subsmith/cli/log.py` (`Verbosity`, `configure_third_party`, `onnx_severity`),
 `src/subsmith/onscreen/onnx_engine.py` (`set_logger_severity`),
-`src/subsmith/cli/__init__.py` (`_strip_global_flags`)
+`src/subsmith/cli/__init__.py` (`_strip_global_flags`), `src/subsmith/watch/loop.py`
+(`child_argv`, `WatchLoop`), `src/subsmith/cli/run.py` (`_Events`)
 
 ## watch state
 
