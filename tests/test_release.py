@@ -1614,5 +1614,5 @@ def test_the_release_workflow_triggers_on_main_and_guards_every_job_on_the_tag()
     trigger = workflow.split("\njobs:\n", 1)[0].split("\non:\n", 1)[1]
     assert trigger.split("\npermissions:", 1)[0].rstrip() == "  push:\n    branches: [main]"
 
-    for job in ("ci", "archives", "images", "publish"):
+    for job in ("ci", "archives", "images", "publish", "release-pin"):
         assert "if: needs.tag.outputs.tag != ''" in workflow_job(workflow, job)

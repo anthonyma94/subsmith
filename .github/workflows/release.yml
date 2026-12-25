@@ -6,10 +6,11 @@ name: release
 # a merge commit, including a release branch with later commits or a merge of main), this
 # workflow tags that commit, runs the shared check on both runners, builds the Windows and Linux
 # archives, builds and publishes the CPU and CUDA container images, and creates the GitHub
-# release with the notes rendered from the commits since the previous v tag. Re-running the
-# workflow on the same head reports the same tag, and a release landing that is reverted
-# before it was tagged is abandoned. Every other push to main exits without tagging or
-# publishing anything.
+# release with the notes rendered from the commits since the previous v tag, then records
+# that Linux archive's version, tag URL and sha256 in packaging/release-archive.json on main
+# through the release workflow's ruleset bypass. Re-running the workflow on the same head
+# reports the same tag, and a release landing that is reverted before it was tagged is
+# abandoned. Every other push to main exits without tagging or publishing anything.
 on:
   push:
     branches: [main]
@@ -183,3 +184,73 @@ jobs:
           gh release create "$TAG" \
             release/subsmith-windows-x64.zip release/subsmith-linux-x64.tar.gz \
             --title "$TAG" --notes-file release-notes.md
+
+  release-pin:
+    needs: [tag, publish]
+    if: needs.tag.outputs.tag != ''
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ needs.tag.outputs.tag }}
+    steps:
+      # A release GitHub App token lets the pin commit go out under an App that is on the
+      # ruleset bypass list; without these settings it falls back to GITHUB_TOKEN.
+      - uses: actions/create-github-app-token@v3
+        id: push-token
+        if: ${{ vars.RELEASE_APP_ID != '' }}
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          token: "${{ steps.push-token.outputs.token || github.token }}"
+
+      - name: download the published archive and digest it
+        id: archive
+        run: |
+          version="${RELEASE_TAG#v}"
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/subsmith-linux-x64.tar.gz"
+          for attempt in $(seq 1 12); do
+            if curl -fsSL --retry 3 "$url" -o subsmith-linux-x64.tar.gz && [ -s subsmith-linux-x64.tar.gz ]; then
+              break
+            fi
+            echo "release asset not ready (attempt $attempt): $url" >&2
+            sleep 10
+          done
+          test -s subsmith-linux-x64.tar.gz
+          sha256="$(sha256sum subsmith-linux-x64.tar.gz | cut -d' ' -f1)"
+          rm subsmith-linux-x64.tar.gz
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+
+      - name: rewrite the release archive pin
+        run: |
+          python3 scripts/update_release_archive.py \
+            "${{ steps.archive.outputs.version }}" "${{ steps.archive.outputs.sha256 }}"
+
+      - uses: cachix/install-nix-action@v32
+
+      - name: build the pinned package and check its version
+        env:
+          VERSION: ${{ steps.archive.outputs.version }}
+        run: |
+          out="$(nix build --no-link --print-out-paths .#default)"
+          version="$("$out/bin/subsmith-cli" --version)"
+          test "$version" = "subsmith-cli ${VERSION}"
+          test "$(nix eval --raw .#packages.x86_64-linux.default.version)" = "${VERSION}"
+
+      - name: commit the pin to main
+        env:
+          VERSION: ${{ steps.archive.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add packaging/release-archive.json
+          if git diff --cached --quiet; then
+            echo "release pin already names v${VERSION}"
+            exit 0
+          fi
+          git commit -m "build(packaging): pin the v${VERSION} release archive"
+          git push origin HEAD:main
