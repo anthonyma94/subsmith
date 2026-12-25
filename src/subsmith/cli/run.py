@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -31,6 +32,7 @@ from subsmith.cli.progress import (
     Progress,
     ProgressView,
     build_plan,
+    format_duration,
     json_printer,
 )
 from subsmith.cuda_runtime import CudaError, prepare_cuda_runtime
@@ -306,9 +308,9 @@ class _Events:
     watching a terminal. A declined skip event is the exception: it prints its JSON object
     and nothing else, because declining is a successful outcome and stderr stays empty.
     Stage progress is written by the progress view; this class owns the outcome lines a
-    run finishes with: wrote, dropped and skip. Under `--quiet` the human stream carries
-    only the written paths in non-JSON mode, and the structured outcome events still go
-    out under `--json`.
+    run finishes with: wrote, dropped, skip and finished. Under `--quiet` the human stream
+    carries only the written paths in non-JSON mode, and the structured outcome events
+    still go out under `--json`.
     """
 
     def __init__(self, *, json_mode: bool) -> None:
@@ -351,6 +353,13 @@ class _Events:
         suffix = "; pass --regenerate to generate anyway" if hint else ""
         for match, described in evidence:
             print(f"skip {video} {match.target.tag}: {described}{suffix}")
+
+    def finished(self, elapsed_ms: int) -> None:
+        """Report the wall time of the whole invocation after the last outcome line."""
+        self._emit(
+            {"event": "finished", "elapsed_ms": elapsed_ms},
+            f"subsmith-cli: finished in {format_duration(elapsed_ms)}",
+        )
 
     def _emit(self, payload: Mapping[str, object], human: str, *, is_path: bool = False) -> None:
         if self._json_mode:
@@ -679,24 +688,29 @@ def main(
     onscreen: OnscreenStage | None = None,
     registry: LanguageRegistry = REGISTRY,
     detector: LanguageDetector | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> int:
     """Run `run` and return the exit code the lane maps.
 
     The seams are injectable so the wiring itself is testable without a model, a socket or
-    a media file; `settings` is always the real loader over `paths.settings`.
+    a media file; `settings` is always the real loader over `paths.settings`. `clock` is
+    read at entry before argument parsing and again after the run, so the wall time of the
+    whole invocation is reported without a test depending on real time.
     """
+    started = clock()
     try:
         options = _parser().parse_args(list(sys.argv[1:] if argv is None else argv))
     except SystemExit as exit_request:  # argparse already printed the usage problem
         return int(exit_request.code or 0)
     interrupts = InterruptGuard()
+    events = _Events(json_mode=bool(options.json))
     try:
         with interrupts:
-            return _run(
+            processed = _run(
                 options,
                 paths=paths,
                 environ=environ,
-                events=_Events(json_mode=bool(options.json)),
+                events=events,
                 interrupts=interrupts,
                 transcriber=transcriber,
                 translator_for=translator_for,
@@ -731,6 +745,9 @@ def main(
             return _interrupted()
         print(f"subsmith-cli: {error}", file=sys.stderr)
         return 1
+    if processed:
+        events.finished(round((clock() - started) * 1000))
+    return 0
 
 
 def _run(
@@ -747,7 +764,8 @@ def _run(
     onscreen: OnscreenStage | None,
     registry: LanguageRegistry,
     detector: LanguageDetector | None,
-) -> int:
+) -> bool:
+    """Run every named job and report whether at least one video was processed."""
     if options.job is not None and options.videos:
         raise ConfigurationError("give either a video or --job <file>, not both")
     if options.job is None and not options.videos:
@@ -769,6 +787,7 @@ def _run(
             targets = list(options.target) or [str(tag) for tag in settings.output.target_languages]
             jobs.append((job, job.source_lang, targets))
     warned_cpu_fallback = False
+    processed = False
     for job, source, targets in jobs:
         target_profiles = [registry.profile(tag) for tag in targets]
         source_profile = registry.profile(source)
@@ -792,6 +811,7 @@ def _run(
             else:
                 events.skip(job.input_path, check.matches, hint=True)
                 continue
+        processed = True
         printed_warning = _execute(
             job,
             source_tag=source,
@@ -816,7 +836,7 @@ def _run(
         # events; a SIGINT that arrived after it is still pending, and the job boundary is
         # where it ends the run instead of being reported as a success.
         interrupts.check()
-    return 0
+    return processed
 
 
 __all__ = ["ConfigurationError", "build_onscreen", "load_job", "main"]

@@ -34,6 +34,7 @@ from subsmith.cli.progress import (
     Step,
     build_plan,
     event_payload,
+    format_duration,
     render_line,
     spec_for,
 )
@@ -457,6 +458,38 @@ def test_a_step_payload_and_line_name_the_caption_phase_count_percent_and_estima
         "elapsed_ms": 8_000,
     }
     assert TRANSCRIBE_PASS_TWO.caption == "rechecking with key terms"
+
+
+def test_format_duration_adds_hours_and_the_step_and_eta_lines_share_it() -> None:
+    assert format_duration(0) == "0s"
+    assert format_duration(42_000) == "42s"
+    assert format_duration(65_000) == "1m05s"
+    assert format_duration(3_600_000) == "1h00m00s"
+    assert format_duration(3_725_000) == "1h02m05s"
+
+    finished = Snapshot(
+        step=9,
+        total=9,
+        spec=STEP_SPECS[-1],
+        fraction=1.0,
+        eta_ms=0,
+        elapsed_ms=3_725_000,
+        done=True,
+    )
+    assert render_line(finished) == "subsmith-cli: 9/9 writing subtitle files: 100% 1h02m05s"
+
+    estimating = Snapshot(
+        step=3,
+        total=9,
+        spec=TRANSCRIBE_PASS_ONE,
+        phase=PhaseSpec("downloading", "downloading model", "bytes"),
+        fraction=0.5,
+        eta_ms=3_725_000,
+        elapsed_ms=3_725_000,
+    )
+    assert render_line(estimating) == (
+        "subsmith-cli: 3/9 transcribing the speech: downloading model 50% eta 1h02m05s"
+    )
 
 
 def test_the_prelude_line_names_each_startup_phase_with_wheel_percent_and_eta() -> None:
