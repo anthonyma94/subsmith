@@ -262,10 +262,15 @@ def merge_passes(
 
     Two passes over the same audio can segment differently. There is no honest way to
     pair those lists, so the first pass is kept as a whole and the mismatch is left
-    unmerged rather than guessed at.
+    unmerged rather than guessed at: the same length with different spans is a different
+    segmentation too, and pairing it by index would attach one line's language label to
+    another line's text.
     """
     if len(pass_one) != len(pass_two):
         return tuple(pass_one), ()
+    for first, second in zip(pass_one, pass_two, strict=True):
+        if (first.start_ms, first.end_ms) != (second.start_ms, second.end_ms):
+            return tuple(pass_one), ()
     kept: list[Segment] = []
     disagreements: list[int] = []
     for first, second in zip(pass_one, pass_two, strict=True):

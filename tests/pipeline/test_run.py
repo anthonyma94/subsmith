@@ -1042,6 +1042,20 @@ def test_a_pass_two_with_a_different_segment_count_is_not_merged_word_by_word() 
     assert disagreements == ()
 
 
+def test_a_pass_two_with_the_same_count_but_different_spans_is_not_merged() -> None:
+    # Two passes can return the same number of lines while cutting them at different
+    # times. Pairing them by index would give one line the language label of another,
+    # so the first pass is kept whole and nothing is reported as a paired disagreement.
+    shifted = (
+        *GOLDEN_SEGMENTS[:-1],
+        replace(GOLDEN_SEGMENTS[-1], end_ms=GOLDEN_SEGMENTS[-1].end_ms + 20),
+    )
+    assert len(shifted) == len(GOLDEN_SEGMENTS)
+    merged, disagreements = merge_passes(GOLDEN_SEGMENTS, shifted)
+    assert merged == GOLDEN_SEGMENTS
+    assert disagreements == ()
+
+
 # --- Offset and output ----------------------------------------------------------------
 
 
