@@ -40,7 +40,7 @@ installs from source on Python 3.14.
 
 Each tagged release attaches `subsmith-windows-x64.zip` for Windows x64 and
 `subsmith-linux-x64.tar.gz` for Linux x64. Both carry the `subsmith-cli` executable and a
-decode-only ffmpeg, so no Python installation is needed.
+decode-only ffmpeg with software AV1 decoding, so no Python installation is needed.
 
 Extract the archive and run the executable inside its `subsmith-cli` directory:
 
@@ -202,10 +202,12 @@ subsmith-cli run --source ko --target en /media/drama/holiday.mkv
 (`format = "both"`, `name = "plex"`, `location = "same_dir"`) that run writes
 `/media/drama/holiday.en.srt` and `/media/drama/holiday.en.ass` beside the video.
 
-The job keeps its working files in a job directory under `paths.job_root` (`~/subsmith`
-by default): `probe.json` and `audio.wav`, `segments.json` and `glossary.tsv`,
-`translated.json`, `cues.json`, and the report `qa.json`. These are job state; only the
-`.srt` and `.ass` files are deliverables.
+The job keeps its working files in a job directory under the app data `jobs` directory
+(`$XDG_DATA_HOME/subsmith/jobs` on Linux, `%LOCALAPPDATA%\subsmith\jobs` on Windows,
+`<home>/data/jobs` with `--home`), named by a generated 32 character hex id; `--job-dir`
+names the directory for one video instead. It holds `probe.json` and `audio.wav`,
+`segments.json` and `glossary.tsv`, `translated.json`, `cues.json`, and the report
+`qa.json`. These are job state; only the `.srt` and `.ass` files are deliverables.
 
 A run shows step progress: the current step and step count, percent for that step and a
 per-step ETA once that step has a measurement. On a terminal one line updates in place; when

@@ -42,6 +42,22 @@ TranslatorFactory = Callable[[LanguageProfile], Translator]
 THIRD_PARTY_VERBS: frozenset[str] = frozenset({"run", "watch", "models"})
 
 
+def _use_thread_write_lock() -> None:
+    """Keep tqdm's write lock inside this process instead of a multiprocessing lock.
+
+    tqdm's default write lock lazily creates a multiprocessing RLock, which starts a
+    resource tracker by re-execing `sys.executable` with `-c`. A frozen build's
+    `sys.executable` is the CLI binary, so `-c` reaches it as a verb and the archive prints
+    `name a verb` mid-run. A thread lock draws the bars in-process; the tqdm import stays
+    local so verbs that never show a bar do not load it.
+    """
+    import threading
+
+    import tqdm
+
+    tqdm.tqdm.set_lock(threading.RLock())
+
+
 def _strip_global_flags(arguments: Sequence[str]) -> tuple[list[str], str | None, Verbosity]:
     """Take `--home`, `--verbose` and `--quiet` before the verb, as the command line specifies."""
     remaining = list(arguments)
@@ -124,6 +140,7 @@ def _dispatch(
 
         return status_main(arguments, paths=layout, environ=environ)
     if verb == "run":
+        _use_thread_write_lock()
         from subsmith.cli.run import main as run_main
 
         return run_main(
@@ -139,6 +156,7 @@ def _dispatch(
             detector=detector,
         )
     if verb == "watch":
+        _use_thread_write_lock()
         from subsmith.cli.watch import main as watch_main
 
         return watch_main(

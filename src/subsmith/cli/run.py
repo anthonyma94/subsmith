@@ -429,7 +429,9 @@ def _deliverables(settings: Settings, video: Path) -> Deliverables:
     )
 
 
-def _job_from_settings(options: argparse.Namespace, settings: Settings, video: Path) -> JobConfig:
+def _job_from_settings(
+    options: argparse.Namespace, settings: Settings, video: Path, paths: AppPaths
+) -> JobConfig:
     """Build a job for one video from the settings file and the flags of this invocation."""
     if not options.source:
         raise ConfigurationError(
@@ -442,7 +444,7 @@ def _job_from_settings(options: argparse.Namespace, settings: Settings, video: P
     if options.job_dir is not None:
         directory = resolve_user_path(options.job_dir, Path.cwd())
     else:
-        directory = resolve_user_path(settings.paths.job_root, Path.cwd()) / new_job_id()
+        directory = paths.jobs / new_job_id()
     try:
         return JobConfig(
             input_path=resolve_user_path(video, Path.cwd()),
@@ -685,7 +687,7 @@ def _run(
         jobs.append((job, source, targets))
     else:
         for video in options.videos:
-            job = _job_from_settings(options, settings, video)
+            job = _job_from_settings(options, settings, video, paths)
             targets = list(options.target) or [str(tag) for tag in settings.output.target_languages]
             jobs.append((job, job.source_lang, targets))
     warned_cpu_fallback = False
