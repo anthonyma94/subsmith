@@ -24,7 +24,10 @@ from typing import TextIO
 from subsmith.cli import log
 from subsmith.cli.interrupts import InterruptGuard
 from subsmith.cli.progress import (
-    TRANSCRIBE_PASSES,
+    ONSCREEN,
+    PRELUDE_DEVICE,
+    PRELUDE_ONSCREEN,
+    Prelude,
     Progress,
     ProgressView,
     build_plan,
@@ -134,19 +137,26 @@ class _RealTranscriber:
     cuda_attempted: bool = False
 
 
-def _build_transcriber(job: JobConfig, paths: AppPaths) -> _RealTranscriber:
+def _build_transcriber(
+    job: JobConfig,
+    paths: AppPaths,
+    *,
+    progress: Callable[[str, int, int], None] | None = None,
+) -> _RealTranscriber:
     """Provision and preload the CUDA runtime before CTranslate2 resolves or loads a model.
 
     The provisioning call comes first so the preloaded libraries are visible to
     `get_cuda_device_count` when the adapter constructs and to CTranslate2 when the model
     loads. An `auto` fallback keeps going after a provisioning failure so the run warns
     and uses the CPU; an explicit `cuda` request refuses with the named missing library.
+    `progress` receives each CUDA wheel's bytes while it downloads, so the startup line
+    can show the wheel, its percent and its ETA.
     """
     configure_model_cache(paths)
     failure: str | None = None
     attempted = False
     try:
-        provision = prepare_cuda_runtime(job.device, paths)
+        provision = prepare_cuda_runtime(job.device, paths, progress=progress)
     except CudaError as error:
         if job.device == "cuda":
             raise ConfigurationError(f"cannot provision the CUDA runtime: {error}") from error
@@ -199,19 +209,21 @@ def build_onscreen(
     paths: AppPaths | None = None,
     *,
     stream: TextIO | None = None,
+    progress: Callable[[str, int, int], None] | None = None,
 ) -> OnscreenStage:
     """The local on-screen stage for one job, after stating what it installed.
 
     The pair names the models and this machine picks the variant, so nothing here asks the
     user to choose or fetch a file; each pinned file gets one line saying whether this run
-    wrote it. `paths` is the resolved app layout, so `--home` puts the models where the rest
-    of the run keeps its state. The frame source decodes stills from the job's own video.
-    `stream` is where those human lines go: stdout by default, stderr when stdout carries
-    JSON.
+    wrote it, under the step's own caption. `paths` is the resolved app layout, so `--home`
+    puts the models where the rest of the run keeps its state. The frame source decodes
+    stills from the job's own video. `stream` is where those human lines go: stdout by
+    default, stderr when stdout carries JSON; `progress` reports each pinned file's bytes
+    while it downloads, for the startup line.
     """
     layout = paths if paths is not None else app_paths()
     try:
-        resolved = resolve_for_pair(pair, directory=layout.models)
+        resolved = resolve_for_pair(pair, directory=layout.models, progress=progress)
         ocr = OnnxOcrEngine.for_language(
             pair.source.tag,
             files=resolved.files,
@@ -228,7 +240,7 @@ def build_onscreen(
     destination = sys.stdout if stream is None else stream
     if not log.is_quiet():
         for line in resolved.lines():
-            print(f"subsmith-cli: onscreen: {line}", file=destination)
+            print(f"subsmith-cli: {ONSCREEN.caption}: {line}", file=destination)
     return stage
 
 
@@ -349,22 +361,15 @@ def _stage_printer(view: ProgressView, interrupts: InterruptGuard) -> StageCallb
     """The stage boundary: finish the step, then honour a pending interrupt.
 
     Recognition runs twice inside the transcribe stage (raw, then biased by the glossary),
-    and the progress plan has one step for each pass, in the order the pipeline reports
-    them. After each stage the guard is checked, so a SIGINT that arrived during the stage
-    stops the run before the next one starts. Probe defers to extract because ingestion
-    commits both together, and write defers to the pipeline's target boundary, which runs
-    after the wrote events for its deliverables.
+    and the plan has one spec per pass, so the two `transcribe` reports complete the two
+    transcriber steps in pass order. After each stage the guard is checked, so a SIGINT
+    that arrived during the stage stops the run before the next one starts. Probe defers
+    to extract because ingestion commits both together, and write defers to the pipeline's
+    target boundary, which runs after the wrote events for its deliverables.
     """
-    passes = 0
 
     def report(stage: str, status: str) -> None:
-        nonlocal passes
-        if stage == "transcribe":
-            passes += 1
-            label = TRANSCRIBE_PASSES.get(passes, "transcribe")
-        else:
-            label = stage
-        view.advance(label)
+        view.advance(stage)
         if stage in ("probe", "write"):
             return
         interrupts.check()
@@ -373,14 +378,16 @@ def _stage_printer(view: ProgressView, interrupts: InterruptGuard) -> StageCallb
 
 
 def _progress_printer(view: ProgressView) -> Callable[[StageProgress], None]:
-    """Forward the pipeline's stage progress to the view under the plan's step label."""
+    """Forward the pipeline's stage progress and named phases to the view."""
 
     def report(item: StageProgress) -> None:
-        if item.stage == "transcribe":
-            label = TRANSCRIBE_PASSES.get(item.pass_index, "transcribe")
-        else:
-            label = item.stage
-        view.update(label, item.current, item.total)
+        view.update(
+            item.stage,
+            item.current,
+            item.total,
+            pass_index=item.pass_index or None,
+            phase=item.phase or None,
+        )
 
     return report
 
@@ -555,35 +562,53 @@ def _execute(
         require_role_fragments(pair)
 
     warned = False
+    fallback_line: str | None = None
+    human_stream = sys.stderr if options.json else sys.stdout
+    terminal = _is_stdout_terminal() and not options.json
+    prelude = Prelude(
+        human_stream=human_stream,
+        terminal=terminal,
+        enabled=not log.is_quiet(),
+    )
+    prelude.start(PRELUDE_DEVICE)
     identifying: LanguageDetector | None
-    if transcriber is not None:
-        engine = transcriber
-        identifying = detector
-    else:
-        prepared = _build_transcriber(job, paths)
-        model = prepared.transcriber
-        engine = model
-        identifying = detector if detector is not None else model
-        if warn_cpu_fallback and job.device == "auto" and model.device == "cpu":
-            if not log.is_quiet():
-                line = _cpu_fallback_line(prepared.cuda_failure, prepared.cuda_attempted)
-                print(line, file=sys.stderr)
-            warned = True
-    if translator_for is None and any(pair.translates for pair in pairs):
-        client = chat_client_from_settings(settings.translate)
-        translator_for = _translator_factory(client, source)
-        if nominator is None:
-            nominator = OpenAITermNominator(client=client, source=source)
-    # Last of the wiring, so a run that a setting already refuses pays for no model set.
-    # `off` is the one engine that reads nothing: the stage is absent rather than built and
-    # then skipped, so a run with it resolves no model. Settings load already refused `llm`.
-    if onscreen is None and settings.onscreen.engine != EngineName.OFF:
-        onscreen = build_onscreen(
-            LanguagePair(source=source, target=targets[0]),
-            job,
-            paths,
-            stream=sys.stderr if options.json else sys.stdout,
-        )
+    try:
+        if transcriber is not None:
+            engine = transcriber
+            identifying = detector
+        else:
+            prepared = _build_transcriber(job, paths, progress=prelude.download)
+            model = prepared.transcriber
+            engine = model
+            identifying = detector if detector is not None else model
+            if warn_cpu_fallback and job.device == "auto" and model.device == "cpu":
+                if not log.is_quiet():
+                    fallback_line = _cpu_fallback_line(
+                        prepared.cuda_failure, prepared.cuda_attempted
+                    )
+                warned = True
+        if translator_for is None and any(pair.translates for pair in pairs):
+            client = chat_client_from_settings(settings.translate)
+            translator_for = _translator_factory(client, source)
+            if nominator is None:
+                nominator = OpenAITermNominator(client=client, source=source)
+        # Last of the wiring, so a run that a setting already refuses pays for no model set.
+        # `off` is the one engine that reads nothing: the stage is absent rather than built
+        # and then skipped, so a run with it resolves no model. Settings load already refused
+        # `llm`.
+        if onscreen is None and settings.onscreen.engine != EngineName.OFF:
+            prelude.phase(PRELUDE_ONSCREEN)
+            onscreen = build_onscreen(
+                LanguagePair(source=source, target=targets[0]),
+                job,
+                paths,
+                stream=human_stream,
+                progress=prelude.download,
+            )
+    finally:
+        prelude.close()
+    if fallback_line is not None:
+        print(fallback_line, file=sys.stderr)
     plan = build_plan(
         [(str(pair.target.tag), pair.translates) for pair in pairs],
         onscreen=onscreen is not None,
@@ -591,9 +616,9 @@ def _execute(
     progress = Progress(plan)
     view = ProgressView(
         progress,
-        human_stream=sys.stderr if options.json else sys.stdout,
+        human_stream=human_stream,
         json_emit=json_printer(sys.stdout) if options.json else None,
-        terminal=_is_stdout_terminal() and not options.json,
+        terminal=terminal,
         enabled=not log.is_quiet(),
         verbose=log.is_verbose(),
     )

@@ -41,6 +41,7 @@ from subsmith.pipeline.run import (
     EmptyTranscriptError,
     RunError,
     RunResult,
+    StageProgress,
     merge_passes,
     run_job,
     run_targets,
@@ -884,6 +885,7 @@ class GlossaryPeeker:
         pass_index: int = PASS_ONE,
         spans: Sequence[SpeechRun] | None = None,
         on_progress: Any = None,
+        on_phase: Any = None,
     ) -> list[Segment]:
         self.seen.append(self.path.read_text(encoding="utf-8-sig") if self.path.is_file() else None)
         return self.inner.transcribe(
@@ -893,6 +895,7 @@ class GlossaryPeeker:
             pass_index=pass_index,
             spans=spans,
             on_progress=on_progress,
+            on_phase=on_phase,
         )
 
 
@@ -1484,3 +1487,37 @@ def test_run_targets_forwards_stage_progress_with_pass_and_target(
     translate = [item for item in seen if item.stage == "translate"]
     assert translate and all(item.target == "en" for item in translate)
     assert not any(item.stage == "onscreen" for item in seen)
+
+
+def test_run_targets_forwards_transcribe_phases_with_their_pass_and_marks_their_samples(
+    source: Path, tmp_path: Path
+) -> None:
+    pair = load_pair("ko", "en")
+    seen: list[StageProgress] = []
+
+    run_targets(
+        make_job(source, tmp_path),
+        source=pair.source,
+        targets=[pair.target],
+        transcriber=FakeTranscriber(report_phases=True),
+        translator_for=lambda target: FakeTranslator(),
+        runner=FakeMediaRunner(),
+        on_progress=seen.append,
+    )
+
+    announced = [
+        (item.pass_index, item.phase)
+        for item in seen
+        if item.phase and (item.current, item.total) == (0, 0)
+    ]
+    assert announced == [
+        (PASS_ONE, "downloading"),
+        (PASS_ONE, "loading"),
+        (PASS_ONE, "recognizing"),
+        (PASS_TWO, "downloading"),
+        (PASS_TWO, "loading"),
+        (PASS_TWO, "recognizing"),
+    ]
+    # Every recognition sample carries the phase that was announced before it.
+    samples = [item for item in seen if item.stage == "transcribe" and item.total > 0]
+    assert samples and {item.phase for item in samples} == {"recognizing"}

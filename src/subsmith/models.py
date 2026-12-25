@@ -19,6 +19,7 @@ weights.
 import hashlib
 import os
 import re
+import threading
 import time
 import tomllib
 from collections.abc import Callable, Sequence
@@ -663,19 +664,28 @@ def whisper_repo(model: str) -> str:
     return str(repo_id)
 
 
+WHISPER_PROGRESS_NAME = "whisper model"
+
+
 def _progress_meter(progress: Progress | None) -> type:
-    """A tqdm-class stand-in that reports download bytes without drawing a bar.
+    """A tqdm-class stand-in that aggregates every byte bar into one download meter.
 
     huggingface_hub passes a tqdm class into `snapshot_download`; a class that is not its
     own `tqdm` subclass is called directly, so this one receives `update` calls for the
-    byte counters (`unit == "B"`) and reports `(description, done, total)` while rendering
+    byte counters (`unit == "B"`) and reports `(name, done, total)` while rendering
     nothing. The outer `Fetching N files` counter is counted in files and is ignored.
+    Several byte bars can exist for one fetch (one per file, or the hub's aggregate
+    transfer and reconstruction bars), so the bytes and totals of every byte bar opened in
+    this fetch are summed: the percent restarts neither per file nor per bar and covers
+    all files against their combined size.
 
     The hub's snapshot aggregator and Xet reporter read `bar.format_dict` and call the
     `set_postfix_str` / `set_transfer_postfix_str` methods on those bars; the rate postfix
     helper derives a shared throughput from `format_dict["rate"]`, so the meter exposes
     that mapping. Without it the hub raised AttributeError on every progress update.
     """
+    byte_meters: list[Any] = []
+    lock = threading.Lock()
 
     class Meter:
         def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -685,6 +695,9 @@ def _progress_meter(progress: Progress | None) -> type:
             self.desc = str(kwargs.get("desc") or "")
             self.disable = True
             self._started = time.monotonic()
+            if self.unit == "B":
+                with lock:
+                    byte_meters.append(self)
 
         @property
         def format_dict(self) -> dict[str, Any]:
@@ -706,10 +719,19 @@ def _progress_meter(progress: Progress | None) -> type:
         def __exit__(self, *exc_info: object) -> None:
             return None
 
+        def _report(self) -> None:
+            if self.unit != "B":
+                return
+            if progress is not None:
+                with lock:
+                    total = sum(int(bar.total or 0) for bar in byte_meters)
+                    done = sum(int(bar.n or 0) for bar in byte_meters)
+                if total > 0:
+                    progress(WHISPER_PROGRESS_NAME, min(done, total), total)
+
         def update(self, n: Any = 1) -> None:
             self.n += int(n or 0)
-            if progress is not None and self.unit == "B" and self.total > 0:
-                progress(self.desc, min(self.n, self.total), self.total)
+            self._report()
 
         def update_transfer(self, n: Any = 1) -> None:
             self.update(n)
@@ -779,6 +801,7 @@ __all__ = [
     "ROLES",
     "VARIANTS",
     "WHISPER_ALLOW_PATTERNS",
+    "WHISPER_PROGRESS_NAME",
     "FileStatus",
     "ModelError",
     "ModelFiles",

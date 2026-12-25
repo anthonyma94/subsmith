@@ -87,6 +87,7 @@ def transcribe_once(
     pass_index: int = PASS_ONE,
     hotwords: tuple[str, ...] = (),
     on_progress: Any = None,
+    on_phase: Any = None,
 ) -> tuple[list[Any], FakeModel]:
     model = FakeModel(segments)
     transcriber = FasterWhisperTranscriber("tiny", device="cpu", model_factory=Factory(model))
@@ -96,6 +97,7 @@ def transcribe_once(
         hotwords=hotwords,
         pass_index=pass_index,
         on_progress=on_progress,
+        on_phase=on_phase,
     )
     return recognized, model
 
@@ -307,6 +309,83 @@ def test_progress_reports_each_segments_end_against_the_media_duration() -> None
     assert len(segments) == 2
     # FakeModel reports a 30 s media duration; each segment reports its end against it.
     assert seen == [(1500, 30_000), (4000, 30_000)]
+
+
+def test_a_model_name_reports_downloading_loading_and_recognizing_phases_in_order(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    model = FakeModel([raw_segment(0.5, 1.5, " hello", (" hello", 0.5, 1.4))])
+    factory = Factory(model)
+    weights = tmp_path / "whisper-tiny"
+    fetched: list[str] = []
+
+    def fetch(name: str, *, progress: Any = None) -> Path:
+        fetched.append(name)
+        assert progress is not None
+        progress("whisper model", 500, 1000)
+        return weights
+
+    monkeypatch.setattr("subsmith.pipeline.transcribe._model_class", lambda: factory)
+    monkeypatch.setattr("subsmith.models.fetch_whisper", fetch)
+    phases: list[str] = []
+    samples: list[tuple[int, int]] = []
+    transcriber = FasterWhisperTranscriber("tiny", device="cpu")
+
+    recognized = transcriber.transcribe(
+        Path("audio.wav"),
+        language="en",
+        on_progress=lambda current, total: samples.append((current, total)),
+        on_phase=phases.append,
+    )
+
+    assert len(recognized) == 1
+    assert phases == ["downloading", "loading", "recognizing"]
+    # The download bytes arrive under the downloading phase, then segment ends under
+    # recognition against the media duration.
+    assert samples == [(500, 1000), (1500, 30_000)]
+    assert factory.created[0][0] == str(weights)
+    assert fetched == ["tiny"]
+
+
+def test_a_local_model_directory_reports_only_loading_and_recognizing() -> None:
+    phases: list[str] = []
+    transcription = transcribe_once(
+        [raw_segment(0.5, 1.5, " hello", (" hello", 0.5, 1.4))], on_phase=phases.append
+    )
+    assert len(transcription[0]) == 1
+    # An injected factory opens an already-resolved model: no download phase.
+    assert phases == ["loading", "recognizing"]
+
+
+def test_pass_two_on_a_loaded_model_reports_only_recognizing() -> None:
+    model = FakeModel([raw_segment(0.5, 1.5, " hello", (" hello", 0.5, 1.4))])
+    transcriber = FasterWhisperTranscriber("tiny", device="cpu", model_factory=Factory(model))
+    phases: list[str] = []
+
+    transcriber.transcribe(Path("audio.wav"), language="en", on_phase=phases.append)
+    transcriber.transcribe(
+        Path("audio.wav"), language="en", pass_index=PASS_TWO, on_phase=phases.append
+    )
+
+    assert phases == ["loading", "recognizing", "recognizing"]
+
+
+def test_detect_language_reports_the_load_phase_before_it_reads_the_window() -> None:
+    model = FakeModel([], language="ja")
+    transcriber = FasterWhisperTranscriber(
+        "tiny",
+        device="cpu",
+        model_factory=Factory(model),
+        audio_loader=lambda _path: [0.0] * (16_000 * 5),
+    )
+    phases: list[str] = []
+
+    token = transcriber.detect_language(
+        Path("audio.wav"), SpeechRun(0, 5_000), on_phase=phases.append
+    )
+
+    assert token == "ja"
+    assert phases == ["loading"]
 
 
 def test_a_local_model_directory_is_opened_without_fetching_weights(

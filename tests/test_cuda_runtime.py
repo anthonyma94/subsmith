@@ -653,7 +653,7 @@ def test_a_provisioning_failure_runs_on_cpu_with_a_warning_naming_the_library(
     video = tmp_path / "clip.mkv"
     video.write_bytes(b"not really media")
 
-    def failing(device: str, paths: AppPaths) -> Any:
+    def failing(device: str, paths: AppPaths, **kwargs: Any) -> Any:
         raise CudaError("cannot provide libcublas.so.12: network unreachable")
 
     monkeypatch.setattr(cli_run, "prepare_cuda_runtime", failing)
@@ -694,7 +694,7 @@ def test_preload_runs_before_the_transcriber_is_constructed(
 ) -> None:
     events: list[str] = []
 
-    def preparing(device: str, paths: AppPaths) -> cuda_runtime.CudaProvision:
+    def preparing(device: str, paths: AppPaths, **kwargs: Any) -> cuda_runtime.CudaProvision:
         events.append(f"prepare:{device}")
         return cuda_runtime.CudaProvision(
             platform=LINUX,
@@ -732,7 +732,7 @@ def test_explicit_cuda_refuses_a_failed_provision_naming_the_missing_library(
 ) -> None:
     events: list[str] = []
 
-    def failing(device: str, paths: AppPaths) -> Any:
+    def failing(device: str, paths: AppPaths, **kwargs: Any) -> Any:
         events.append(f"prepare:{device}")
         raise CudaError("cannot provide libcudnn.so.9: no pinned CUDA runtime")
 
