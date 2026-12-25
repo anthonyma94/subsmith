@@ -9,9 +9,10 @@ there is no second table of stage names or pass labels.
 Each progress source reports in its own units (model download bytes against the combined
 size of the whisper files, recognition milliseconds against the media duration, on-screen
 frames against the sample count, translation chunks against the planned count). A phase
-shows `estimating` until two samples exist; its ETA is the remaining fraction divided by
-the rate observed over its most recent samples (the last 20 seconds, or all of them when
-fewer exist). A named phase change resets the line to the new phase label at `estimating`,
+shows `estimating` until two samples spanning at least one second exist; once they do, its
+ETA is the remaining fraction divided by the rate observed over its most recent samples
+(the last 20 seconds, or all of them when fewer exist), and a fresh phase starts over at
+`estimating`. A named phase change resets the line to the new phase label at `estimating`,
 and the displayed percent never falls inside a phase. There is no global ETA: a step with
 no measured source (probe, extract, the single-call glossary step, fit, write) shows
 elapsed only.
@@ -296,9 +297,10 @@ class _Rate:
     """Monotonic fraction and ETA from the most recent samples of one phase.
 
     The ETA is the remaining fraction over the rate measured between the oldest sample in
-    the last 20 seconds and the newest; until two samples exist, or while they span less
-    than a second, the ETA is None, which the line renders as `estimating`. The fraction
-    never falls inside one phase, and a phase that reaches 1.0 reports an ETA of 0.
+    the last 20 seconds and the newest. It stays None, which the line renders as
+    `estimating`, until two samples span at least a second: closer samples say nothing
+    about a rate. The fraction never falls inside one phase, and a phase that reaches 1.0
+    reports an ETA of 0.
     """
 
     def __init__(self) -> None:
@@ -672,9 +674,11 @@ class Prelude:
 
     The line is not a counted step: it names its current phase (`checking the device`,
     `loading on-screen models`), shows a CUDA wheel download's percent and ETA against the
-    wheel's own bytes, and is closed before the first step line is drawn. A terminal updates
-    one line in place; a pipe gets a line per phase change and throttled download lines.
-    A quiet run shows nothing.
+    wheel's own bytes, and is closed before the first step line is drawn. A caller printing
+    its own line to the same stream while the line is open (the on-screen model notices)
+    calls `end_line` first, so that line starts fresh instead of landing on the prelude's
+    rewritten line. A terminal updates one line in place; a pipe gets a line per phase
+    change and throttled download lines. A quiet run shows nothing.
     """
 
     def __init__(
@@ -752,8 +756,14 @@ class Prelude:
             self._rate.observe(now, done, total)
         self._emit(force=changed)
 
-    def close(self) -> None:
-        """Stop the ticker and finish a half-written terminal line."""
+    def end_line(self) -> None:
+        """End the open terminal line before anything else writes to the same stream.
+
+        A caller printing its own line (the on-screen model notices) calls this first: the
+        ticker stops and a half-written terminal line gets its newline, so the notice starts
+        on a fresh line instead of landing on the rewritten prelude line. A pipe never has
+        an open line, and calling this again, or `close` afterwards, is a no-op.
+        """
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=1.0)
@@ -764,6 +774,10 @@ class Prelude:
                 self._human.flush()
                 self._open_line = False
                 self._line_length = 0
+
+    def close(self) -> None:
+        """Stop the ticker and finish a half-written terminal line."""
+        self.end_line()
 
     def _tick(self) -> None:
         while not self._stop.wait(self._tick_interval_s):

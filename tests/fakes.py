@@ -164,6 +164,9 @@ class FakeTranscriber:
         self._model = model
         self._report_progress = report_progress
         self._report_phases = report_phases
+        # The shipped adapter fetches and opens its model once; download and load phases are
+        # announced only while the model is unloaded, and recognizing on every call.
+        self._loaded = False
         self.calls: list[TranscribeCall] = []
 
     @property
@@ -218,8 +221,10 @@ class FakeTranscriber:
                 for index, segment in enumerate(chosen, start=1)
             ]
         if on_phase is not None and self._report_phases:
-            on_phase(PHASE_DOWNLOADING)
-            on_phase(PHASE_LOADING)
+            if not self._loaded:
+                on_phase(PHASE_DOWNLOADING)
+                on_phase(PHASE_LOADING)
+                self._loaded = True
             on_phase(PHASE_RECOGNIZING)
         if on_progress is not None and self._report_progress:
             on_progress(len(segments), len(segments))

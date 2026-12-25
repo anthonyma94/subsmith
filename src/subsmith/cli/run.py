@@ -210,6 +210,7 @@ def build_onscreen(
     *,
     stream: TextIO | None = None,
     progress: Callable[[str, int, int], None] | None = None,
+    close_line: Callable[[], None] | None = None,
 ) -> OnscreenStage:
     """The local on-screen stage for one job, after stating what it installed.
 
@@ -219,7 +220,9 @@ def build_onscreen(
     puts the models where the rest of the run keeps its state. The frame source decodes
     stills from the job's own video. `stream` is where those human lines go: stdout by
     default, stderr when stdout carries JSON; `progress` reports each pinned file's bytes
-    while it downloads, for the startup line.
+    while it downloads, for the startup line. `close_line` runs after the stage is built
+    and before the notices print: a progress line the caller has open on `stream` (the
+    terminal prelude) is ended there, so a notice starts on its own line.
     """
     layout = paths if paths is not None else app_paths()
     try:
@@ -238,6 +241,8 @@ def build_onscreen(
     except (ModelError, OnscreenError) as error:
         raise ConfigurationError(str(error)) from error
     destination = sys.stdout if stream is None else stream
+    if close_line is not None:
+        close_line()
     if not log.is_quiet():
         for line in resolved.lines():
             print(f"subsmith-cli: {ONSCREEN.caption}: {line}", file=destination)
@@ -604,6 +609,7 @@ def _execute(
                 paths,
                 stream=human_stream,
                 progress=prelude.download,
+                close_line=prelude.end_line,
             )
     finally:
         prelude.close()

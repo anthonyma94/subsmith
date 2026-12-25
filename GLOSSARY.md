@@ -544,8 +544,10 @@ The one line shown before step 1 for startup work that is not a counted step:
 `subsmith-cli: preparing the run: <phase>`. Its phases are `checking the device`, which
 covers device resolution and any CUDA runtime wheel download and names the wheel with its
 percent and ETA while it downloads, and `loading on-screen models` while the on-screen
-recognisers are resolved. The prelude is closed before the first step line, and the
-on-screen model notices use the `reading on-screen text` caption.
+recognisers are resolved. The prelude line is ended before anything else writes to the same
+stream: a terminal prelude closes its rewritten line with a newline before the on-screen
+model notices print, and the prelude is closed before the first step line. The on-screen
+model notices use the `reading on-screen text` caption.
 
 Where: `src/subsmith/cli/progress.py` (`Prelude`, `render_prelude_line`),
 `src/subsmith/cli/run.py` (`_execute`)
@@ -584,13 +586,13 @@ pass index. Human lines read `subsmith-cli: <step>/<total> <caption>: ...`; a na
 puts its label before the percent (`downloading model`, `loading model` and `recognizing` on
 the transcribe steps). Each phase reports its own fraction and an ETA from its own observed
 rate over the last 20 seconds (or all samples when the phase is shorter), reads `estimating`
-until two samples exist, and resets the line at a phase change; a percent never falls inside
-one phase. Its sources are model download bytes against the combined size of the whisper
-files (aggregated across the bars of one fetch), recognition segment ends against the media
-duration, on-screen frames against the sample count and translation chunks against the
-planned count; probe, extract, fit and write are fast, and the single-call glossary step is
-indeterminate. A terminal gets one line rewritten with `\r`; piped stdout and `--json` get a
-line per finished step, phase change or throttle.
+until two samples span at least one second, and resets the line at a phase change; a percent
+never falls inside one phase. Its sources are model download bytes written to disk against
+the combined size of the whisper files (one byte bar per fetch, each byte counted once),
+recognition segment ends against the media duration, on-screen frames against the sample
+count and translation chunks against the planned count; probe, extract, fit and write are
+fast, and the single-call glossary step is indeterminate. A terminal gets one line rewritten
+with `\r`; piped stdout and `--json` get a line per finished step, phase change or throttle.
 
 Where: `src/subsmith/cli/progress.py` (`StepSpec`, `PhaseSpec`, `Progress`, `ProgressView`),
 `src/subsmith/cli/run.py` (`_execute`), `src/subsmith/models.py` (`_progress_meter`)

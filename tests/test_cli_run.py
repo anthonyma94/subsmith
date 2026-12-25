@@ -586,6 +586,30 @@ def test_json_keeps_the_model_install_lines_off_stdout(
     assert "installed rec.onnx" not in out
 
 
+def test_a_terminal_run_ends_the_prelude_line_before_the_onscreen_notices(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a terminal a notice starts on its own line after the rewritten prelude line."""
+    home = write_home(tmp_path, engine="local")
+    video = write_video(tmp_path)
+    install = model_install(tmp_path)
+    monkeypatch.setattr(subsmith.cli.run, "resolve_for_pair", lambda pair, **kw: install)
+    monkeypatch.setattr(
+        subsmith.cli.run.OnnxOcrEngine,
+        "for_language",
+        staticmethod(lambda *args, **kwargs: FakeEngine()),
+    )
+    monkeypatch.setattr(subsmith.cli.run, "FfmpegFrameSource", lambda path: FakeFrameSource())
+    monkeypatch.setattr(subsmith.cli.run, "_is_stdout_terminal", lambda: True)
+
+    code, out, err = run_cli(home, [str(video), "--source", "ko"], capsys, onscreen=None)
+
+    assert code == 0, err
+    assert "subsmith-cli: preparing the run: loading on-screen models" in out
+    assert "\nsubsmith-cli: reading on-screen text: installed rec.onnx\n" in out
+    assert "0ssubsmith-cli" not in out
+
+
 def test_the_prelude_shows_a_cuda_wheel_download_with_its_percent(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -650,7 +674,11 @@ def test_a_run_prints_the_transcribe_phase_lines_and_json_phase_events(
     )
     assert any("3/9 transcribing the speech: loading model estimating" in line for line in lines)
     assert any("3/9 transcribing the speech: recognizing" in line for line in lines)
-    assert any("5/9 rechecking with key terms: downloading model" in line for line in lines)
+    # Pass two runs on the model pass one loaded: the shipped adapter reports only
+    # recognizing there, so the recheck step draws no download or load line.
+    assert any("5/9 rechecking with key terms: recognizing" in line for line in lines)
+    assert not any("5/9 rechecking with key terms: downloading model" in line for line in lines)
+    assert not any("5/9 rechecking with key terms: loading model" in line for line in lines)
 
     second = write_video(tmp_path, "second.mkv")
     code, out, err = run_cli(
@@ -663,12 +691,14 @@ def test_a_run_prints_the_transcribe_phase_lines_and_json_phase_events(
     assert code == 0, err
     events = [json.loads(line) for line in out.splitlines()]
     phases = [event for event in events if event["event"] == "stage" and event["phase"] is not None]
-    assert [(event["pass"], event["phase"]) for event in phases][:3] == [
+    announced = [(event["pass"], event["phase"]) for event in phases]
+    assert announced[:3] == [
         (1, "downloading model"),
         (1, "loading model"),
         (1, "recognizing"),
     ]
-    assert (2, "downloading model") in [(event["pass"], event["phase"]) for event in phases]
+    # On a loaded model the recheck pass reports recognizing and nothing before it.
+    assert [phase for pass_index, phase in announced if pass_index == 2] == ["recognizing"]
     assert all(event["stage"] == f"transcribe {event['pass']}/2" for event in phases)
     assert all(
         event["caption"]

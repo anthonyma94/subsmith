@@ -1514,8 +1514,7 @@ def test_run_targets_forwards_transcribe_phases_with_their_pass_and_marks_their_
         (PASS_ONE, "downloading"),
         (PASS_ONE, "loading"),
         (PASS_ONE, "recognizing"),
-        (PASS_TWO, "downloading"),
-        (PASS_TWO, "loading"),
+        # The model is loaded after pass one, so the recheck pass announces only recognizing.
         (PASS_TWO, "recognizing"),
     ]
     # Every recognition sample carries the phase that was announced before it.

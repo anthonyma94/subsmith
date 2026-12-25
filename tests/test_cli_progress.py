@@ -529,6 +529,28 @@ def test_the_prelude_terminal_line_is_rewritten_and_the_quiet_prelude_writes_not
     assert silent.getvalue() == ""
 
 
+def test_ending_the_prelude_line_puts_the_next_writer_on_a_fresh_terminal_line() -> None:
+    """PR-001: a notice printed after `end_line` cannot land on the rewritten prelude line."""
+    clock = FakeClock()
+    out = io.StringIO()
+    prelude = Prelude(human_stream=out, clock=clock, terminal=True, ticker=False)
+    prelude.start(PRELUDE_DEVICE)
+    clock.advance(1.0)
+    prelude.phase(PRELUDE_ONSCREEN)
+    prelude.end_line()
+    print("subsmith-cli: reading on-screen text: installed rec.onnx", file=out)
+    # Ending an already ended line, and closing afterwards, change nothing.
+    prelude.end_line()
+    prelude.close()
+
+    rendered = out.getvalue()
+    assert rendered.startswith("\rsubsmith-cli: preparing the run: checking the device 0s")
+    assert "\nsubsmith-cli: reading on-screen text: installed rec.onnx\n" in rendered
+    assert "loading on-screen models 1s\n" in rendered
+    assert "1ssubsmith-cli" not in rendered
+    assert rendered.endswith("installed rec.onnx\n")
+
+
 def test_the_quiet_view_emits_nothing() -> None:
     clock = FakeClock()
     progress = Progress(one_target_plan(), clock=clock)

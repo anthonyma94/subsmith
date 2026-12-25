@@ -214,9 +214,10 @@ names the directory for one video instead. It holds `probe.json` and `audio.wav`
 
 A run shows step progress: every step line opens with the step count and a plain caption of
 what the program is doing (`subsmith-cli: 3/9 transcribing the speech: ...`), with the
-percent and per-phase ETA once that phase has two samples, and `estimating` before that. The
-transcribe steps name their phases (`downloading model`, `loading model`, `recognizing`);
-a phase change resets the line instead of holding the previous phase at 100%. Before step 1
+percent and per-phase ETA once that phase has two samples spanning at least one second, and
+`estimating` before that. The transcribe steps name their phases (`downloading model`,
+`loading model`, `recognizing`); a phase change resets the line instead of holding the
+previous phase at 100%. Before step 1
 one prelude line covers device setup and on-screen model preparation. On a terminal one line
 updates in place; when stdout is piped or `--json` is set, it prints one line per finished
 step, phase change and throttled running line. A step with no measured source (such as the

@@ -667,17 +667,27 @@ def whisper_repo(model: str) -> str:
 WHISPER_PROGRESS_NAME = "whisper model"
 
 
+def _is_transfer_desc(desc: str) -> bool:
+    """Whether a Hub byte bar's description names the network-transfer counter."""
+    return desc == "Downloading bytes" or desc.endswith(": downloading bytes")
+
+
 def _progress_meter(progress: Progress | None) -> type:
-    """A tqdm-class stand-in that aggregates every byte bar into one download meter.
+    """A tqdm-class stand-in that reports one fetch's bytes written against its size.
 
     huggingface_hub passes a tqdm class into `snapshot_download`; a class that is not its
     own `tqdm` subclass is called directly, so this one receives `update` calls for the
     byte counters (`unit == "B"`) and reports `(name, done, total)` while rendering
     nothing. The outer `Fetching N files` counter is counted in files and is ignored.
-    Several byte bars can exist for one fetch (one per file, or the hub's aggregate
-    transfer and reconstruction bars), so the bytes and totals of every byte bar opened in
-    this fetch are summed: the percent restarts neither per file nor per bar and covers
-    all files against their combined size.
+
+    `snapshot_download` opens two byte bars over the same files: one for bytes received
+    from the network ("Downloading bytes") and one for bytes written to disk
+    ("Reconstructing ..."), and each adds every file's size to its own total. Summing the
+    two bars would count each byte and each total twice, so the meter follows the bar that
+    counts bytes written to disk: its bytes run against the combined file size once. A
+    network bar only drives the meter when no written-byte bar exists, and
+    `update_transfer` never advances the counter, because the Hub routes transfer bytes
+    through the same bar in the Xet path and those bytes are already in the written count.
 
     The hub's snapshot aggregator and Xet reporter read `bar.format_dict` and call the
     `set_postfix_str` / `set_transfer_postfix_str` methods on those bars; the rate postfix
@@ -695,6 +705,7 @@ def _progress_meter(progress: Progress | None) -> type:
             self.desc = str(kwargs.get("desc") or "")
             self.disable = True
             self._started = time.monotonic()
+            self.transfer = self.unit == "B" and _is_transfer_desc(self.desc)
             if self.unit == "B":
                 with lock:
                     byte_meters.append(self)
@@ -720,21 +731,27 @@ def _progress_meter(progress: Progress | None) -> type:
             return None
 
         def _report(self) -> None:
-            if self.unit != "B":
+            if self.unit != "B" or progress is None:
                 return
-            if progress is not None:
-                with lock:
-                    total = sum(int(bar.total or 0) for bar in byte_meters)
-                    done = sum(int(bar.n or 0) for bar in byte_meters)
-                if total > 0:
-                    progress(WHISPER_PROGRESS_NAME, min(done, total), total)
+            with lock:
+                written = [bar for bar in byte_meters if not bar.transfer]
+                bars = written if written else byte_meters
+                if self not in bars:
+                    return
+                total = sum(int(bar.total or 0) for bar in bars)
+                done = sum(int(bar.n or 0) for bar in bars)
+            if total > 0:
+                progress(WHISPER_PROGRESS_NAME, min(done, total), total)
 
         def update(self, n: Any = 1) -> None:
             self.n += int(n or 0)
             self._report()
 
         def update_transfer(self, n: Any = 1) -> None:
-            self.update(n)
+            # Network bytes are not the written-byte count: the Xet reporter sends them
+            # through the same bar that already counts bytes written, and transfer alone
+            # overstates completion. The Hub adjusts the network bar with `update`.
+            return None
 
         def close(self) -> None:
             return None
