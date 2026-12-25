@@ -165,6 +165,12 @@ def test_desktop_archive_runs_the_extracted_binary_with_no_python_installed() ->
     assert "archive_smoke: pass" in completed.stdout
 
 
+def is_elf(path: Path) -> bool:
+    """Whether the file starts with the ELF magic bytes."""
+    with path.open("rb") as handle:
+        return handle.read(4) == b"\x7fELF"
+
+
 def elf_runpath(path: Path) -> list[str]:
     """The DT_RPATH and DT_RUNPATH entries of a little-endian 64-bit ELF file, in order."""
     data = path.read_bytes()
@@ -200,6 +206,7 @@ def test_nix_build_produces_a_binary_that_starts_and_reports_its_version(
     version is a released semver rather than necessarily this tree's literal. The
     package's executables and shared libraries lead their RUNPATH with the NixOS driver
     directory, which is where the libcuda.so.1 CTranslate2 dlopen()s to detect a GPU lives.
+    Every RUNPATH entry is non-empty, so the loader never searches the working directory.
     """
     nix = shutil.which("nix")
     if nix is None:
@@ -220,6 +227,7 @@ def test_nix_build_produces_a_binary_that_starts_and_reports_its_version(
     env = dict(os.environ)
     env.pop("PYTHONPATH", None)
     env.pop("PYTHONHOME", None)
+    env.pop("LD_LIBRARY_PATH", None)
     version = subprocess.run(
         [str(binary), "--version"],
         cwd=tmp_path,
@@ -231,11 +239,38 @@ def test_nix_build_produces_a_binary_that_starts_and_reports_its_version(
     assert version.returncode == 0, version.stderr
     assert re.fullmatch(r"subsmith-cli \d+\.\d+\.\d+", version.stdout.strip()), version.stdout
     libexec = Path(outputs[-1]) / "libexec" / "subsmith"
-    libraries = list((libexec / "_internal").glob("libctranslate2*.so*"))
+    internal = libexec / "_internal"
+    libraries = list(internal.glob("libctranslate2*.so*"))
     assert libraries, "the archive bundles CTranslate2"
-    for elf in [libexec / "subsmith-cli", *libraries]:
+    pythons = list(internal.glob("libpython*.so*"))
+    assert pythons, "the archive bundles the Python runtime"
+    for elf in [libexec / "subsmith-cli", *libraries, *pythons]:
         runpath = elf_runpath(elf)
         assert runpath[0] == "/run/opengl-driver/lib", (elf.name, runpath)
+        assert all(runpath), (elf.name, runpath)
+    damaged: list[tuple[str, list[str]]] = []
+    for elf in sorted(libexec.rglob("*")):
+        if elf.is_symlink() or not elf.is_file() or not is_elf(elf):
+            continue
+        runpath = elf_runpath(elf)
+        if not runpath or "" in runpath:
+            damaged.append((str(elf.relative_to(libexec)), runpath))
+    assert damaged == []
+    # The dlopen()ed libpython NEEDs libm.so.6; a same-named file in the working
+    # directory must not be searched, so a junk copy there changes nothing.
+    poisoned = tmp_path / "poisoned-cwd"
+    poisoned.mkdir()
+    (poisoned / "libm.so.6").write_text("not a shared library", encoding="utf-8")
+    poisoned_version = subprocess.run(
+        [str(binary), "--version"],
+        cwd=poisoned,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert poisoned_version.returncode == 0, poisoned_version.stderr
+    assert poisoned_version.stdout == version.stdout
 
 
 @pytest.mark.parametrize(
