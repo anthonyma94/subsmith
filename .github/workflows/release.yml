@@ -212,14 +212,20 @@ jobs:
         run: |
           version="${RELEASE_TAG#v}"
           url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/subsmith-linux-x64.tar.gz"
+          downloaded=false
           for attempt in $(seq 1 12); do
+            rm -f subsmith-linux-x64.tar.gz
             if curl -fsSL --retry 3 "$url" -o subsmith-linux-x64.tar.gz && [ -s subsmith-linux-x64.tar.gz ]; then
+              downloaded=true
               break
             fi
             echo "release asset not ready (attempt $attempt): $url" >&2
             sleep 10
           done
-          test -s subsmith-linux-x64.tar.gz
+          if [ "$downloaded" != true ]; then
+            echo "release archive did not appear: $url" >&2
+            exit 1
+          fi
           sha256="$(sha256sum subsmith-linux-x64.tar.gz | cut -d' ' -f1)"
           rm subsmith-linux-x64.tar.gz
           echo "version=$version" >> "$GITHUB_OUTPUT"
