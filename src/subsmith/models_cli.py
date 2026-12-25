@@ -15,6 +15,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from subsmith.cuda_runtime import install_cuda_runtime
 from subsmith.languages import REGISTRY, LanguageProfile, ProfileError
 from subsmith.model_lock import (
     Fetcher,
@@ -67,6 +68,11 @@ def _parser() -> argparse.ArgumentParser:
     installed.add_argument("--lock", type=Path, default=None, help=argparse.SUPPRESS)
     installed.add_argument(
         "--force", action="store_true", help="replace a file that does not match"
+    )
+    installed.add_argument(
+        "--cuda",
+        action="store_true",
+        help="provision the pinned CUDA 12 runtime (cuBLAS and cuDNN 9) for this platform",
     )
     _server_choice(installed)
     return parser
@@ -124,66 +130,88 @@ def _check_references(source: Path, models: Sequence[str], detectors: Sequence[s
         raise ModelError(f"{source} pins {', '.join(unused)}, which nothing uses")
 
 
+def _install_cuda(paths: AppPaths, *, force: bool) -> None:
+    """Provision this platform's pinned CUDA runtime and report the verified files."""
+    reported: dict[str, int] = {}
+
+    def progress(filename: str, done: int, total: int) -> None:
+        decile = min(10, done * 10 // max(total, 1))
+        if reported.get(filename) == decile:
+            return
+        reported[filename] = decile
+        print(f"downloading {filename}: {min(done, total)}/{total} bytes", file=sys.stderr)
+
+    installation = install_cuda_runtime(paths.data, progress=progress, force=force)
+    print(f"cuda12: {installation.directory} ({installation.platform})")
+    for line in installation.lines():
+        print(line)
+
+
 def _install(arguments: argparse.Namespace, fetcher: Fetcher | None, paths: AppPaths) -> int:
     directory = _directory(arguments.models_dir, paths)
     explicit = Path(arguments.lock) if arguments.lock else None
+    cuda_only = arguments.cuda and arguments.lang is None and not arguments.whisper
     # Regeneration is signalled by a source being present, not by a flag being absent, so
     # the same command works in an installed app where no `models.toml` ships. An explicit
     # --lock installs from that file and skips regeneration, which is what a test does.
-    if arguments.source:
-        source: Path | None = Path(arguments.source)
-    elif explicit is not None:
-        source = None
-    else:
-        source = source_path()
+    if not cuda_only:
+        if arguments.source:
+            source: Path | None = Path(arguments.source)
+        elif explicit is not None:
+            source = None
+        else:
+            source = source_path()
 
-    lock = explicit
-    if source is not None:
-        authored = load_source(source)
-        _check_references(source, [model.model for model in authored], detector_ids(source))
-        try:
-            rows = build_lock(authored, fetcher=fetcher)
-        except OSError as exc:
-            raise ModelError(f"cannot resolve the pins in {source}: {exc}") from exc
-        target = explicit or source.with_name(LOCK_FILENAME)
-        try:
-            write_lock(target, rows)
-        except OSError as exc:
-            raise ModelError(f"cannot write {target}: {exc}") from exc
-        lock = target
-        print(f"lock {target}: {len(rows)} files")
-    elif lock is None:
-        lock = lock_path()
-        print(f"lock {lock}")
+        lock = explicit
+        if source is not None:
+            authored = load_source(source)
+            _check_references(source, [model.model for model in authored], detector_ids(source))
+            try:
+                rows = build_lock(authored, fetcher=fetcher)
+            except OSError as exc:
+                raise ModelError(f"cannot resolve the pins in {source}: {exc}") from exc
+            target = explicit or source.with_name(LOCK_FILENAME)
+            try:
+                write_lock(target, rows)
+            except OSError as exc:
+                raise ModelError(f"cannot write {target}: {exc}") from exc
+            lock = target
+            print(f"lock {target}: {len(rows)} files")
+        elif lock is None:
+            lock = lock_path()
+            print(f"lock {lock}")
 
-    server = prefer_server() if arguments.server is None else arguments.server
-    variant = "server" if server else "mobile"
-    for profile in _profiles(arguments.lang):
-        if not profile.onscreen.recognisers:
-            print(f"{profile.tag}: no local recogniser")
-            continue
-        print(f"{profile.tag}: {directory} ({variant})")
-        files = ocr_files(
-            profile.onscreen.recognisers,
-            directory,
-            server=server,
-            lock=lock,
-        )
-        pending = [spec for spec in files.specs if not spec.matches(directory / spec.filename)]
-        if pending:
-            install(
-                pending,
+        server = prefer_server() if arguments.server is None else arguments.server
+        variant = "server" if server else "mobile"
+        for profile in _profiles(arguments.lang):
+            if not profile.onscreen.recognisers:
+                print(f"{profile.tag}: no local recogniser")
+                continue
+            print(f"{profile.tag}: {directory} ({variant})")
+            files = ocr_files(
+                profile.onscreen.recognisers,
                 directory,
-                progress=_print_progress,
-                force=arguments.force,
+                server=server,
+                lock=lock,
             )
-        for spec in files.specs:
-            state = "installed" if spec in pending else "cached"
-            print(f"{state} {spec.filename}")
-    if arguments.whisper:
-        location = fetch_whisper(arguments.whisper)
-        print(f"whisper {arguments.whisper}: {location}")
-    print(f"models are verified in {directory}")
+            pending = [spec for spec in files.specs if not spec.matches(directory / spec.filename)]
+            if pending:
+                install(
+                    pending,
+                    directory,
+                    progress=_print_progress,
+                    force=arguments.force,
+                )
+            for spec in files.specs:
+                state = "installed" if spec in pending else "cached"
+                print(f"{state} {spec.filename}")
+        if arguments.whisper:
+            location = fetch_whisper(arguments.whisper)
+            print(f"whisper {arguments.whisper}: {location}")
+    if arguments.cuda:
+        _install_cuda(paths, force=arguments.force)
+    if not cuda_only:
+        print(f"models are verified in {directory}")
     return 0
 
 

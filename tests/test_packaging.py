@@ -1,8 +1,8 @@
 """Packaging: the desktop archive, the Nix package and the two container images.
 
-The archive is a PyInstaller onedir tree carrying a decode-only ffmpeg; the Nix flake
-installs the latest release archive; both images build from one base stage and differ only
-in the CUDA wheels.
+The archive is a PyInstaller onedir tree carrying a decode-only ffmpeg and both lock
+files; the Nix flake installs the latest release archive; both images build from one
+base stage and carry no CUDA runtime, which a GPU run fetches on demand.
 The CLI behaviour a packaged build promises (`--version`, `settings init` then `settings
 check` under `--home`) is run for real; container runtime contracts are checked by the CI
 image smoke script rather than by asserting Dockerfile text here.
@@ -26,6 +26,7 @@ from typing import Any
 import pytest
 
 import subsmith.cli.run
+import subsmith.cuda_runtime
 from subsmith import __version__
 from subsmith.cli import main
 from subsmith.onscreen import OnscreenStage
@@ -360,6 +361,7 @@ def test_wheel_metadata_version_follows_the_package_literal(tmp_path: Path) -> N
     shutil.copy2(ROOT / "pyproject.toml", tree / "pyproject.toml")
     shutil.copy2(ROOT / "README.md", tree / "README.md")
     shutil.copy2(ROOT / "models.lock", tree / "models.lock")
+    shutil.copy2(ROOT / "cuda.lock", tree / "cuda.lock")
     shutil.copytree(ROOT / "src" / "subsmith", tree / "src" / "subsmith")
     init = tree / "src" / "subsmith" / "__init__.py"
     literal = f'__version__ = "{__version__}"'
@@ -504,6 +506,8 @@ def test_a_cpu_fallback_warns_once_per_invocation_and_records_cpu_for_each_video
 
     monkeypatch.setattr(subsmith.cli.run, "FasterWhisperTranscriber", build)
     monkeypatch.setattr(transcribe_module, "cuda_device_count", lambda: 0)
+    # No card on the runner: auto must not try to download the CUDA runtime during the suite.
+    monkeypatch.setattr(subsmith.cuda_runtime, "nvidia_card_present", lambda: False)
     first = write_video(tmp_path, "first.mkv")
     second = write_video(tmp_path, "second.mkv")
     home = write_home(tmp_path)

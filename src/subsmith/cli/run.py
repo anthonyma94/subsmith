@@ -30,6 +30,7 @@ from subsmith.cli.progress import (
     build_plan,
     json_printer,
 )
+from subsmith.cuda_runtime import CudaError, prepare_cuda_runtime
 from subsmith.languages import LanguagePair, LanguageRegistry, ProfileError
 from subsmith.languages.profile import (
     CueSettings,
@@ -110,6 +111,51 @@ FORMAT_FILES: dict[str, tuple[str, ...]] = {
 CPU_FALLBACK_WARNING = "subsmith-cli: warning: no usable CUDA runtime; transcribing on the CPU"
 
 TranslatorFactory = Callable[[LanguageProfile], Translator]
+
+
+def _cpu_fallback_line(failure: str | None, attempted: bool) -> str:
+    """The one line printed when `auto` resolved to the CPU, naming the cause it knows."""
+    detail = failure
+    if detail is None and attempted:
+        # Card present and libraries provisioned, yet CTranslate2 sees no device: the
+        # driver is the part that is broken, not the card and not the libraries.
+        detail = "CUDA driver reports no device"
+    if detail is None:
+        return CPU_FALLBACK_WARNING
+    return f"subsmith-cli: warning: no usable CUDA runtime ({detail}); transcribing on the CPU"
+
+
+@dataclass(frozen=True, slots=True)
+class _RealTranscriber:
+    """The real speech adapter, and what the CUDA provisioning attempt knew about it."""
+
+    transcriber: FasterWhisperTranscriber
+    cuda_failure: str | None = None
+    cuda_attempted: bool = False
+
+
+def _build_transcriber(job: JobConfig, paths: AppPaths) -> _RealTranscriber:
+    """Provision and preload the CUDA runtime before CTranslate2 resolves or loads a model.
+
+    The provisioning call comes first so the preloaded libraries are visible to
+    `get_cuda_device_count` when the adapter constructs and to CTranslate2 when the model
+    loads. An `auto` fallback keeps going after a provisioning failure so the run warns
+    and uses the CPU; an explicit `cuda` request refuses with the named missing library.
+    """
+    configure_model_cache(paths)
+    failure: str | None = None
+    attempted = False
+    try:
+        provision = prepare_cuda_runtime(job.device, paths)
+    except CudaError as error:
+        if job.device == "cuda":
+            raise ConfigurationError(f"cannot provision the CUDA runtime: {error}") from error
+        failure = str(error)
+        attempted = True
+    else:
+        attempted = provision is not None
+    model = FasterWhisperTranscriber(job.model, device=job.device)
+    return _RealTranscriber(transcriber=model, cuda_failure=failure, cuda_attempted=attempted)
 
 
 class ConfigurationError(Exception):
@@ -514,13 +560,14 @@ def _execute(
         engine = transcriber
         identifying = detector
     else:
-        configure_model_cache(paths)
-        model = FasterWhisperTranscriber(job.model, device=job.device)
+        prepared = _build_transcriber(job, paths)
+        model = prepared.transcriber
         engine = model
         identifying = detector if detector is not None else model
         if warn_cpu_fallback and job.device == "auto" and model.device == "cpu":
             if not log.is_quiet():
-                print(CPU_FALLBACK_WARNING, file=sys.stderr)
+                line = _cpu_fallback_line(prepared.cuda_failure, prepared.cuda_attempted)
+                print(line, file=sys.stderr)
             warned = True
     if translator_for is None and any(pair.translates for pair in pairs):
         client = chat_client_from_settings(settings.translate)

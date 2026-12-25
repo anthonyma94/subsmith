@@ -25,7 +25,8 @@ run on your machine; translation goes to an OpenAI-compatible endpoint you confi
   and translates what remains as timed text above the dialogue.
 - **Pinned models, verified on install.** `models install` downloads the on-screen
   models from pinned locks and verifies every byte; `--whisper` also fetches a speech
-  model.
+  model, and `--cuda` provisions the pinned CUDA 12 runtime (cuBLAS and cuDNN 9) for this
+  platform.
 - **Packaged for Windows, Linux and containers.** Windows and Linux archives
   (`subsmith-windows-x64.zip`, `subsmith-linux-x64.tar.gz`), a CPU container image and a
   CUDA container image built from `Dockerfile.cpu` and `Dockerfile.cuda`, and a Nix flake
@@ -59,10 +60,10 @@ Expand-Archive subsmith-windows-x64.zip -DestinationPath .
 Each tagged release publishes two images to the GitHub container registry,
 `ghcr.io/anthonyma94/subsmith:vX.Y.Z-cpu` and `ghcr.io/anthonyma94/subsmith:vX.Y.Z-cuda`,
 and `ghcr.io/anthonyma94/subsmith:cpu` / `:cuda` for the latest release. Both images share
-one base stage: `Dockerfile.cpu` installs the project and ffmpeg, and `Dockerfile.cuda`
-adds the cuBLAS and cuDNN libraries. Both run `subsmith-cli --home /app`, keep runtime
-state under `/app/config`, `/app/data` and `/app/state`, and keep the installed code
-read-only under `/opt/app`. The default command is `watch`.
+one base stage and the same installed package: `Dockerfile.cpu` and `Dockerfile.cuda`
+differ only in comments, and neither bakes in the CUDA runtime. Both run `subsmith-cli
+--home /app`, keep runtime state under `/app/config`, `/app/data` and `/app/state`, and
+keep the installed code read-only under `/opt/app`. The default command is `watch`.
 
 Pull either image:
 
@@ -89,8 +90,10 @@ docker run --rm -v /srv/subsmith:/app -v /srv/media:/media subsmith:cpu watch
 ```
 
 The CUDA image takes the same arguments as `subsmith:cpu` above, with the tag replaced
-by `subsmith:cuda` and `--gpus all` added; it carries the cuBLAS and cuDNN wheels that
-the NVIDIA container runtime does not inject. On a machine without a usable CUDA runtime,
+by `subsmith:cuda` and `--gpus all` added. Neither image carries the cuBLAS and cuDNN
+wheels: the first GPU run fetches the pinned CUDA 12 runtime from PyPI, verifies it
+against `cuda.lock` and keeps it under `/app/data`, and `subsmith-cli --home /app models
+install --cuda` provisions it ahead of time. On a machine without a usable CUDA runtime,
 recognition runs on the CPU with one warning.
 
 ### Nix flake
@@ -216,6 +219,19 @@ for long steps. A stage with no measured source (such as the single-call glossar
 shows elapsed and `estimating` instead of a percent. `--json` stage events carry `stage`,
 `step`, `total`, `fraction` and `eta_ms`.
 
+### GPU transcription
+
+`transcribe.device` decides whether a run fetches the CUDA runtime. With `device = "auto"`
+(the default), a run downloads the pinned cuBLAS and cuDNN 9 wheels from PyPI on first use
+when an NVIDIA card is present and the libraries are missing, verifies every byte against
+`cuda.lock`, unpacks the shared libraries under `<data>/runtime/cuda12/<platform>`, and
+preloads them before CTranslate2 loads a model, so the run transcribes on the GPU. An
+explicit `device = "cuda"` takes the same GPU path even when card detection cannot see a
+card, and refuses when the libraries cannot be provided. `device = "cpu"` never downloads
+the runtime, and a machine that already carries the libraries needs no download. The
+libraries are NVIDIA's, fetched from PyPI, and are bundled in neither the archives nor the
+container images; `subsmith-cli models install --cuda` provisions them ahead of time.
+
 Flags that change one run:
 
 - `--job <file>` runs from a `job.json` instead of a video, and `--job-dir <dir>` names
@@ -244,7 +260,7 @@ reconciles one pass and exits.
 
 | command | what it does |
 |---|---|
-| `subsmith-cli models install` | Resolves the model pins in a source checkout and downloads the on-screen models for the shipped language profiles, verifying every file. `--lang <tag>` narrows it to one profile and `--whisper <name>` also fetches a speech model. |
+| `subsmith-cli models install` | Resolves the model pins in a source checkout and downloads the on-screen models for the shipped language profiles, verifying every file. `--lang <tag>` narrows it to one profile, `--whisper <name>` also fetches a speech model, and `--cuda` provisions the pinned CUDA 12 runtime (cuBLAS and cuDNN 9) for this platform; with no other selector it installs only that runtime. |
 | `subsmith-cli models status` | Lists the models already installed, without downloading; `models dir` prints the model directory. |
 | `subsmith-cli languages` | Lists the source-target pairs the shipped language profiles can run. Pass a target tag to filter, or `--json` for one object per pair. |
 | `subsmith-cli probe <video> --target en` | Prints a video's streams and the skip rule's verdict for each target without creating a job directory or extracting audio. |
