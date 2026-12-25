@@ -563,10 +563,12 @@ the on-screen stage will resolve its models. The prelude line is ended before an
 else writes to the same stream and is closed before the first step line. The on-screen
 stage resolves its recognisers once routing has detected the spoken language, after the
 close, so a download sample arriving then is ignored and the model notices print on their
-own lines under the `reading on-screen text` caption.
+own lines under the `reading on-screen text` caption. A notice printed while a step line is
+live (the models resolve during that step) breaks the live line first and the step redraws
+below it.
 
-Where: `src/subsmith/cli/progress.py` (`Prelude`, `render_prelude_line`),
-`src/subsmith/cli/run.py` (`_execute`)
+Where: `src/subsmith/cli/progress.py` (`Prelude`, `render_prelude_line`,
+`ProgressView`, its `notice`), `src/subsmith/cli/run.py` (`_execute`)
 
 ## probe
 

@@ -615,6 +615,48 @@ def test_a_terminal_run_ends_the_prelude_line_before_the_onscreen_notices(
     assert "0ssubsmith-cli" not in out
 
 
+def test_an_onscreen_notice_breaks_a_live_step_six_progress_line_before_printing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR-005: the model notices resolve during step 6 while its terminal line is open."""
+    home = write_home(tmp_path, engine="local")
+    video = write_video(tmp_path)
+    install = model_install(tmp_path)
+    views: list[Any] = []
+    real_view = subsmith.cli.run.ProgressView
+
+    def recording_view(*args: Any, **kwargs: Any) -> Any:
+        kwargs["ticker"] = False
+        kwargs["terminal_interval_s"] = 0.0
+        view = real_view(*args, **kwargs)
+        views.append(view)
+        return view
+
+    def resolve_after_a_running_step(pair: Any, **kwargs: Any) -> ModelInstall:
+        # A tick or a progress sample has already opened the step-6 terminal line.
+        views[-1].update("onscreen", 5, 10)
+        return install
+
+    monkeypatch.setattr(subsmith.cli.run, "ProgressView", recording_view)
+    monkeypatch.setattr(subsmith.cli.run, "resolve_for_pair", resolve_after_a_running_step)
+    monkeypatch.setattr(
+        subsmith.cli.run.OnnxOcrEngine,
+        "for_language",
+        staticmethod(lambda *args, **kwargs: FakeEngine()),
+    )
+    monkeypatch.setattr(subsmith.cli.run, "FfmpegFrameSource", lambda path: FakeFrameSource())
+    monkeypatch.setattr(subsmith.cli.run, "_is_stdout_terminal", lambda: True)
+
+    code, out, err = run_cli(home, [str(video), "--source", "ko"], capsys, onscreen=None)
+
+    assert code == 0, err
+    lines = out.split("\n")
+    assert "subsmith-cli: reading on-screen text: already installed det.onnx" in lines
+    assert "subsmith-cli: reading on-screen text: installed rec.onnx" in lines
+    assert "subsmith-cli: 6/9 reading on-screen text:" in out
+    assert "0ssubsmith-cli" not in out
+
+
 def test_the_prelude_shows_a_cuda_wheel_download_with_its_percent(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1644,7 +1686,7 @@ def test_a_run_that_drops_target_language_lines_prints_one_line_naming_them(
 def test_a_multi_target_run_reports_each_targets_own_dropped_spans(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """PR-002: routing is per target, so a dropped line is named for the target that dropped it."""
+    """PR-002, PR-007: routing is per target, and each target's drop is named and tagged."""
     home = write_home(tmp_path)
     video = write_video(tmp_path)
 
@@ -1661,6 +1703,45 @@ def test_a_multi_target_run_reports_each_targets_own_dropped_spans(
     assert dropped_lines == [
         "dropped 1 span for en: 10000-11000 ms en (target language)",
         "dropped 1 span for ko: 1240-8660 ms ko (target language)",
+    ]
+
+    second = write_video(tmp_path, "second.mkv")
+    code, out, err = run_cli(
+        home,
+        [str(second), "--source", "ko", "--target", "en", "--target", "ko", "--json"],
+        capsys,
+        transcriber=FakeTranscriber(MIXED_SEGMENTS),
+        labeller=FakeLabeller(),
+    )
+
+    assert code == 0, err
+    events = [json.loads(line) for line in out.splitlines()]
+    dropped = [event for event in events if event.get("event") == "dropped"]
+    assert dropped == [
+        {
+            "event": "dropped",
+            "spans": [
+                {
+                    "start_ms": 10_000,
+                    "end_ms": 11_000,
+                    "language": "en",
+                    "reason": "target language",
+                }
+            ],
+            "target": "en",
+        },
+        {
+            "event": "dropped",
+            "spans": [
+                {
+                    "start_ms": 1_240,
+                    "end_ms": 8_660,
+                    "language": "ko",
+                    "reason": "target language",
+                }
+            ],
+            "target": "ko",
+        },
     ]
 
 

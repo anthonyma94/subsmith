@@ -546,11 +546,26 @@ class ProgressView:
             self._thread.join(timeout=1.0)
             self._thread = None
         with self._lock:
-            if self._open_line:
-                self._human.write("\n")
-                self._human.flush()
-                self._open_line = False
-                self._line_length = 0
+            self._end_open_line()
+
+    def _end_open_line(self) -> None:
+        """End a half-written terminal line; the caller holds the lock."""
+        if self._open_line:
+            self._human.write("\n")
+            self._human.flush()
+            self._open_line = False
+            self._line_length = 0
+
+    def notice(self, line: str) -> None:
+        """Print one human line below the live progress line, never onto it.
+
+        The notice ends the open terminal line, prints on its own line and leaves the
+        ticker running, so the next sample redraws the step below the notice. Both writes
+        happen under the view's lock so a tick cannot reopen the line in between.
+        """
+        with self._lock:
+            self._end_open_line()
+            print(line, file=self._human, flush=True)
 
     def _tick(self) -> None:
         while not self._stop.wait(self._tick_interval_s):

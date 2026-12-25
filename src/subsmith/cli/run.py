@@ -217,7 +217,7 @@ def build_onscreen(
     *,
     stream: TextIO | None = None,
     progress: Callable[[str, int, int], None] | None = None,
-    close_line: Callable[[], None] | None = None,
+    notice: Callable[[str], None] | None = None,
 ) -> OnscreenStage:
     """The local on-screen stage for one job, resolving its OCR engine for the detected profile.
 
@@ -228,10 +228,10 @@ def build_onscreen(
     fetch a file; each pinned file gets one line saying whether this run wrote it, under
     the step's own caption, when the engine is built. `paths` is the resolved app layout,
     so `--home` puts the models where the rest of the run keeps its state. The frame source
-    decodes stills from the job's own video. `stream` is where those human lines go: stdout
-    by default, stderr when stdout carries JSON; `progress` reports each pinned file's
-    bytes while it downloads; `close_line` runs before the notices print, so a progress
-    line the caller has open on `stream` is ended there and a notice starts on its own line.
+    decodes stills from the job's own video. `stream` is where those human lines go when no
+    `notice` is given: stdout by default, stderr when stdout carries JSON. `notice` is how
+    the caller routes each notice through its own view, so a line printed while the step is
+    on screen breaks the live progress line first instead of landing on it.
     """
     layout = paths if paths is not None else app_paths()
     destination = sys.stdout if stream is None else stream
@@ -251,11 +251,13 @@ def build_onscreen(
             )
         except (ModelError, OnscreenError) as error:
             raise ConfigurationError(str(error)) from error
-        if close_line is not None:
-            close_line()
         if not log.is_quiet():
             for line in resolved.lines():
-                print(f"subsmith-cli: {ONSCREEN.caption}: {line}", file=destination)
+                text = f"subsmith-cli: {ONSCREEN.caption}: {line}"
+                if notice is not None:
+                    notice(text)
+                else:
+                    print(text, file=destination)
         return ocr
 
     return OnscreenStage(
@@ -627,6 +629,15 @@ def _execute(
     fallback_line: str | None = None
     human_stream = sys.stderr if options.json else sys.stdout
     terminal = _is_stdout_terminal() and not options.json
+    view: ProgressView | None = None
+
+    def notice(line: str) -> None:
+        """Write one human notice, letting a live progress line end itself first."""
+        if view is not None:
+            view.notice(line)
+        else:
+            print(line, file=human_stream, flush=True)
+
     prelude = Prelude(
         human_stream=human_stream,
         terminal=terminal,
@@ -668,7 +679,7 @@ def _execute(
                 paths,
                 stream=human_stream,
                 progress=prelude.download,
-                close_line=prelude.end_line,
+                notice=notice,
             )
     finally:
         prelude.close()
