@@ -21,7 +21,7 @@ jobs:
       packaging: ${{ steps.filter.outputs.packaging }}
       slow: ${{ steps.filter.outputs.slow }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - id: filter
@@ -52,7 +52,7 @@ jobs:
   hygiene:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: report test inventory and duplication
         run: python3 scripts/test_hygiene.py
 
@@ -66,10 +66,11 @@ jobs:
       PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
       QT_QPA_PLATFORM: offscreen
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
+          prune-cache: true
       - name: install dev tools and the project
         shell: bash
         run: uv sync --frozen --python 3.14 --extra dev
@@ -82,7 +83,7 @@ jobs:
           PATH="$PWD/$bin:$PATH" bash scripts/check.sh
       - name: upload pytest timings
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: pytest-junit-${{ matrix.os }}
           path: .pytest-junit.xml
@@ -94,10 +95,11 @@ jobs:
       PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
       QT_QPA_PLATFORM: offscreen
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
+          prune-cache: true
       - name: install ffmpeg for the child-process tests
         timeout-minutes: 25
         env:
@@ -122,10 +124,11 @@ jobs:
       PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
       QT_QPA_PLATFORM: offscreen
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
+          prune-cache: true
       - name: install media and speech tools
         timeout-minutes: 25
         env:
@@ -157,7 +160,7 @@ jobs:
       # limit after three of them.
       - name: restore the speech models
         id: models
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/huggingface/hub
           key: hf-faster-whisper-tiny-large-v3-v1
@@ -168,7 +171,7 @@ jobs:
           .venv/bin/python -c "from huggingface_hub import snapshot_download as d; d('Systran/faster-whisper-tiny'); d('Systran/faster-whisper-large-v3')"
       - name: save the speech models
         if: github.ref == 'refs/heads/main' && steps.models.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ~/.cache/huggingface/hub
           key: hf-faster-whisper-tiny-large-v3-v1
@@ -181,7 +184,7 @@ jobs:
     if: ${{ inputs.full || github.event_name == 'schedule' || needs.changes.outputs.packaging == 'true' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: build both images and check their runtime contract
         run: packaging/image_smoke.sh
 
@@ -194,10 +197,11 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
+          prune-cache: true
       - name: install the project and PyInstaller
         shell: bash
         run: uv sync --frozen --python 3.14 --extra dev
