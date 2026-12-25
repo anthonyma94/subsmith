@@ -1,6 +1,8 @@
 # syntax=docker/dockerfile:1
-# CUDA image: the same base stage as Dockerfile.cpu plus the cuBLAS and cuDNN wheels that
-# the NVIDIA container runtime does not inject. Needs --gpus all at run time.
+# CUDA host image: the same base and final stage as Dockerfile.cpu; the two files differ
+# only in comments. Run it with --gpus all. Neither image embeds the CUDA runtime: the
+# first GPU run fetches the pinned cuBLAS and cuDNN 9 wheels from PyPI, verifies them
+# against cuda.lock and keeps the libraries under /app/data.
 FROM python:3.14-slim AS base
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -14,7 +16,7 @@ RUN apt-get update \
 RUN python -m venv /opt/app/venv
 
 WORKDIR /opt/app
-COPY pyproject.toml README.md models.lock ./
+COPY pyproject.toml README.md models.lock cuda.lock ./
 COPY src ./src
 RUN pip install --no-cache-dir .
 
@@ -23,7 +25,6 @@ RUN install -d -m 0755 /app /app/config /app/data /app/state
 
 FROM base AS final
 
-RUN pip install --no-cache-dir nvidia-cublas-cu12 nvidia-cudnn-cu12
 WORKDIR /app
 RUN chmod -R a-w /opt/app
 VOLUME ["/app"]

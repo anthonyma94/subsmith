@@ -1,8 +1,8 @@
 """Packaging: the desktop archive, the Nix package and the two container images.
 
-The archive is a PyInstaller onedir tree carrying a decode-only ffmpeg; the Nix flake
-installs the latest release archive; both images build from one base stage and differ only
-in the CUDA wheels.
+The archive is a PyInstaller onedir tree carrying a decode-only ffmpeg and both lock
+files; the Nix flake installs the latest release archive; both images build from one
+base stage and carry no CUDA runtime, which a GPU run fetches on demand.
 The CLI behaviour a packaged build promises (`--version`, `settings init` then `settings
 check` under `--home`) is run for real; container runtime contracts are checked by the CI
 image smoke script rather than by asserting Dockerfile text here.

@@ -60,10 +60,10 @@ Expand-Archive subsmith-windows-x64.zip -DestinationPath .
 Each tagged release publishes two images to the GitHub container registry,
 `ghcr.io/anthonyma94/subsmith:vX.Y.Z-cpu` and `ghcr.io/anthonyma94/subsmith:vX.Y.Z-cuda`,
 and `ghcr.io/anthonyma94/subsmith:cpu` / `:cuda` for the latest release. Both images share
-one base stage: `Dockerfile.cpu` installs the project and ffmpeg, and `Dockerfile.cuda`
-adds the cuBLAS and cuDNN libraries. Both run `subsmith-cli --home /app`, keep runtime
-state under `/app/config`, `/app/data` and `/app/state`, and keep the installed code
-read-only under `/opt/app`. The default command is `watch`.
+one base stage and the same installed package: `Dockerfile.cpu` and `Dockerfile.cuda`
+differ only in comments, and neither bakes in the CUDA runtime. Both run `subsmith-cli
+--home /app`, keep runtime state under `/app/config`, `/app/data` and `/app/state`, and
+keep the installed code read-only under `/opt/app`. The default command is `watch`.
 
 Pull either image:
 
@@ -90,8 +90,10 @@ docker run --rm -v /srv/subsmith:/app -v /srv/media:/media subsmith:cpu watch
 ```
 
 The CUDA image takes the same arguments as `subsmith:cpu` above, with the tag replaced
-by `subsmith:cuda` and `--gpus all` added; it carries the cuBLAS and cuDNN wheels that
-the NVIDIA container runtime does not inject. On a machine without a usable CUDA runtime,
+by `subsmith:cuda` and `--gpus all` added. Neither image carries the cuBLAS and cuDNN
+wheels: the first GPU run fetches the pinned CUDA 12 runtime from PyPI, verifies it
+against `cuda.lock` and keeps it under `/app/data`, and `subsmith-cli --home /app models
+install --cuda` provisions it ahead of time. On a machine without a usable CUDA runtime,
 recognition runs on the CPU with one warning.
 
 ### Nix flake
@@ -214,8 +216,8 @@ preloads them before CTranslate2 loads a model, so the run transcribes on the GP
 explicit `device = "cuda"` takes the same GPU path even when card detection cannot see a
 card, and refuses when the libraries cannot be provided. `device = "cpu"` never downloads
 the runtime, and a machine that already carries the libraries needs no download. The
-libraries are NVIDIA's, fetched from PyPI, and are not bundled in the archives;
-`subsmith-cli models install --cuda` provisions them ahead of time.
+libraries are NVIDIA's, fetched from PyPI, and are bundled in neither the archives nor the
+container images; `subsmith-cli models install --cuda` provisions them ahead of time.
 
 Flags that change one run:
 

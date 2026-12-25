@@ -3,11 +3,12 @@
 
 PyInstaller import analysis follows static imports only, so a module imported through
 `importlib.import_module` is left out of the archive while the in-process test suite stays
-green. This script builds the onedir archive the release ships, extracts it, and runs the
-shipped executable for `--version`, `settings init`/`check`, and one `run --job` whose job
-directory resumes after recognition and translates one segment through a local
-OpenAI-compatible stub endpoint. That path imports the OpenAI SDK from inside the bundle
-and fails if the SDK was not collected.
+green. This script builds the onedir archive the release ships, checks the bundle carries
+the Silero VAD asset, the package version file and both lock files beside the frozen
+module, extracts it, and runs the shipped executable for `--version`, `settings
+init`/`check`, and one `run --job` whose job directory resumes after recognition and
+translates one segment through a local OpenAI-compatible stub endpoint. That path imports
+the OpenAI SDK from inside the bundle and fails if the SDK was not collected.
 
 The extracted executable runs with every Python interpreter removed from PATH and with the
 platform user directories pointed at a scratch tree, so the smoke covers the desktop
@@ -383,9 +384,20 @@ def verify_bundled_version_file(binary: Path) -> str:
     raise AssertionError(f"{version_file} names no __version__")
 
 
+def verify_bundled_cuda_lock(binary: Path) -> None:
+    """The packaged CLI reads the CUDA pin beside its module, so the archive carries it."""
+    lock = binary.parent / CONTENTS_DIRECTORY / "subsmith" / "cuda.lock"
+    if not lock.is_file():
+        raise AssertionError(f"the archive does not carry the CUDA lock at {lock}")
+    expected = ROOT / "cuda.lock"
+    if lock.read_bytes() != expected.read_bytes():
+        raise AssertionError(f"the archive's CUDA lock at {lock} does not match {expected}")
+
+
 def smoke(binary: Path, work: Path) -> None:
     verify_bundled_vad_asset(binary)
     bundled_version = verify_bundled_version_file(binary)
+    verify_bundled_cuda_lock(binary)
     stubs = work / "ffmpeg-bin"
     env, config_root = artifact_environment(work, stubs)
     video, job_file = write_fixture(work)
