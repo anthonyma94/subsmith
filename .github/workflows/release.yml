@@ -3,13 +3,21 @@ name: release
 # A merged release pull request is the release. The pull request carries the next version in
 # the one __version__ literal and the title `chore(release): <version>`; once it is merged
 # (squash merged, so the landed subject is `chore(release): <version> (#N)`; a rebase merge or
-# a merge commit, including a release branch with later commits or a merge of main), this
-# workflow tags that commit, runs the shared check on both runners, builds the Windows and Linux
-# archives, builds and publishes the CPU and CUDA container images, and creates the GitHub
-# release with the notes rendered from the commits since the previous v tag. Re-running the
-# workflow on the same head reports the same tag, and a release landing that is reverted
-# before it was tagged is abandoned. Every other push to main exits without tagging or
-# publishing anything.
+# a merge commit, including a release branch with later commits or a merge of main), the
+# `detect` job reports that release, the shared check runs on both runners, the Windows and
+# Linux archives are built and the CPU and CUDA container images are published, then the
+# `publish` job writes the Linux archive's version, tag URL and sha256 into
+# packaging/release-archive.json, commits the pin on a temporary branch, creates the v tag and
+# the GitHub release at that commit, checks the published download and the tag's flake as a
+# user reaches them, and only then fast-forwards main to the pin commit through the release
+# environment's deploy key, which is on the ruleset bypass list. A tag therefore names the
+# commit that pins its own archive: `github:anthonyma94/subsmith/v<version>` installs that
+# release, and `github:anthonyma94/subsmith` follows main, so `nix flake update` moves it to
+# the latest release. A failed check deletes the release, the tag and the temporary branch
+# and leaves main untouched, so the previous release keeps serving. Re-running the workflow
+# on the same head repairs or reports the release, and a release landing reverted before its
+# archive exists is abandoned. Every other push to main detects no release and publishes
+# nothing.
 on:
   push:
     branches: [main]
@@ -19,7 +27,7 @@ permissions:
   packages: write
 
 jobs:
-  tag:
+  detect:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.release.outputs.tag }}
@@ -29,27 +37,27 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
-      - name: tag the landed release commit
+      - name: detect the landed release
         id: release
         run: |
-          tag="$(python3 scripts/release.py --tag-release)"
+          tag="$(python3 scripts/release.py --release-tag)"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           if [ -n "$tag" ]; then
-            echo "releasing $tag at $GITHUB_SHA"
+            echo "releasing $tag for $GITHUB_SHA"
           else
             echo "push $(git rev-parse --short HEAD) is not a release; nothing to publish"
           fi
 
   ci:
-    needs: tag
-    if: needs.tag.outputs.tag != ''
+    needs: detect
+    if: needs.detect.outputs.tag != ''
     uses: ./.github/workflows/check.yml
     with:
       full: true
 
   archives:
-    needs: [tag, ci]
-    if: needs.tag.outputs.tag != ''
+    needs: [detect, ci]
+    if: needs.detect.outputs.tag != ''
     strategy:
       fail-fast: false
       matrix:
@@ -133,8 +141,8 @@ jobs:
           if-no-files-found: error
 
   images:
-    needs: [tag, ci]
-    if: needs.tag.outputs.tag != ''
+    needs: [detect, ci]
+    if: needs.detect.outputs.tag != ''
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -145,7 +153,7 @@ jobs:
 
       - name: build and push the CPU and CUDA images
         env:
-          TAG: ${{ needs.tag.outputs.tag }}
+          TAG: ${{ needs.detect.outputs.tag }}
           REPO: ${{ github.repository }}
         run: |
           owner="$(echo "$REPO" | tr '[:upper:]' '[:lower:]')"
@@ -158,28 +166,38 @@ jobs:
           done
 
   publish:
-    needs: [tag, archives, images]
-    if: needs.tag.outputs.tag != ''
+    needs: [detect, ci, archives, images]
+    if: needs.detect.outputs.tag != ''
     runs-on: ubuntu-latest
+    environment: release
+    env:
+      RELEASE_TAG: ${{ needs.detect.outputs.tag }}
     steps:
+      # The release environment's deploy key is on the ruleset bypass list; checkout
+      # configures it locally so the pin branch, the tag and the fast-forward of main use it.
       - uses: actions/checkout@v7
         with:
+          ref: main
           fetch-depth: 0
           fetch-tags: true
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
+          persist-credentials: true
+
+      - name: point origin at the deploy-key SSH remote
+        run: git remote set-url origin "git@github.com:${GITHUB_REPOSITORY}.git"
+
       - uses: actions/download-artifact@v8
         with:
           path: release
           merge-multiple: true
-      - name: write the release notes for the tag
-        env:
-          TAG: ${{ needs.tag.outputs.tag }}
-        run: python3 scripts/release.py --notes "$TAG" > release-notes.md
-      - name: attach both archives to the GitHub release
+
+      - uses: cachix/install-nix-action@v32
+
+      - name: pin the archive, publish the release at that commit and advance main
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ needs.tag.outputs.tag }}
         run: |
-          gh release create "$TAG" \
-            release/subsmith-windows-x64.zip release/subsmith-linux-x64.tar.gz \
-            --title "$TAG" --notes-file release-notes.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          python3 scripts/publish_release.py "${RELEASE_TAG}" release

@@ -1,7 +1,7 @@
 """Packaging: the desktop archive, the Nix package and the two container images.
 
 The archive is a PyInstaller onedir tree carrying a decode-only ffmpeg and both lock
-files; the Nix flake installs the latest release archive; both images build from one
+files; the Nix flake installs the pinned release archive; both images build from one
 base stage and carry no CUDA runtime, which a GPU run fetches on demand.
 The CLI behaviour a packaged build promises (`--version`, `settings init` then `settings
 check` under `--home`) is run for real; container runtime contracts are checked by the CI
@@ -125,6 +125,16 @@ def verify_module() -> dict[str, Any]:
         "verify_bundle": module.verify_bundle,
         "FfmpegViolation": module.FfmpegViolation,
     }
+
+
+def release_archive_module() -> Any:
+    """Load scripts/update_release_archive.py without launching a subprocess."""
+    path = ROOT / "scripts" / "update_release_archive.py"
+    spec = importlib.util.spec_from_file_location("update_release_archive_under_test", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def build_module(monkeypatch: pytest.MonkeyPatch) -> Any:
@@ -388,6 +398,36 @@ def test_wheel_metadata_version_follows_the_package_literal(tmp_path: Path) -> N
         metadata = wheel.read(names[0]).decode("utf-8")
     versions = [line for line in metadata.splitlines() if line.startswith("Version: ")]
     assert versions == [f"Version: {probe}"], metadata
+
+
+def test_release_archive_pin_writes_version_tag_url_and_sri_hash(tmp_path: Path) -> None:
+    """The release pin keeps the archive version, its tag URL and hash in one record."""
+    module = release_archive_module()
+    path = tmp_path / "release-archive.json"
+    pin = module.pin_archive("v0.3.0", "ab" * 32, path)
+
+    assert pin == {
+        "version": "0.3.0",
+        "url": "https://github.com/anthonyma94/subsmith/releases/download/v0.3.0/subsmith-linux-x64.tar.gz",
+        "sha256": "sha256-q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6s=",
+    }
+    assert json.loads(path.read_text(encoding="utf-8")) == pin
+    assert module.pin_archive("0.3.0", pin["sha256"], path) == pin
+
+
+def test_release_archive_pin_leaves_the_previous_pin_when_the_hash_is_invalid(
+    tmp_path: Path,
+) -> None:
+    """A rejected hash writes nothing, so a re-run cannot corrupt the checked-in pin."""
+    module = release_archive_module()
+    path = tmp_path / "release-archive.json"
+    original = '{\n  "version": "0.2.0"\n}\n'
+    path.write_text(original, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="sha256"):
+        module.pin_archive("0.3.0", "not-a-sha256", path)
+
+    assert path.read_text(encoding="utf-8") == original
 
 
 def test_build_writes_each_platform_archive(

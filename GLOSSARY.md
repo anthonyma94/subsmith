@@ -665,23 +665,26 @@ An unfinished earlier release is refused before a new version is computed: a lan
 differs from the version at the last tag in either direction, a local v tag merged into HEAD
 that origin lacks at the same commit, and a local tag whose name origin carries at another
 commit (the last two only in a real run). A release commit whose version was reverted before
-it was tagged is abandoned rather than unfinished, so the next prepare proposes the version
-again. `--dry-run` prints the range, classification,
+it was published is abandoned rather than unfinished, so the next prepare proposes the
+version again. `--dry-run` prints the range, classification,
 version, tag and branch without writing anything or contacting origin. After the merge,
-`--tag-release` recognises the landed release under every landing shape, squash, rebase and
+`--release-tag` recognises the landed release under every landing shape, squash, rebase and
 merge commit included: the release is the `chore(release): <version>` commit landed since
 the previous v tag, whether on HEAD itself (a squash merge, or a rebase merge ending at the
 release commit), anywhere on the merged side (a merge commit, including a release branch
 with follow-up commits or a merge of main into it) or on the history since the previous tag
 (a rebase landing whose release commit is not the tip). A v tag already at HEAD is looked
 past, so a re-run of the workflow reports the same release, and a release commit whose
-version was reverted before it was tagged is skipped. Tags are compared as the commits
-they peel to on both sides, so an annotated tag is accepted when it names HEAD. It checks
-the literal at HEAD against the version, tags HEAD `v<version>` and pushes the tag when
-origin lacks it, accepting an origin tag already at HEAD, and prints nothing when no release
-commit landed since the last tag.
+version was reverted before it was published is skipped. It checks the literal at HEAD
+against the version, prints `v<version>`, and creates no tag; it prints nothing when no
+release commit landed since the last tag. The release workflow builds the archives, then
+`scripts/publish_release.py` writes the release pin, commits it on a temporary branch,
+creates the `v<version>` tag and the GitHub release at that commit, checks the published
+download and the tag's flake as a user reaches them, and only then fast-forwards main to the
+pin commit. A failed check removes the release, the tag and the temporary branch and leaves
+main untouched.
 
-Where: `scripts/release.py`, `.github/workflows/release.yml`
+Where: `scripts/release.py`, `scripts/publish_release.py`, `.github/workflows/release.yml`
 
 ## release notes
 
@@ -697,10 +700,25 @@ appearance even when stacked branches repeat a bullet, and a commit without a co
 message lands under Other. Cancelled revert pairs are dropped except that a revert of an
 older release commit is listed under the reverted commit's section (Breaking Changes,
 Features, Bug Fixes, Performance Improvements, Documentation or Other as its class
-dictates), and the landed `chore(release):` commit is left out. The release workflow writes
-the output to a file and passes `--notes-file` when it creates the GitHub release.
+dictates), and the landed `chore(release):` commit and the `build(packaging):` pin commit
+are left out. The release workflow writes the output to a file and passes `--notes-file`
+when it creates the GitHub release.
 
 Where: `scripts/release.py`
+
+## release pin
+
+The checked-in record `packaging/release-archive.json` that names one release: its
+version, the exact GitHub release URL of the Linux archive and that archive's sha256, written
+together by `scripts/update_release_archive.py`. The flake fetches the archive with the
+recorded hash, so a locked flake revision and a release tag install one archive, and a
+replaced archive on the release page fails the hash check. `scripts/publish_release.py`
+commits the pin on a temporary branch, creates the `v<version>` tag and the release on that
+commit, and fast-forwards main to it, so `github:anthonyma94/subsmith/v<version>` pins the
+release and main follows the latest pin.
+
+Where: `packaging/release-archive.json`, `scripts/update_release_archive.py`,
+`scripts/publish_release.py`, `flake.nix`
 
 ## rendering
 

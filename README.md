@@ -99,9 +99,10 @@ recognition runs on the CPU with one warning.
 ### Nix flake
 
 The flake exposes the package as `packages.default` and a NixOS module
-`nixosModules.default`. The package installs the Linux archive from the latest GitHub
-release, so it carries the same bundled decoder and Python runtime as the download. Follow
-the system's nixpkgs:
+`nixosModules.default`. The package installs the Linux archive pinned by
+`packaging/release-archive.json` (the release version, its tag URL and the archive sha256),
+so it carries the same bundled decoder and Python runtime as the download. Follow the
+system's nixpkgs:
 
 ```nix
 {
@@ -127,9 +128,20 @@ the system's nixpkgs:
 ```
 
 `programs.subsmith.package` overrides the package, for example to use a build from another
-flake input. The flake locks the release archive it installs; `nix flake update` relocks
-it to the latest release. `nix build github:anthonyma94/subsmith` builds the package for
+flake input. The release workflow records each published Linux archive in
+`packaging/release-archive.json` on `main`, so `nix flake update` moves the package to the
+latest recorded release. `nix build github:anthonyma94/subsmith` builds the package for
 `x86_64-linux`, whose `bin/subsmith-cli` starts and prints its version.
+
+The release workflow creates the `v<version>` tag on the commit that pins that release, so
+pinning the flake input to a tag installs that release:
+
+```nix
+subsmith.url = "github:anthonyma94/subsmith/v0.3.0";
+```
+
+Tags made before the pin flow (`v0.1.0` and `v0.2.0`) do not carry a pin and fetch the
+latest release instead.
 
 ### From source
 

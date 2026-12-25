@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare a release pull request, tag a landed release commit, or print release notes.
+"""Prepare a release pull request, detect a landed release, or print release notes.
 
 A release is a pull request. The bump follows the commits since the last v tag, read from
 each Conventional Commit subject, any BREAKING CHANGE footer in the trailing footer block
@@ -11,18 +11,13 @@ The default run is the bump: it writes the next SemVer into the one __version__ 
 the package, commits chore(release): <version> on a new branch chore/release-<version> and
 pushes that branch, printing the pull-request URL; a failed push returns the checkout to
 main and deletes the new local branch so a retry can run. Merging the pull request is the
-maintainer's act. After the merge, `--tag-release` recognises the landed release commit
-under every landing shape a merge produces: a squash merge (HEAD's subject carries the
-version and the pull request number), a rebase merge or a merge commit, including a release
-branch that carries commits after the release commit or a merge of main; the release is the
-newest `chore(release): <version>` subject between the previous v tag and HEAD, looking past
-a v tag already at HEAD so a re-run of the workflow reports the same release. A release
-commit whose version was reverted before it was tagged is abandoned and skipped. It checks
-that the literal at HEAD agrees with the version, tags HEAD v<version> and pushes the tag
-when origin lacks it; the release workflow runs the check, builds the archives and the
-container images and publishes the release with the notes. `--dry-run` previews the
-classification and writes nothing. `--notes <tag>` prints the markdown notes for the range
-ending at that tag.
+maintainer's act. After the merge, `--release-tag` recognises the landed release commit
+under every landing shape a merge produces and prints v<version>, its tag, or nothing when
+no release landed; it creates no tag. A release commit whose version was reverted before it
+was published is abandoned and skipped. The release workflow uses the printed tag, builds
+the archives, creates that tag on the commit recording the archive's sha256, publishes the
+release there and then moves main to the commit. `--dry-run` previews the classification and
+writes nothing. `--notes <tag>` prints the markdown notes for the range ending at that tag.
 """
 
 import argparse
@@ -51,6 +46,7 @@ SUBJECT_RE = re.compile(
 FOOTER_LINE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9 -]*: \S.*$")
 REVERT_TARGET_RE = re.compile(r"This reverts commit (?P<sha>[0-9a-f]{4,40})\.")
 RELEASE_SUBJECT_RE = re.compile(r"^chore\(release\): (?P<version>\S+?)(?: \(#\d+\))?$")
+PIN_SUBJECT_RE = re.compile(r"^build\(packaging\): pin the v\S+ release archive$")
 
 SECTION_FOR_TYPE = {
     "feat": "Features",
@@ -370,8 +366,8 @@ def unfinished_release(root: Path, prev: str | None, current: str) -> str | None
             tagged = rev_parse(root, f"refs/tags/{tag}^{{commit}}")
             if SEMVER_RE.match(version) is not None and tagged != head:
                 return (
-                    f"unfinished release: chore(release): {version} landed without tag {tag}; "
-                    f"tag the landing commit and push refs/tags/{tag}, or discard the commit"
+                    f"unfinished release: chore(release): {version} landed without tag {tag} at "
+                    f"HEAD; re-run the release workflow to pin and tag it, or discard the commit"
                 )
     if prev is not None:
         tagged = read_version_at(root, prev)
@@ -483,7 +479,7 @@ def render_notes(root: Path, entries: list[Entry], prev: str | None, tag: str) -
         if entry.is_merge or entry.cancelled:
             continue
         for text, breaking in _note_messages(entry):
-            if RELEASE_SUBJECT_RE.match(text):
+            if RELEASE_SUBJECT_RE.match(text) or PIN_SUBJECT_RE.match(text):
                 continue
             if text in seen:
                 continue
@@ -729,7 +725,7 @@ def _release_version(root: Path, head: str) -> str | None:
     branch with follow-up commits or a merge of main into it), a rebase landing whose release
     commit is not the tip, and a release whose tag step was missed picked up on the next push
     to main. A tag at HEAD is looked past when the scan range is chosen, so a second
-    `--tag-release` (a workflow re-run, or a local tag origin lacks) still finds the release
+    `--release-tag` (a workflow re-run, or a local tag origin lacks) still finds the release
     commit that landed with it. A release commit whose version no longer matches the literal
     at HEAD is an abandoned landing (a reverted release) and is skipped.
     """
@@ -762,16 +758,18 @@ def _release_version(root: Path, head: str) -> str | None:
     return None
 
 
-def tag_release(root: Path) -> str:
-    """Tag a landed release commit on main, or return an empty string when HEAD is not one.
+def release_tag(root: Path) -> str:
+    """Print the tag of a release landed on main, or an empty string when none landed.
 
-    Every landing shape a merge produces is recognised: a squash merge, a rebase merge and a
-    merge commit, including a release branch that carries later commits or a merge of main.
-    The tag always points at HEAD, the commit that landed on main.
+    Every landing shape a merge produces is recognised: a squash merge (HEAD's subject
+    carries the version and the pull request number), a rebase merge and a merge commit,
+    including a release branch that carries later commits or a merge of main. No tag is
+    created or moved; the release workflow creates the tag on the commit that records the
+    archive's sha256.
     """
     head = rev_parse(root, "HEAD")
     if head is None:
-        raise ReleaseError("no HEAD to tag")
+        raise ReleaseError("no HEAD to release")
     version = _release_version(root, head)
     if version is None:
         return ""
@@ -783,25 +781,6 @@ def tag_release(root: Path) -> str:
         raise ReleaseError(
             f"HEAD {head[:7]} names {version} but {VERSION_FILE} has __version__ {current}"
         )
-    # Both sides are compared as commits: an annotated tag has its own object id, so the ref
-    # itself says nothing about which commit the tag names.
-    local_commit = rev_parse(root, f"refs/tags/{tag}^{{commit}}")
-    if local_commit is not None and local_commit != head:
-        raise ReleaseError(f"tag {tag} already exists at {local_commit[:7]}, not at HEAD {head[:7]}")
-    plain, peeled = origin_tags(root)
-    carried = peeled.get(tag, plain.get(tag))
-    if carried is not None and carried != head:
-        raise ReleaseError(f"tag {tag} already exists on origin at {carried[:7]}, not at HEAD")
-    if carried == head:
-        return tag
-    if rev_parse(root, f"refs/tags/{tag}") is None:
-        _git(root, ["tag", tag, head])
-    pushed = _git(root, ["push", "--quiet", "origin", f"refs/tags/{tag}"], check=False)
-    if pushed.returncode != 0:
-        raise ReleaseError(f"push to refs/tags/{tag} failed")
-    plain, peeled = origin_tags(root)
-    if peeled.get(tag, plain.get(tag)) != head:
-        raise ReleaseError(f"refs/tags/{tag} did not land on origin at {head[:7]}")
     return tag
 
 
@@ -809,7 +788,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="release.py",
         description=(
-            "Prepare a release pull request, tag a landed release commit, or print release notes."
+            "Prepare a release pull request, detect a landed release, or print release notes."
         ),
     )
     parser.add_argument(
@@ -823,23 +802,25 @@ def main(argv: list[str] | None = None) -> int:
         help="print the markdown release notes for the range ending at TAG",
     )
     parser.add_argument(
-        "--tag-release",
+        "--release-tag",
         action="store_true",
         help=(
-            "on main after a release pull request merged: tag the commit and print the tag, "
-            "or print nothing when no release commit landed since the last tag"
+            "on main after a release pull request merged: print the tag of the landed "
+            "release, or print nothing when no release commit landed since the last tag"
         ),
     )
     arguments = parser.parse_args(argv)
-    chosen = sum(bool(flag) for flag in (arguments.dry_run, arguments.notes, arguments.tag_release))
+    chosen = sum(
+        bool(flag) for flag in (arguments.dry_run, arguments.notes, arguments.release_tag)
+    )
     if chosen > 1:
-        parser.error("choose one of --dry-run, --notes TAG and --tag-release")
+        parser.error("choose one of --dry-run, --notes TAG and --release-tag")
     try:
         root = repo_root()
         if arguments.notes:
             write_notes(root, arguments.notes)
-        elif arguments.tag_release:
-            tag = tag_release(root)
+        elif arguments.release_tag:
+            tag = release_tag(root)
             if tag:
                 print(tag)
         else:

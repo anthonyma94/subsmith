@@ -3,12 +3,6 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    # The released Linux archive is the package source, so `nix flake update` moves the
-    # package to the next GitHub release without editing this file.
-    subsmithRelease = {
-      url = "https://github.com/anthonyma94/subsmith/releases/latest/download/subsmith-linux-x64.tar.gz";
-      flake = false;
-    };
     pyproject-nix = {
       url = "github:pyproject-nix/pyproject.nix";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -30,7 +24,6 @@
     {
       self,
       nixpkgs,
-      subsmithRelease,
       pyproject-nix,
       uv2nix,
       pyproject-build-systems,
@@ -42,18 +35,10 @@
 
       workspace = uv2nix.lib.workspace.loadWorkspace { workspaceRoot = ./.; };
 
-      # The release archive carries the package's __init__.py, so the version follows the
-      # locked release. Archives released before that file was bundled fall back to the
-      # version of the first release.
-      versionFile = "${subsmithRelease}/_internal/subsmith/__init__.py";
-      version =
-        if builtins.pathExists versionFile then
-          lib.head (
-            builtins.match ''.*"([^"]+)".*''
-              (lib.findFirst (line: lib.hasPrefix "__version__" line) "" (lib.splitString "\n" (builtins.readFile versionFile)))
-          )
-        else
-          "0.1.0";
+      # The release pin carries the archive version, its tag URL and its sha256 together.
+      # The release workflow rewrites the file after publishing the archive.
+      release = builtins.fromJSON (builtins.readFile ./packaging/release-archive.json);
+      version = release.version;
 
       pythonSetFor =
         pkgs:
@@ -120,7 +105,10 @@
           subsmith = pkgs.stdenvNoCC.mkDerivation {
             pname = "subsmith";
             inherit version;
-            src = subsmithRelease;
+            src = pkgs.fetchurl {
+              inherit (release) url;
+              hash = release.sha256;
+            };
             nativeBuildInputs = [
               pkgs.makeWrapper
               pkgs.patchelf
