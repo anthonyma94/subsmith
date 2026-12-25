@@ -22,6 +22,7 @@ from subsmith.cli.completion import (
     SHELLS,
     bash_script,
     fish_script,
+    parser_spec,
     verb_specs,
     zsh_script,
 )
@@ -38,7 +39,7 @@ REVIEWED_VERBS = {
     "completion",
 }
 REVIEWED_SUBCOMMANDS = {"init", "check", "show", "dir", "status", "install"}
-REVIEWED_PATH_FLAGS = {"--job", "--job-dir", "--home", "--models-dir", "--lock", "--source"}
+REVIEWED_PATH_FLAGS = {"--job", "--job-dir", "--home", "--models-dir"}
 GLOBAL_FLAGS = {option.flag for option in GLOBAL_OPTIONS}
 GLOBAL_PATH_FLAGS = {option.flag for option in GLOBAL_OPTIONS if option.takes_path}
 
@@ -62,6 +63,8 @@ def _walk_parser(parser: argparse.ArgumentParser) -> tuple[set[str], set[str], s
                 options |= sub_options
                 subcommands |= sub_commands
                 paths |= sub_paths
+            continue
+        if action.help == argparse.SUPPRESS:
             continue
         for option in action.option_strings:
             options.add(option)
@@ -217,6 +220,31 @@ def test_each_shell_script_completes_files_for_path_options_and_positionals(
         assert out.count("positional_files=1") == file_positionals
 
 
+def test_parser_spec_omits_actions_hidden_with_argparse_suppress() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--visible", help="an option help shows")
+    parser.add_argument("--hidden", help=argparse.SUPPRESS)
+    parser.add_argument("--hidden-path", type=Path, help=argparse.SUPPRESS)
+
+    spec = parser_spec(parser)
+
+    assert "--visible" in spec.option_names
+    assert "--hidden" not in spec.option_names
+    assert "--hidden-path" not in spec.option_names
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_hidden_argparse_options_are_not_offered_by_completion(
+    shell: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, out, err = invoke(["completion", shell], capsys)
+
+    assert code == 0, err
+    _, _, options, paths = INVENTORIES[shell](out)
+    assert "--lock" not in options
+    assert "--source" not in paths
+
+
 def test_completion_for_an_unknown_shell_exits_two_naming_the_supported_shells(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -268,8 +296,29 @@ def test_bash_completion_script_is_valid_and_answers_verbs_subcommands_and_optio
     assert "option:--overwrite" in completed.stdout
 
 
+def _shell_answers(output: str) -> dict[str, str]:
+    answers: dict[str, str] = {}
+    for line in output.splitlines():
+        label, separator, value = line.partition(":")
+        if separator:
+            answers[label] = value.strip()
+    return answers
+
+
+def _zsh_answers(output: str) -> dict[str, set[str]]:
+    answers: dict[str, set[str]] = {}
+    current = ""
+    for line in output.splitlines():
+        if line.startswith("case:"):
+            current = line.split(":", 1)[1]
+            answers[current] = set()
+        elif current:
+            answers[current].add(line.removeprefix("add:"))
+    return answers
+
+
 @pytest.mark.integration
-def test_fish_completion_script_is_valid_and_answers_verbs_and_subcommands(
+def test_fish_completion_script_is_valid_and_answers_after_a_value_and_a_positional(
     tmp_path: Path,
 ) -> None:
     fish = shutil.which("fish")
@@ -278,6 +327,7 @@ def test_fish_completion_script_is_valid_and_answers_verbs_and_subcommands(
     script = fish_script(verb_specs())
     path = tmp_path / "subsmith-cli.fish"
     path.write_text(script, encoding="utf-8")
+    (tmp_path / "video-a.mp4").write_text("", encoding="utf-8")
 
     syntax = subprocess.run([fish, "-n", str(path)], capture_output=True, text=True, check=False)
     assert syntax.returncode == 0, syntax.stderr
@@ -287,19 +337,34 @@ def test_fish_completion_script_is_valid_and_answers_verbs_and_subcommands(
         f'source "{path}"\n'
         'echo "verb:" (complete -C "subsmith-cli ru")\n'
         'echo "sub:" (complete -C "subsmith-cli settings sh")\n'
-        'echo "models:" (complete -C "subsmith-cli models in")\n',
+        'echo "models:" (complete -C "subsmith-cli models in")\n'
+        'echo "options-after-value:" (complete -C "subsmith-cli run --target ko --ov")\n'
+        'echo "files-after-value:" (complete -C "subsmith-cli run --target ko ")\n'
+        'echo "options-after-positional:" (complete -C "subsmith-cli run a.mp4 --ov")\n'
+        'echo "files-after-positional:" (complete -C "subsmith-cli run a.mp4 ")\n'
+        'echo "inspect-files:" (complete -C "subsmith-cli inspect some-job ")\n',
         encoding="utf-8",
     )
-    completed = subprocess.run([fish, str(probe)], capture_output=True, text=True, check=False)
+    completed = subprocess.run(
+        [fish, str(probe)], capture_output=True, text=True, check=False, cwd=tmp_path
+    )
 
     assert completed.returncode == 0, completed.stderr
-    assert "verb: run\t" in completed.stdout
-    assert "sub: show\t" in completed.stdout
-    assert "models: install\t" in completed.stdout
+    answers = _shell_answers(completed.stdout)
+    assert answers["verb"].startswith("run\t")
+    assert answers["sub"].startswith("show\t")
+    assert answers["models"].startswith("install\t")
+    assert "--overwrite" in answers["options-after-value"]
+    assert "video-a.mp4" in answers["files-after-value"]
+    assert "--overwrite" in answers["options-after-positional"]
+    assert "video-a.mp4" in answers["files-after-positional"]
+    assert "video-a.mp4" in answers["inspect-files"]
 
 
 @pytest.mark.integration
-def test_zsh_completion_script_is_valid_when_zsh_is_installed(tmp_path: Path) -> None:
+def test_zsh_completion_script_is_valid_and_answers_verbs_subcommands_options_and_files(
+    tmp_path: Path,
+) -> None:
     zsh = shutil.which("zsh")
     if zsh is None:
         pytest.skip("zsh is not installed")
@@ -308,5 +373,46 @@ def test_zsh_completion_script_is_valid_when_zsh_is_installed(tmp_path: Path) ->
     path.write_text(script, encoding="utf-8")
 
     syntax = subprocess.run([zsh, "-n", str(path)], capture_output=True, text=True, check=False)
-
     assert syntax.returncode == 0, syntax.stderr
+
+    probe = tmp_path / "probe.zsh"
+    probe.write_text(
+        "compdef() { : }\n"
+        "compadd() {\n"
+        "    local after_separator=0 arg\n"
+        '    for arg in "$@"; do\n'
+        '        if (( after_separator )); then print -r -- "add:$arg"; continue; fi\n'
+        "        [[ $arg == -- ]] && after_separator=1\n"
+        "    done\n"
+        "}\n"
+        "compset() { : }\n"
+        "_files() { print -r -- files; }\n"
+        f'source "{path}"\n'
+        'print -r -- "case:verbs"\n'
+        "words=(subsmith-cli ru); CURRENT=2; _subsmith_cli_complete\n"
+        'print -r -- "case:subcommands"\n'
+        "words=(subsmith-cli settings sh); CURRENT=3; _subsmith_cli_complete\n"
+        'print -r -- "case:run-options"\n'
+        "words=(subsmith-cli run --ov); CURRENT=3; _subsmith_cli_complete\n"
+        'print -r -- "case:options-after-value"\n'
+        "words=(subsmith-cli run --target ko --ov); CURRENT=5; _subsmith_cli_complete\n"
+        'print -r -- "case:path-value"\n'
+        "words=(subsmith-cli run --job tmp); CURRENT=4; _subsmith_cli_complete\n"
+        'print -r -- "case:positional-file"\n'
+        "words=(subsmith-cli run a.mp4); CURRENT=3; _subsmith_cli_complete\n"
+        'print -r -- "case:models-status-options"\n'
+        "words=(subsmith-cli models status --); CURRENT=4; _subsmith_cli_complete\n",
+        encoding="utf-8",
+    )
+    completed = subprocess.run([zsh, "-f", str(probe)], capture_output=True, text=True, check=False)
+
+    assert completed.returncode == 0, completed.stderr
+    answers = _zsh_answers(completed.stdout)
+    assert {"run", "--verbose", "--home"} <= answers["verbs"]
+    assert {"init", "check", "show"} <= answers["subcommands"]
+    assert "--overwrite" in answers["run-options"]
+    assert "--overwrite" in answers["options-after-value"]
+    assert "files" in answers["path-value"]
+    assert "files" in answers["positional-file"]
+    assert "--models-dir" in answers["models-status-options"]
+    assert "--lock" not in answers["models-status-options"]

@@ -112,6 +112,8 @@ def parser_spec(parser: argparse.ArgumentParser) -> ParserSpec:
                     SubcommandSpec(name, summaries.get(name, ""), parser_spec(subparser))
                 )
             continue
+        if action.help == argparse.SUPPRESS:
+            continue
         summary = _help_text(action.help)
         if action.option_strings:
             takes_value = action.nargs != 0
@@ -575,12 +577,16 @@ def _fish_string(text: str) -> str:
 
 
 def _fish_condition(verb: str, sub: str | None) -> str:
+    """The verb's own rules, or one subcommand's rules, apply while that word is the verb."""
     condition = f"__subs_cli_verb_is {verb}"
-    if sub is None:
-        condition += "; and __subs_cli_no_sub"
-    else:
+    if sub is not None:
         condition += f"; and __subs_cli_sub_is {sub}"
     return condition
+
+
+def _fish_parent_condition(verb: str) -> str:
+    """A parent option or subcommand name of a verb with subcommands, before one is typed."""
+    return f"__subs_cli_verb_is {verb}; and __subs_cli_no_sub"
 
 
 def _fish_line(condition: str, flag_text: str, summary: str) -> str:
@@ -704,13 +710,14 @@ def fish_script(verbs: Sequence[VerbSpec]) -> str:
         condition = _fish_condition(verb.name, None) if not parser.subcommands else None
         lines.append(f"# {verb.name}")
         if parser.subcommands:
+            parent_condition = _fish_parent_condition(verb.name)
             for option in parser.options:
-                lines.append(_fish_option_line(_fish_condition(verb.name, None), option))
+                lines.append(_fish_option_line(parent_condition, option))
             for subcommand in parser.subcommands:
                 sub_condition = _fish_condition(verb.name, subcommand.name)
                 lines.append(
                     f"complete -c subsmith-cli "
-                    f"-n '{_fish_condition(verb.name, None)}' "
+                    f"-n '{parent_condition}' "
                     f"-a {subcommand.name} "
                     f"-d {_fish_string(subcommand.summary)}"
                 )

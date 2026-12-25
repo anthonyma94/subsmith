@@ -127,7 +127,8 @@ Where: `src/subsmith/languages/profile.py`, `src/subsmith/languages/profiles/__i
 The CLI verb that prints a shell completion script for bash, zsh or fish:
 `subsmith-cli completion bash` writes a self-contained script that completes the verbs,
 each verb's options and the `settings` and `models` subcommands, and completes file paths
-for positional arguments and the path options the parsers declare. The verb list comes
+for positional arguments and the path options the parsers show in their help; an option a
+parser hides from its help is not offered. The verb list comes
 from the command table and the flags come from each verb's own argparse parser, so the
 script cannot drift from the command line. An unknown shell exits 2 naming bash, zsh and
 fish.

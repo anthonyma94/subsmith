@@ -98,15 +98,15 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
-      - name: install ffmpeg for the child-process tests
+      - name: install ffmpeg, zsh and fish for the child-process and completion tests
         timeout-minutes: 25
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
           apt_opts=(-o Acquire::Retries=5 -o Acquire::http::Timeout=30)
           sudo apt-get update "${apt_opts[@]}"
-          sudo apt-get install -y --no-install-recommends "${apt_opts[@]}" ffmpeg
-          dpkg-query -W ffmpeg
+          sudo apt-get install -y --no-install-recommends "${apt_opts[@]}" ffmpeg zsh fish
+          dpkg-query -W ffmpeg zsh fish
       - name: install dev tools and the project
         shell: bash
         run: uv sync --frozen --python 3.14 --extra dev
