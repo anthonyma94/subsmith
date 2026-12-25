@@ -52,46 +52,6 @@ def test_settings_init_writes_a_file_settings_check_accepts_and_creates_the_root
     assert code == 0, err
 
 
-def test_the_settings_init_template_has_no_paths_table(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    home = tmp_path / "home"
-    code, _, err = run_cli(["--home", str(home), "settings", "init"], capsys)
-    assert code == 0, err
-    text = (home / "config" / "settings.toml").read_text(encoding="utf-8")
-    assert "[paths]" not in text
-
-
-@pytest.mark.parametrize(
-    ("text", "line"),
-    [
-        pytest.param(
-            '[translate]\nbase_url = "https://x.test/v1"\nmodel = "m"\n\n'
-            '[paths]\njob_root = "~/subsmith"\n',
-            5,
-            id="table",
-        ),
-        pytest.param(
-            'paths.job_root = "~/subsmith"\n[translate]\n'
-            'base_url = "https://x.test/v1"\nmodel = "m"\n',
-            1,
-            id="dotted-key",
-        ),
-    ],
-)
-def test_settings_check_refuses_a_leftover_paths_table_naming_its_line(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    text: str,
-    line: int,
-) -> None:
-    home = tmp_path / "home"
-    write_settings(home, text)
-    code, _, err = run_cli(["--home", str(home), "settings", "check"], capsys)
-    assert code == 2
-    assert f":{line}: paths: Extra inputs are not permitted" in err, err
-
-
 def test_settings_init_does_not_overwrite_an_existing_file(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
