@@ -248,13 +248,17 @@ Where: `src/subsmith/pipeline/interpretation.py` (`DroppedSpan`, `interpret_runs
 ## event stream
 
 The lines a run writes on stdout as its steps and deliverables complete: a progress line per
-finished step (and, when piped, throttled running lines) in the `subsmith-cli: <stage>: ...`
-shape, and `wrote <path>` per deliverable. Under `--json` stdout holds one JSON object per
-line and the human rendering moves to stderr, so stdout is nothing but parseable objects;
-a stage event carries `stage`, `status`, `step`, `total`, `fraction` and `eta_ms`, plus
-`target` for a per-target stage.
+finished step (and, when piped, throttled running lines and a line at each phase change) in
+the `subsmith-cli: <step>/<total> <caption>: ...` shape, and `wrote <path>` per deliverable.
+Under `--json` stdout holds one JSON object per line and the human rendering moves to
+stderr, so stdout is nothing but parseable objects; a stage event carries `stage`,
+`stage_id`, `pass`, `caption`, `phase`, `status`, `step`, `total`, `fraction`, `eta_ms` and
+`elapsed_ms`, plus `target` for a per-target step. `stage` keeps the legacy plan label
+(`transcribe 1/2` for the two passes, the step id otherwise), `stage_id` is the step spec's
+machine id, `pass` is the recognition pass or null, and `phase` is the phase's human label
+or null.
 
-Where: `src/subsmith/cli/progress.py` (`ProgressView`, `event_payload`),
+Where: `src/subsmith/cli/progress.py` (`ProgressView`, `event_payload`, `spec_for`),
 `src/subsmith/cli/run.py` (`_Events`, `_stage_printer`)
 
 ## execution provider
@@ -534,6 +538,20 @@ for the mismatch: `pass_disagreements` stays empty.
 
 Where: `src/subsmith/pipeline/run.py` (`merge_passes`), `src/subsmith/pipeline/types.py`
 
+## prelude
+
+The one line shown before step 1 for startup work that is not a counted step:
+`subsmith-cli: preparing the run: <phase>`. Its phases are `checking the device`, which
+covers device resolution and any CUDA runtime wheel download and names the wheel with its
+percent and ETA while it downloads, and `loading on-screen models` while the on-screen
+recognisers are resolved. The prelude line is ended before anything else writes to the same
+stream: a terminal prelude closes its rewritten line with a newline before the on-screen
+model notices print, and the prelude is closed before the first step line. The on-screen
+model notices use the `reading on-screen text` caption.
+
+Where: `src/subsmith/cli/progress.py` (`Prelude`, `render_prelude_line`),
+`src/subsmith/cli/run.py` (`_execute`)
+
 ## probe
 
 The ffprobe reading of the source container: its streams, its duration and its start offset.
@@ -561,18 +579,23 @@ Where: `src/subsmith/pipeline/ingest.py`, `src/subsmith/pipeline/types.py` (`Pro
 
 ## progress
 
-The per-run view over the plan of steps: probe, extract, transcribe 1/2, glossary,
-transcribe 2/2, onscreen (the fixed head), then translate, fit and write once per target.
-Each step reports `step/total`, fraction, elapsed and an ETA from its own measured rate
-(`estimating` until a sample exists). Its sources are transcription segment ends against
-the media duration (both passes), on-screen frames against the sample count, translation
-chunks against the planned count and model download bytes against the file's size; probe,
-extract, fit and write are fast, and the single-call glossary step is indeterminate. A
-terminal gets one line rewritten with `\r`; piped stdout and `--json` get a line per
-finished step or on a throttle.
+The per-run view over the plan of steps: nine step specs (probe, extract, transcribe pass 1,
+glossary, transcribe pass 2, onscreen, then translate, fit and write once per target), each
+one `StepSpec` carrying its machine id, its 3 to 5 word caption, its phases and its optional
+pass index. Human lines read `subsmith-cli: <step>/<total> <caption>: ...`; a named phase
+puts its label before the percent (`downloading model`, `loading model` and `recognizing` on
+the transcribe steps). Each phase reports its own fraction and an ETA from its own observed
+rate over the last 20 seconds (or all samples when the phase is shorter), reads `estimating`
+until two samples span at least one second, and resets the line at a phase change; a percent
+never falls inside one phase. Its sources are model download bytes written to disk against
+the combined size of the whisper files (one byte bar per fetch, each byte counted once),
+recognition segment ends against the media duration, on-screen frames against the sample
+count and translation chunks against the planned count; probe, extract, fit and write are
+fast, and the single-call glossary step is indeterminate. A terminal gets one line rewritten
+with `\r`; piped stdout and `--json` get a line per finished step, phase change or throttle.
 
-Where: `src/subsmith/cli/progress.py` (`Progress`, `ProgressView`),
-`src/subsmith/cli/run.py` (`_execute`)
+Where: `src/subsmith/cli/progress.py` (`StepSpec`, `PhaseSpec`, `Progress`, `ProgressView`),
+`src/subsmith/cli/run.py` (`_execute`), `src/subsmith/models.py` (`_progress_meter`)
 
 ## provider refusal
 

@@ -627,7 +627,7 @@ def test_fetch_whisper_returns_the_path_the_library_downloaded(
     assert seen == ["small"]
 
 
-def test_fetch_whisper_reports_download_bytes_from_the_snapshot_meter(
+def test_fetch_whisper_meter_aggregates_all_files_bytes_against_their_combined_total(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     seen: list[tuple[str, int, int]] = []
@@ -635,13 +635,19 @@ def test_fetch_whisper_reports_download_bytes_from_the_snapshot_meter(
     def snapshot(repo_id: str, *, allow_patterns: list[str], tqdm_class: Any) -> str:
         assert repo_id == "Systran/faster-whisper-tiny"
         assert "model.bin" in allow_patterns
-        bar = tqdm_class(desc="model.bin", total=1000, initial=0, unit="B", unit_scale=True)
-        bar.update(250)
-        bar.update(250)
+        weights = tqdm_class(desc="model.bin", total=400, initial=0, unit="B", unit_scale=True)
+        tokenizer = tqdm_class(
+            desc="tokenizer.json", total=600, initial=0, unit="B", unit_scale=True
+        )
         # The outer file counter is counted in files, not bytes, and is ignored.
-        outer = tqdm_class(desc="Fetching 4 files", total=4, initial=0, unit="it")
+        outer = tqdm_class(desc="Fetching 5 files", total=5, initial=0, unit="it")
         outer.update(1)
-        bar.close()
+        weights.update(100)
+        tokenizer.update(300)
+        weights.update(300)
+        tokenizer.update(300)
+        weights.close()
+        tokenizer.close()
         return str(tmp_path / "snapshot")
 
     monkeypatch.setattr(subsmith.models, "configure_model_cache", lambda paths: paths.model_cache)
@@ -653,7 +659,15 @@ def test_fetch_whisper_reports_download_bytes_from_the_snapshot_meter(
     )
 
     assert location == tmp_path / "snapshot"
-    assert seen == [("model.bin", 250, 1000), ("model.bin", 500, 1000)]
+    # Every update covers both files against their combined size; the percent never
+    # restarts when the next file opens and only rises.
+    assert [(done, total) for _name, done, total in seen] == [
+        (100, 1000),
+        (400, 1000),
+        (700, 1000),
+        (1000, 1000),
+    ]
+    assert {name for name, _done, _total in seen} == {subsmith.models.WHISPER_PROGRESS_NAME}
 
 
 def test_the_download_meter_survives_the_hub_xet_rate_postfix_path(
@@ -730,10 +744,57 @@ def test_the_download_meter_survives_the_hub_xet_rate_postfix_path(
     )
 
     assert location == tmp_path / "snapshot"
+    # Both Hub byte bars cover the same 1000-byte file, and the Xet reporter routes the
+    # 500 transfer bytes through the reconstruction bar. The meter counts the written
+    # bytes once against the file size: no doubled total, and the transfer bytes are not
+    # added on top of them.
+    assert seen == [(subsmith.models.WHISPER_PROGRESS_NAME, 400, 1000)]
+
+
+def test_the_download_meter_reports_the_combined_size_when_the_hub_opens_two_byte_bars(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """snapshot_download opens a transfer bar and a reconstruction bar over the same files.
+
+    Each bar adds every file's size to its own total, and the network bar runs ahead of the
+    bytes written to disk. The meter follows the bytes written: the total is the combined
+    file size once, not twice it, and the progress never exceeds the reconstruction count.
+    """
+    seen: list[tuple[str, int, int]] = []
+
+    def snapshot(repo_id: str, *, allow_patterns: list[str], tqdm_class: Any) -> str:
+        del repo_id, allow_patterns
+        transfer = tqdm_class(
+            desc="Downloading bytes", total=2000, initial=0, unit="B", unit_scale=True
+        )
+        reconstruct = tqdm_class(
+            desc="Reconstructing (incomplete total...)",
+            total=2000,
+            initial=0,
+            unit="B",
+            unit_scale=True,
+        )
+        # The network bar runs ahead: 900 bytes received while 400 were written to disk.
+        transfer.update(900)
+        reconstruct.update(400)
+        transfer.update(400)
+        reconstruct.update(400)
+        return str(tmp_path / "snapshot")
+
+    monkeypatch.setattr(subsmith.models, "configure_model_cache", lambda paths: paths.model_cache)
+
+    location = subsmith.models.fetch_whisper(
+        "Systran/faster-whisper-tiny",
+        progress=lambda name, done, total: seen.append((name, done, total)),
+        snapshot=snapshot,
+    )
+
+    assert location == tmp_path / "snapshot"
     assert seen == [
-        ("Reconstructing (incomplete total...)", 400, 1000),
-        ("Reconstructing (incomplete total...)", 900, 1000),
+        (subsmith.models.WHISPER_PROGRESS_NAME, 400, 2000),
+        (subsmith.models.WHISPER_PROGRESS_NAME, 800, 2000),
     ]
+    assert all(total == 2000 for _name, _done, total in seen)
 
 
 # --- the invariant the refactor exists for --------------------------------------------

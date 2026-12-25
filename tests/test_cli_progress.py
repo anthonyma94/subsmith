@@ -1,10 +1,9 @@
-"""The CLI's progress view, log levels and top-level help page.
+"""The CLI's progress view, prelude, log levels and top-level help page.
 
 The model tests use a fake clock so an ETA is an exact number, not a race. The view tests
 assert what a terminal sees (one line rewritten with `\\r`), what a pipe sees (one line per
-finished step plus throttled running lines, never `\\r`) and what `--json` carries. The
-verbosity tests prove the third-party switches are set at the default level and restored
-under `--verbose`.
+finished step, phase change or throttle, never `\\r`) and what `--json` carries. The
+caption and spec tests hold every `StepSpec` to the plain-caption and known-phase rules.
 """
 
 from __future__ import annotations
@@ -21,6 +20,14 @@ from subsmith.cli import log, main
 from subsmith.cli.help import VERBS, help_text
 from subsmith.cli.log import Verbosity, configure_third_party
 from subsmith.cli.progress import (
+    PRELUDE_DEVICE,
+    PRELUDE_ONSCREEN,
+    PROGRESS_UNITS,
+    STEP_SPECS,
+    TRANSCRIBE_PASS_ONE,
+    TRANSCRIBE_PASS_TWO,
+    PhaseSpec,
+    Prelude,
     Progress,
     ProgressView,
     Snapshot,
@@ -28,7 +35,9 @@ from subsmith.cli.progress import (
     build_plan,
     event_payload,
     render_line,
+    spec_for,
 )
+from subsmith.pipeline.run import STAGES
 
 
 class FakeClock:
@@ -48,90 +57,226 @@ def one_target_plan(*, onscreen: bool = False) -> tuple[Step, ...]:
     return build_plan([("en", True)], onscreen=onscreen)
 
 
-# --- the plan ---------------------------------------------------------------------------
-
-
 def test_the_plan_is_the_fixed_head_then_translate_fit_write_per_target() -> None:
     plan = build_plan([("en", True), ("de", True), ("ko", False)], onscreen=True)
 
-    assert [step.label for step in plan] == [
-        "probe",
-        "extract",
-        "transcribe 1/2",
-        "glossary",
-        "transcribe 2/2",
-        "onscreen",
-        "translate en",
-        "fit en",
-        "write en",
-        "translate de",
-        "fit de",
-        "write de",
-        "fit ko",
-        "write ko",
+    assert [step.caption for step in plan] == [
+        "checking video streams",
+        "extracting the audio",
+        "transcribing the speech",
+        "picking key terms",
+        "rechecking with key terms",
+        "reading on-screen text",
+        "translating the subtitles",
+        "fitting subtitle timing",
+        "writing subtitle files",
+        "translating the subtitles",
+        "fitting subtitle timing",
+        "writing subtitle files",
+        "fitting subtitle timing",
+        "writing subtitle files",
     ]
-    assert [step.stage for step in one_target_plan(onscreen=False)] == [
+    assert [step.spec.id for step in plan] == [
         "probe",
         "extract",
-        "transcribe 1/2",
+        "transcribe",
         "glossary",
-        "transcribe 2/2",
+        "transcribe",
+        "onscreen",
         "translate",
         "fit",
         "write",
+        "translate",
+        "fit",
+        "write",
+        "fit",
+        "write",
+    ]
+    assert [step.spec.pass_index for step in plan if step.spec.id == "transcribe"] == [1, 2]
+    assert [(step.spec.id, step.target) for step in plan[-8:]] == [
+        ("translate", "en"),
+        ("fit", "en"),
+        ("write", "en"),
+        ("translate", "de"),
+        ("fit", "de"),
+        ("write", "de"),
+        ("fit", "ko"),
+        ("write", "ko"),
+    ]
+    assert [step.label for step in one_target_plan(onscreen=False)] == [
+        "probe",
+        "extract",
+        "transcribe 1/2",
+        "glossary",
+        "transcribe 2/2",
+        "translate en",
+        "fit en",
+        "write en",
     ]
 
 
-# --- the ETA ----------------------------------------------------------------------------
+def test_every_caption_is_three_to_five_plain_words_and_every_phase_is_known() -> None:
+    jargon = {"probe", "extract", "glossary", "onscreen", "translate", "fit", "write"}
+    for spec in STEP_SPECS:
+        words = spec.caption.split()
+        assert 3 <= len(words) <= 5, spec
+        assert spec.caption not in jargon, spec
+        assert "/" not in spec.caption, spec
+        for phase in spec.phases:
+            assert phase.label.strip(), phase
+            assert phase.unit is None or phase.unit in PROGRESS_UNITS, phase
+    transcribe = [spec for spec in STEP_SPECS if spec.id == "transcribe"]
+    assert [(spec.pass_index, spec.caption) for spec in transcribe] == [
+        (1, "transcribing the speech"),
+        (2, "rechecking with key terms"),
+    ]
+    assert [(phase.id, phase.label, phase.unit) for phase in transcribe[0].phases] == [
+        ("downloading", "downloading model", "bytes"),
+        ("loading", "loading model", None),
+        ("recognizing", "recognizing", "duration_ms"),
+    ]
 
 
-def test_eta_is_estimating_until_a_sample_then_follows_that_steps_rate() -> None:
+def test_every_stage_the_pipeline_reports_maps_to_a_defined_spec() -> None:
+    passes = 0
+    for stage in STAGES:
+        if stage == "transcribe":
+            passes += 1
+            spec = spec_for(stage, passes)
+        else:
+            spec = spec_for(stage)
+        assert spec is not None, stage
+        assert spec.id == stage
+    assert {spec.id for spec in STEP_SPECS} <= set(STAGES)
+    assert spec_for("transcribe") is None
+    assert spec_for("transcribe", 3) is None
+    assert spec_for("nonsense") is None
+
+
+def test_a_transcribe_step_reports_its_phases_in_order_with_their_own_label_and_eta() -> None:
     clock = FakeClock()
     progress = Progress(one_target_plan(), clock=clock)
     progress.advance("probe")
     progress.advance("extract")
     clock.advance(1.0)
 
-    waiting = progress.update("transcribe 1/2", 0, 1000)
-    assert waiting is not None
-    assert (waiting.fraction, waiting.eta_ms) == (0.0, None)
+    downloading = progress.update("transcribe", 0, 1000, pass_index=1, phase="downloading")
+    assert downloading is not None and downloading.phase is not None
+    assert (downloading.phase.label, downloading.fraction, downloading.eta_ms) == (
+        "downloading model",
+        0.0,
+        None,
+    )
+    clock.advance(2.0)
+    halfway = progress.update("transcribe", 500, 1000, pass_index=1, phase="downloading")
+    assert halfway is not None
+    # 0.5 of the download took 2 s over two samples, so the remaining 0.5 takes 2 s.
+    assert (halfway.fraction, halfway.eta_ms) == (0.5, 2_000)
 
-    clock.advance(4.0)
-    first_sample = progress.update("transcribe 1/2", 250, 1000)
-    assert first_sample is not None
-    assert first_sample.fraction == 0.25
-    assert first_sample.eta_ms == 15_000
+    clock.advance(1.0)
+    loading = progress.update("transcribe", 0, 0, pass_index=1, phase="loading")
+    assert loading is not None and loading.phase is not None
+    # The finished download never stays on screen at 100% while the model loads.
+    assert (loading.phase.label, loading.fraction, loading.eta_ms) == ("loading model", None, None)
+    assert (
+        render_line(loading)
+        == "subsmith-cli: 3/8 transcribing the speech: loading model estimating 4s"
+    )
 
+    clock.advance(3.0)
+    recognizing = progress.update("transcribe", 1000, 4000, pass_index=1, phase="recognizing")
+    assert recognizing is not None and recognizing.phase is not None
+    assert (recognizing.phase.label, recognizing.fraction, recognizing.eta_ms) == (
+        "recognizing",
+        0.25,
+        None,
+    )
+    assert (
+        render_line(recognizing)
+        == "subsmith-cli: 3/8 transcribing the speech: recognizing 25% estimating 7s"
+    )
+
+
+def test_a_drop_inside_one_phase_never_shows_falling_and_a_phase_change_resets() -> None:
+    clock = FakeClock()
+    progress = Progress(one_target_plan(), clock=clock)
+    progress.advance("probe")
+    progress.advance("extract")
+    clock.advance(1.0)
+    progress.update("transcribe", 800, 1000, pass_index=1, phase="downloading")
+    clock.advance(1.0)
+    clamped = progress.update("transcribe", 100, 1000, pass_index=1, phase="downloading")
+    assert clamped is not None
+    # Same phase: the drop heuristic is gone and the displayed percent never falls.
+    assert clamped.fraction == 0.8
+
+    loading = progress.update("transcribe", 0, 0, pass_index=1, phase="loading")
+    assert loading is not None
+    assert "100%" not in render_line(loading)
+    assert "loading model" in render_line(loading)
+    assert "estimating" in render_line(loading)
+
+
+def test_a_phases_eta_reads_estimating_until_two_samples_then_uses_the_recent_window() -> None:
+    clock = FakeClock()
+    progress = Progress(one_target_plan(), clock=clock)
+    progress.advance("probe")
+    progress.advance("extract")
     clock.advance(5.0)
-    later = progress.update("transcribe 1/2", 500, 1000)
-    assert later is not None
-    # 0.5 of the step took 10 s of measured time, so the remaining 0.5 takes 10 s.
-    assert later.eta_ms == 10_000
 
-    finished = progress.advance("transcribe 1/2")
-    assert finished is not None
-    assert (finished.fraction, finished.eta_ms, finished.done) == (1.0, 0, True)
+    first = progress.update("transcribe", 0, 1000, pass_index=1, phase="recognizing")
+    assert first is not None
+    assert (first.fraction, first.eta_ms) == (0.0, None)
+    assert "estimating" in render_line(first)
+
+    clock.advance(1.0)
+    second = progress.update("transcribe", 100, 1000, pass_index=1, phase="recognizing")
+    assert second is not None
+    # 0.1 gained in 1 s, so the remaining 0.9 takes 9 s.
+    assert second.eta_ms == 9_000
+
+    clock.advance(1.0)
+    third = progress.update("transcribe", 200, 1000, pass_index=1, phase="recognizing")
+    assert third is not None
+    # 0.2 gained over 2 s: the rate is from the window's first and last sample.
+    assert third.eta_ms == 8_000
+
+    # A 30 s pause ages every earlier sample out of the 20 s window, so one sample is left
+    # and the line reads estimating again until a second one arrives.
+    clock.advance(30.0)
+    stale = progress.update("transcribe", 300, 1000, pass_index=1, phase="recognizing")
+    assert stale is not None
+    assert stale.eta_ms is None
+    assert "estimating" in render_line(stale)
+
+    clock.advance(2.0)
+    fresh = progress.update("transcribe", 400, 1000, pass_index=1, phase="recognizing")
+    assert fresh is not None
+    # 0.1 gained in 2 s, so the remaining 0.6 takes 12 s.
+    assert fresh.eta_ms == 12_000
 
 
-def test_a_fraction_drop_starts_a_new_phase_and_recomputes_the_eta() -> None:
+def test_two_samples_milliseconds_apart_still_read_estimating() -> None:
     clock = FakeClock()
     progress = Progress(one_target_plan(), clock=clock)
     progress.advance("probe")
     progress.advance("extract")
-    clock.advance(10.0)
-    progress.update("transcribe 1/2", 800, 1000)
+    clock.advance(5.0)
+    progress.update("transcribe", 1000, 100_000, pass_index=1, phase="recognizing")
+    clock.advance(0.003)
+    burst = progress.update("transcribe", 2000, 100_000, pass_index=1, phase="recognizing")
+    assert burst is not None
+    assert burst.fraction == 0.02
+    assert burst.eta_ms is None
+    assert "estimating" in render_line(burst)
 
-    clock.advance(1.0)
-    reset = progress.update("transcribe 1/2", 100, 1000)
-    assert reset is not None
-    assert reset.fraction == 0.1
-    assert reset.eta_ms is None
 
-    clock.advance(1.0)
-    grown = progress.update("transcribe 1/2", 200, 1000)
-    assert grown is not None
-    # After the reset the phase gained 0.1 in 1 s, so the remaining 0.8 takes 8 s.
-    assert grown.eta_ms == 8_000
+def test_an_undefined_stage_or_phase_is_not_shown() -> None:
+    clock = FakeClock()
+    progress = Progress(one_target_plan(), clock=clock)
+    assert progress.update("nonsense", 1, 2) is None
+    assert progress.update("transcribe", 1, 2, pass_index=1, phase="nonsense") is None
+    assert progress.update("transcribe", 1, 2, pass_index=3, phase="recognizing") is None
 
 
 def test_an_indeterminate_step_has_no_fraction_and_no_eta() -> None:
@@ -139,18 +284,15 @@ def test_an_indeterminate_step_has_no_fraction_and_no_eta() -> None:
     progress = Progress(one_target_plan(), clock=clock)
     progress.advance("probe")
     progress.advance("extract")
-    progress.advance("transcribe 1/2")
+    progress.advance("transcribe")
 
     glossary = progress.snapshot()
     assert glossary is not None
-    assert (glossary.stage, glossary.fraction, glossary.eta_ms) == ("glossary", None, None)
-    assert render_line(glossary).endswith("glossary: 4/8 estimating 0s")
+    assert (glossary.stage_id, glossary.fraction, glossary.eta_ms) == ("glossary", None, None)
+    assert render_line(glossary) == "subsmith-cli: 4/8 picking key terms: estimating 0s"
 
 
-# --- the view ---------------------------------------------------------------------------
-
-
-def test_the_piped_view_emits_one_line_per_finished_step_and_throttles_progress() -> None:
+def test_the_piped_view_prints_one_caption_line_per_finished_step_and_phase_change() -> None:
     clock = FakeClock()
     progress = Progress(one_target_plan(), clock=clock)
     out = io.StringIO()
@@ -160,15 +302,34 @@ def test_the_piped_view_emits_one_line_per_finished_step_and_throttles_progress(
 
     view.advance("probe")
     view.advance("extract")
-    clock.advance(1.0)
-    view.update("transcribe 1/2", 100, 1000)
-    assert out.getvalue().splitlines()[-1] == "subsmith-cli: extract: 2/8 100% 0s"
+    assert out.getvalue().splitlines() == [
+        "subsmith-cli: 1/8 checking video streams: 100% 0s",
+        "subsmith-cli: 2/8 extracting the audio: 100% 0s",
+    ]
+
+    clock.advance(3.0)
+    first = view.update("transcribe", 250, 1000, pass_index=1, phase="downloading")
+    assert first is not None
+    assert out.getvalue().splitlines()[-1] == (
+        "subsmith-cli: 3/8 transcribing the speech: downloading model 25% estimating 3s"
+    )
 
     clock.advance(1.0)
-    view.update("transcribe 1/2", 200, 1000)
-    lines = out.getvalue().splitlines()
-    assert len(lines) == 3
-    assert lines[-1] == "subsmith-cli: transcribe 1/2: 3/8 20% eta 8s"
+    view.update("transcribe", 500, 1000, pass_index=1, phase="downloading")
+    # Inside the 2 s pipe throttle and the same phase: no new line.
+    assert len(out.getvalue().splitlines()) == 3
+
+    clock.advance(1.0)
+    view.update("transcribe", 0, 0, pass_index=1, phase="loading")
+    assert out.getvalue().splitlines()[-1] == (
+        "subsmith-cli: 3/8 transcribing the speech: loading model estimating 5s"
+    )
+
+    clock.advance(1.0)
+    view.update("transcribe", 1000, 4000, pass_index=1, phase="recognizing")
+    assert out.getvalue().splitlines()[-1] == (
+        "subsmith-cli: 3/8 transcribing the speech: recognizing 25% estimating 6s"
+    )
     assert "\r" not in out.getvalue()
 
 
@@ -178,12 +339,12 @@ def test_the_terminal_view_rewrites_one_line_with_carriage_returns() -> None:
     out = io.StringIO()
     view = ProgressView(progress, human_stream=out, clock=clock, terminal=True, ticker=False)
     view.start()
-    assert out.getvalue().startswith("\rsubsmith-cli: probe: 1/8 estimating")
+    assert out.getvalue().startswith("\rsubsmith-cli: 1/8 checking video streams: estimating 0s")
     assert "\n" not in out.getvalue()
 
     clock.advance(1.5)
     view.advance("probe")
-    assert "\rsubsmith-cli: probe: 1/8 100% 2s" in out.getvalue()
+    assert "\rsubsmith-cli: 1/8 checking video streams: 100% 2s" in out.getvalue()
     assert out.getvalue().endswith("\n")
     view.close()
     assert out.getvalue().endswith("\n")
@@ -212,11 +373,11 @@ def test_verbose_timing_starts_on_a_new_line_after_the_finished_terminal_step(
     view.close()
 
     lines = shared.getvalue().split("\n")
-    assert "subsmith-cli: probe: 1/8 100% 2s" in lines[0]
-    assert lines[1] == "subsmith-cli: step 1/8 probe: 1.50s"
+    assert "subsmith-cli: 1/8 checking video streams: 100% 2s" in lines[0]
+    assert lines[1] == "subsmith-cli: step 1/8 checking video streams: 1.50s"
 
 
-def test_json_events_carry_stage_step_total_fraction_and_eta() -> None:
+def test_json_events_keep_the_old_fields_and_add_caption_phase_stage_id_and_pass() -> None:
     clock = FakeClock()
     progress = Progress(one_target_plan(), clock=clock)
     events: list[dict[str, Any]] = []
@@ -231,22 +392,163 @@ def test_json_events_carry_stage_step_total_fraction_and_eta() -> None:
     view.advance("probe")
     view.advance("extract")
     clock.advance(2.0)
-    view.update("transcribe 1/2", 250, 1000)
+    view.update("transcribe", 250, 1000, pass_index=1, phase="recognizing")
 
     running = events[-1]
-    assert running["event"] == "stage"
-    assert (running["stage"], running["status"], running["step"], running["total"]) == (
-        "transcribe 1/2",
-        "running",
-        3,
-        8,
-    )
-    assert (running["fraction"], running["eta_ms"]) == (0.25, 6000)
+    assert running == {
+        "event": "stage",
+        "stage": "transcribe 1/2",
+        "stage_id": "transcribe",
+        "pass": 1,
+        "caption": "transcribing the speech",
+        "phase": "recognizing",
+        "status": "running",
+        "step": 3,
+        "total": 8,
+        "fraction": 0.25,
+        "eta_ms": None,
+        "elapsed_ms": 2_000,
+    }
 
-    done = view.advance("transcribe 1/2")
+    done = view.advance("transcribe")
     assert done is not None
     final = events[-1]
     assert (final["status"], final["fraction"], final["eta_ms"]) == ("ok", 1.0, 0)
+    assert (final["stage"], final["stage_id"], final["pass"]) == ("transcribe 1/2", "transcribe", 1)
+    assert final["caption"] == "transcribing the speech"
+
+    view.advance("glossary")
+    glossary = events[-1]
+    assert (glossary["stage"], glossary["stage_id"], glossary["pass"], glossary["phase"]) == (
+        "glossary",
+        "glossary",
+        None,
+        None,
+    )
+    assert glossary["caption"] == "picking key terms"
+
+
+def test_a_step_payload_and_line_name_the_caption_phase_count_percent_and_estimate() -> None:
+    snapshot = Snapshot(
+        step=3,
+        total=9,
+        spec=TRANSCRIBE_PASS_ONE,
+        phase=PhaseSpec("downloading", "downloading model", "bytes"),
+        fraction=0.45,
+        eta_ms=12_000,
+        elapsed_ms=8_000,
+    )
+
+    assert render_line(snapshot) == (
+        "subsmith-cli: 3/9 transcribing the speech: downloading model 45% eta 12s"
+    )
+    assert event_payload(snapshot) == {
+        "event": "stage",
+        "stage": "transcribe 1/2",
+        "stage_id": "transcribe",
+        "pass": 1,
+        "caption": "transcribing the speech",
+        "phase": "downloading model",
+        "status": "running",
+        "step": 3,
+        "total": 9,
+        "fraction": 0.45,
+        "eta_ms": 12_000,
+        "elapsed_ms": 8_000,
+    }
+    assert TRANSCRIBE_PASS_TWO.caption == "rechecking with key terms"
+
+
+def test_the_prelude_line_names_each_startup_phase_with_wheel_percent_and_eta() -> None:
+    clock = FakeClock()
+    out = io.StringIO()
+    prelude = Prelude(human_stream=out, clock=clock, piped_interval_s=0.0, ticker=False)
+    prelude.start(PRELUDE_DEVICE)
+    assert out.getvalue().splitlines() == [
+        "subsmith-cli: preparing the run: checking the device 0s"
+    ]
+
+    clock.advance(1.0)
+    prelude.download("cublas-12.whl", 500, 1000)
+    assert out.getvalue().splitlines()[-1] == (
+        "subsmith-cli: preparing the run: checking the device: cublas-12.whl 50% estimating 1s"
+    )
+    clock.advance(1.0)
+    prelude.download("cublas-12.whl", 750, 1000)
+    # 0.25 gained in 1 s, so the remaining 0.25 takes 1 s.
+    assert out.getvalue().splitlines()[-1] == (
+        "subsmith-cli: preparing the run: checking the device: cublas-12.whl 75% eta 1s"
+    )
+
+    clock.advance(1.0)
+    prelude.phase(PRELUDE_ONSCREEN)
+    assert out.getvalue().splitlines()[-1] == (
+        "subsmith-cli: preparing the run: loading on-screen models 3s"
+    )
+    prelude.close()
+    assert all("preparing the run" not in step.caption for step in STEP_SPECS)
+    assert len(build_plan([("en", True)], onscreen=False)) == 8
+
+
+def test_the_first_byte_of_a_new_download_is_written_at_once() -> None:
+    clock = FakeClock()
+    out = io.StringIO()
+    prelude = Prelude(human_stream=out, clock=clock, ticker=False)
+    prelude.start(PRELUDE_DEVICE)
+    clock.advance(0.1)
+    prelude.download("cublas-12.whl", 250, 1000)
+    assert out.getvalue().splitlines()[-1] == (
+        "subsmith-cli: preparing the run: checking the device: cublas-12.whl 25% estimating 0s"
+    )
+
+
+def test_the_prelude_terminal_line_is_rewritten_and_the_quiet_prelude_writes_nothing() -> None:
+    clock = FakeClock()
+    out = io.StringIO()
+    prelude = Prelude(
+        human_stream=out,
+        clock=clock,
+        terminal=True,
+        terminal_interval_s=0.0,
+        ticker=False,
+    )
+    prelude.start(PRELUDE_DEVICE)
+    clock.advance(1.0)
+    prelude.phase(PRELUDE_ONSCREEN)
+    assert out.getvalue().startswith("\rsubsmith-cli: preparing the run: checking the device 0s")
+    assert "\rsubsmith-cli: preparing the run: loading on-screen models 1s" in out.getvalue()
+    prelude.close()
+    assert out.getvalue().endswith("\n")
+
+    silent = io.StringIO()
+    quiet = Prelude(human_stream=silent, enabled=False, ticker=False)
+    quiet.start(PRELUDE_DEVICE)
+    quiet.download("wheel.whl", 1, 2)
+    quiet.phase(PRELUDE_ONSCREEN)
+    quiet.close()
+    assert silent.getvalue() == ""
+
+
+def test_ending_the_prelude_line_puts_the_next_writer_on_a_fresh_terminal_line() -> None:
+    """PR-001: a notice printed after `end_line` cannot land on the rewritten prelude line."""
+    clock = FakeClock()
+    out = io.StringIO()
+    prelude = Prelude(human_stream=out, clock=clock, terminal=True, ticker=False)
+    prelude.start(PRELUDE_DEVICE)
+    clock.advance(1.0)
+    prelude.phase(PRELUDE_ONSCREEN)
+    prelude.end_line()
+    print("subsmith-cli: reading on-screen text: installed rec.onnx", file=out)
+    # Ending an already ended line, and closing afterwards, change nothing.
+    prelude.end_line()
+    prelude.close()
+
+    rendered = out.getvalue()
+    assert rendered.startswith("\rsubsmith-cli: preparing the run: checking the device 0s")
+    assert "\nsubsmith-cli: reading on-screen text: installed rec.onnx\n" in rendered
+    assert "loading on-screen models 1s\n" in rendered
+    assert "1ssubsmith-cli" not in rendered
+    assert rendered.endswith("installed rec.onnx\n")
 
 
 def test_the_quiet_view_emits_nothing() -> None:
@@ -264,34 +566,10 @@ def test_the_quiet_view_emits_nothing() -> None:
     )
     view.start()
     view.advance("probe")
-    view.update("transcribe 1/2", 100, 1000)
+    view.update("transcribe", 100, 1000, pass_index=1, phase="downloading")
 
     assert out.getvalue() == ""
     assert events == []
-
-
-def test_a_step_payload_and_line_name_the_stage_count_percent_and_estimate() -> None:
-    snapshot = Snapshot(
-        step=3,
-        total=9,
-        stage="transcribe 1/2",
-        target="",
-        fraction=0.45,
-        eta_ms=12_000,
-        elapsed_ms=8_000,
-    )
-
-    assert render_line(snapshot) == "subsmith-cli: transcribe 1/2: 3/9 45% eta 12s"
-    assert event_payload(snapshot) == {
-        "event": "stage",
-        "stage": "transcribe 1/2",
-        "status": "running",
-        "step": 3,
-        "total": 9,
-        "fraction": 0.45,
-        "eta_ms": 12_000,
-        "elapsed_ms": 8_000,
-    }
 
 
 # --- verbosity and third-party noise ----------------------------------------------------

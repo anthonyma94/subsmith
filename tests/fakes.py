@@ -16,7 +16,15 @@ from typing import Any, Literal
 
 from subsmith.pipeline.glossary import NominatedTerm, NominatorError
 from subsmith.pipeline.interpretation import SpeechRun
-from subsmith.pipeline.protocols import ProgressCallback, Transcriber, TranslationRequest
+from subsmith.pipeline.protocols import (
+    PHASE_DOWNLOADING,
+    PHASE_LOADING,
+    PHASE_RECOGNIZING,
+    PhaseCallback,
+    ProgressCallback,
+    Transcriber,
+    TranslationRequest,
+)
 from subsmith.pipeline.types import PASS_ONE, PASS_TWO, PASSES, FieldError, Segment, Word
 
 # A three-segment Korean transcript with hand-checked word times. Segment ends sit a few
@@ -124,6 +132,7 @@ class FakeLanguageDetector:
         run: SpeechRun,
         *,
         on_progress: ProgressCallback | None = None,
+        on_phase: PhaseCallback | None = None,
     ) -> str | None:
         self.detect_calls.append((Path(audio_path), run))
         for detection in self._detections:
@@ -143,6 +152,7 @@ class FakeTranscriber:
         device: str = "cpu",
         model: str = "fake-whisper",
         report_progress: bool = True,
+        report_phases: bool = False,
     ) -> None:
         if not isinstance(device, str) or not device.strip():
             raise FieldError("fake transcriber device must not be blank")
@@ -153,6 +163,10 @@ class FakeTranscriber:
         self._device = device
         self._model = model
         self._report_progress = report_progress
+        self._report_phases = report_phases
+        # The shipped adapter fetches and opens its model once; download and load phases are
+        # announced only while the model is unloaded, and recognizing on every call.
+        self._loaded = False
         self.calls: list[TranscribeCall] = []
 
     @property
@@ -172,9 +186,10 @@ class FakeTranscriber:
         pass_index: int = PASS_ONE,
         spans: Sequence[SpeechRun] | None = None,
         on_progress: ProgressCallback | None = None,
+        on_phase: PhaseCallback | None = None,
     ) -> list[Segment]:
         if pass_index not in PASSES:
-            raise FieldError(f"pass_index must be one of {PASSES}, got {pass_index}")
+            raise FieldError(f"pass_index must be one of {PASSES}, got {pass_index!r}")
         if not isinstance(language, str) or not language.strip():
             raise FieldError("fake transcriber needs a language")
         self.calls.append(
@@ -205,6 +220,12 @@ class FakeTranscriber:
                 replace(segment, id=index, pass_index=pass_index)
                 for index, segment in enumerate(chosen, start=1)
             ]
+        if on_phase is not None and self._report_phases:
+            if not self._loaded:
+                on_phase(PHASE_DOWNLOADING)
+                on_phase(PHASE_LOADING)
+                self._loaded = True
+            on_phase(PHASE_RECOGNIZING)
         if on_progress is not None and self._report_progress:
             on_progress(len(segments), len(segments))
         return segments
@@ -274,6 +295,7 @@ class RecordingTranscriber:
         pass_index: int = PASS_ONE,
         spans: Sequence[SpeechRun] | None = None,
         on_progress: ProgressCallback | None = None,
+        on_phase: PhaseCallback | None = None,
     ) -> list[Segment]:
         self.calls.append(
             TranscribeCall(
@@ -291,6 +313,7 @@ class RecordingTranscriber:
             pass_index=pass_index,
             spans=spans,
             on_progress=on_progress,
+            on_phase=on_phase,
         )
 
 

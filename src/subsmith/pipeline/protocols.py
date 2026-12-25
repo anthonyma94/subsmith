@@ -19,6 +19,16 @@ from subsmith.pipeline.types import PASS_ONE, PASS_TWO, FieldError, Segment
 # current, total. The worker turns these into JSON-line progress events.
 ProgressCallback = Callable[[int, int], None]
 
+# A named phase inside one stage: the model download, the model load, the recognition.
+PhaseCallback = Callable[[str], None]
+
+# The vocabulary the transcribe adapter reports through `on_phase`, in the order a pass
+# that has to fetch the weights goes through them.
+PHASE_DOWNLOADING = "downloading"
+PHASE_LOADING = "loading"
+PHASE_RECOGNIZING = "recognizing"
+TRANSCRIBE_PHASES: tuple[str, ...] = (PHASE_DOWNLOADING, PHASE_LOADING, PHASE_RECOGNIZING)
+
 
 @dataclass(frozen=True, slots=True)
 class TranslationUnit:
@@ -116,12 +126,15 @@ class Transcriber(Protocol):
         pass_index: int = PASS_ONE,
         spans: Sequence[SpeechRun] | None = None,
         on_progress: ProgressCallback | None = None,
+        on_phase: PhaseCallback | None = None,
     ) -> list[Segment]:
         """Recognize `audio_path` once and return segments carrying word times.
 
         `pass_index` labels which pass produced the output: `PASS_ONE` is raw,
         `PASS_TWO` runs with `hotwords` from the glossary. `spans` restricts decoding
         to those speech runs on the audio timeline; `None` decodes the whole audio.
+        `on_phase` names each phase this pass enters (`downloading`, `loading`,
+        `recognizing`), and `on_progress` reports samples inside the current phase.
         """
         ...
 
@@ -139,11 +152,13 @@ class LanguageDetector(Protocol):
         run: SpeechRun,
         *,
         on_progress: ProgressCallback | None = None,
+        on_phase: PhaseCallback | None = None,
     ) -> str | None:
         """The recognizer's language token for one speech run, or None when it cannot say.
 
         `on_progress` reports a model download's bytes against the model's size when this
-        call is what loaded the model, so a first run can show that wait.
+        call is what loaded the model, so a first run can show that wait; `on_phase` names
+        the download and load phases it enters.
         """
         ...
 
@@ -183,7 +198,12 @@ class TermNominator(Protocol):
 __all__ = [
     "PASS_ONE",
     "PASS_TWO",
+    "PHASE_DOWNLOADING",
+    "PHASE_LOADING",
+    "PHASE_RECOGNIZING",
+    "TRANSCRIBE_PHASES",
     "LanguageDetector",
+    "PhaseCallback",
     "ProgressCallback",
     "TermNominator",
     "Transcriber",

@@ -18,7 +18,13 @@ from pathlib import Path
 from typing import Any, cast
 
 from subsmith.pipeline.interpretation import DETECTION_WINDOW_MS, SpeechRun
-from subsmith.pipeline.protocols import ProgressCallback
+from subsmith.pipeline.protocols import (
+    PHASE_DOWNLOADING,
+    PHASE_LOADING,
+    PHASE_RECOGNIZING,
+    PhaseCallback,
+    ProgressCallback,
+)
 from subsmith.pipeline.types import PASS_ONE, PASSES, FieldError, Segment, Word
 
 DEVICES: tuple[str, ...] = ("auto", "cpu", "cuda")
@@ -151,14 +157,19 @@ class FasterWhisperTranscriber:
     def model(self) -> str:
         return self._model_name
 
-    def _load(self, on_progress: ProgressCallback | None = None) -> Any:
+    def _load(
+        self,
+        on_progress: ProgressCallback | None = None,
+        on_phase: PhaseCallback | None = None,
+    ) -> Any:
         """Open the model once; a first run fetches the weights with byte progress.
 
         An injected `model_factory` or `model_dir` names an already-resolved model, so no
         fetch runs and `on_progress` is not called. A model name is fetched into `HF_HOME`
         through the catalogue's own snapshot download with a byte meter, and the local
         directory that yields is what `WhisperModel` opens, so the library does not fetch
-        a second time.
+        a second time. The phases are reported in order: `downloading` around the fetch
+        (when the model has to be resolved by name), `loading` around the model open.
         """
         if self._model is None:
             factory = self._model_factory or _model_class()
@@ -171,11 +182,16 @@ class FasterWhisperTranscriber:
                 else:
                     from subsmith.models import fetch_whisper
 
+                    if on_phase is not None:
+                        on_phase(PHASE_DOWNLOADING)
+
                     def report(_name: str, done: int, total: int) -> None:
                         if on_progress is not None:
                             on_progress(done, total)
 
                     source = str(fetch_whisper(self._model_name, progress=report))
+            if on_phase is not None:
+                on_phase(PHASE_LOADING)
             self._model = factory(
                 source,
                 device=self._device,
@@ -222,11 +238,13 @@ class FasterWhisperTranscriber:
         run: SpeechRun,
         *,
         on_progress: ProgressCallback | None = None,
+        on_phase: PhaseCallback | None = None,
     ) -> str | None:
         """The model's language token for one speech run, from its first 30 seconds.
 
         One detection per run keeps the cost to one call per VAD run; the lane measured
-        5.0 to 6.0 s per 30 s window on CPU with eight threads.
+        5.0 to 6.0 s per 30 s window on CPU with eight threads. The first call that opens
+        the model reports the download and load phases and byte progress.
         """
         samples = self._samples_for(audio_path)
         start = round(run.start_ms * SAMPLE_RATE_HZ / 1000)
@@ -234,9 +252,9 @@ class FasterWhisperTranscriber:
         stop = min(end, start + round(DETECTION_WINDOW_MS * SAMPLE_RATE_HZ / 1000))
         if stop <= start:
             return None
-        language, _probability, _all = self._load(on_progress=on_progress).detect_language(
-            audio=samples[start:stop]
-        )
+        language, _probability, _all = self._load(
+            on_progress=on_progress, on_phase=on_phase
+        ).detect_language(audio=samples[start:stop])
         if not isinstance(language, str) or not language.strip():
             return None
         return language.strip().lower()
@@ -250,6 +268,7 @@ class FasterWhisperTranscriber:
         pass_index: int = PASS_ONE,
         spans: Sequence[SpeechRun] | None = None,
         on_progress: ProgressCallback | None = None,
+        on_phase: PhaseCallback | None = None,
     ) -> list[Segment]:
         """Recognize `audio_path` once, returning word-timed segments in time order.
 
@@ -257,6 +276,8 @@ class FasterWhisperTranscriber:
         blank falls back to its words rather than being dropped, because the words carry
         the boundaries the fit stage needs. `spans` restricts decoding to those runs
         (`clip_timestamps`); recognition keeps the audio's absolute timeline either way.
+        `on_phase` names the download, load and recognition phases this pass enters, and
+        `on_progress` reports segment ends against the media duration.
         """
         if pass_index not in PASSES:
             raise FieldError(f"pass_index must be one of {PASSES}, got {pass_index!r}")
@@ -285,7 +306,10 @@ class FasterWhisperTranscriber:
             options["clip_timestamps"] = [
                 edge / 1000 for span in spans for edge in (span.start_ms, span.end_ms)
             ]
-        segments, info = self._load(on_progress=on_progress).transcribe(str(audio_path), **options)
+        model = self._load(on_progress=on_progress, on_phase=on_phase)
+        if on_phase is not None:
+            on_phase(PHASE_RECOGNIZING)
+        segments, info = model.transcribe(str(audio_path), **options)
         total_ms = max(0, round(float(getattr(info, "duration", 0.0) or 0.0) * _MILLI))
         recognized: list[Segment] = []
         for raw in segments:

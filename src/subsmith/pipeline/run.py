@@ -72,6 +72,8 @@ from subsmith.pipeline.output import (
 )
 from subsmith.pipeline.protocols import (
     LanguageDetector,
+    PhaseCallback,
+    ProgressCallback,
     TermNominator,
     Transcriber,
     Translator,
@@ -124,7 +126,10 @@ class StageProgress:
     against the media duration, on-screen frames against the sample count, translation
     chunks against the planned count, download bytes against the file's size). `total` at
     or below zero means the source could not say, and `pass_index` names which recognition
-    pass reported.
+    pass reported. `phase` names the named phase inside the stage this sample belongs to
+    (the transcribe adapter's download, load and recognition phases), empty when the
+    stage has no named phases; a report with `current` and `total` both zero announces
+    the phase change itself.
     """
 
     stage: str
@@ -132,6 +137,7 @@ class StageProgress:
     total: int
     pass_index: int = 0
     target: str = ""
+    phase: str = ""
 
 
 ProgressSink = Callable[[StageProgress], None]
@@ -313,12 +319,31 @@ def _read_working_glossary(path: Path) -> tuple[Glossary | None, str]:
         return None, str(error)
 
 
-def _transcribe_progress(
+def _transcribe_callbacks(
     sink: ProgressSink | None, pass_index: int
-) -> Callable[[int, int], None] | None:
-    """Forward one recognition pass's progress with its pass number attached."""
+) -> tuple[ProgressCallback | None, PhaseCallback | None]:
+    """Forward one recognition pass's samples and named phases with the pass attached.
+
+    The adapter names a phase before it reports samples inside it, so the phase stays in
+    the closure and tags every sample that follows; an announced phase is itself a report
+    with no sample, which is how a phase with no measurable progress reaches the view.
+    """
     if sink is None:
-        return None
+        return None, None
+    phase = ""
+
+    def report_phase(name: str) -> None:
+        nonlocal phase
+        phase = name
+        sink(
+            StageProgress(
+                stage="transcribe",
+                current=0,
+                total=0,
+                pass_index=pass_index,
+                phase=name,
+            )
+        )
 
     def report(current: int, total: int) -> None:
         sink(
@@ -327,10 +352,11 @@ def _transcribe_progress(
                 current=current,
                 total=total,
                 pass_index=pass_index,
+                phase=phase,
             )
         )
 
-    return report
+    return report, report_phase
 
 
 def _progress_callback(
@@ -420,11 +446,13 @@ def _head(
         spans: tuple[SpeechRun, ...] | None = None
         if detector is not None:
             runs = tuple(detector.speech_runs(ingested.audio.path))
+            detect_progress, detect_phase = _transcribe_callbacks(on_progress, PASS_ONE)
             tokens = tuple(
                 detector.detect_language(
                     ingested.audio.path,
                     run,
-                    on_progress=_transcribe_progress(on_progress, PASS_ONE),
+                    on_progress=detect_progress,
+                    on_phase=detect_phase,
                 )
                 for run in runs
             )
@@ -442,13 +470,15 @@ def _head(
             # dropped span restricts both passes to the runs kept as the source.
             if dropped:
                 spans = interpretation.kept
+        first_progress, first_phase = _transcribe_callbacks(on_progress, PASS_ONE)
         first_pass = tuple(
             transcriber.transcribe(
                 ingested.audio.path,
                 language=language,
                 pass_index=PASS_ONE,
                 spans=spans,
-                on_progress=_transcribe_progress(on_progress, PASS_ONE),
+                on_progress=first_progress,
+                on_phase=first_phase,
             )
         )
         if not first_pass:
@@ -482,6 +512,7 @@ def _head(
         write_glossary(glossary_path, glossary)
         report("glossary")
 
+        second_progress, second_phase = _transcribe_callbacks(on_progress, PASS_TWO)
         second_pass = tuple(
             transcriber.transcribe(
                 ingested.audio.path,
@@ -489,7 +520,8 @@ def _head(
                 hotwords=glossary.hotwords,
                 pass_index=PASS_TWO,
                 spans=spans,
-                on_progress=_transcribe_progress(on_progress, PASS_TWO),
+                on_progress=second_progress,
+                on_phase=second_phase,
             )
         )
         segments, disagreements = merge_passes(first_pass, second_pass)

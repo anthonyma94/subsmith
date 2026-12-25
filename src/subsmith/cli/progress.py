@@ -1,18 +1,29 @@
-"""Step progress for a run: current step, percent, elapsed and a per-step ETA.
+"""Step progress for a run: captions, phases, percent, elapsed and a per-phase ETA.
 
-The model walks a plan of steps: the fixed head (probe, extract, transcribe 1/2, glossary,
-transcribe 2/2, onscreen) and translate, fit and write once per target. Each progress
-source reports in its own units (transcription milliseconds against the media duration,
-onscreen frames against the sample count, translation chunks against the planned count,
-model download bytes against the file's size); the model turns them into a fraction of the
-current step and an ETA from that step's own measured rate. There is no global ETA: a step
-shows `estimating` until a progress sample exists, and a step with no measured source
-(probe, extract, fit, write, or the single-call glossary step) is indeterminate and shows
+Every step is one `StepSpec`: its machine id, the plain 3 to 5 word caption the human
+line shows, the phases it reports (a phase id, its label and the unit its samples are in)
+and, for the two recognition steps, the pass index. The plan, the renderer, the mapping
+from pipeline stage reports to steps and the JSON events all read those definitions, so
+there is no second table of stage names or pass labels.
+
+Each progress source reports in its own units (model download bytes against the combined
+size of the whisper files, recognition milliseconds against the media duration, on-screen
+frames against the sample count, translation chunks against the planned count). A phase
+shows `estimating` until two samples spanning at least one second exist; once they do, its
+ETA is the remaining fraction divided by the rate observed over its most recent samples
+(the last 20 seconds, or all of them when fewer exist), and a fresh phase starts over at
+`estimating`. A named phase change resets the line to the new phase label at `estimating`,
+and the displayed percent never falls inside a phase. There is no global ETA: a step with
+no measured source (probe, extract, the single-call glossary step, fit, write) shows
 elapsed only.
 
 A terminal gets one line rewritten in place with `\\r`. Piped stdout and `--json` get a
-line only when a step finishes or on a throttle, never `\\r`; `--json` events carry stage,
-step, total, fraction and eta_ms on stdout while the human lines move to stderr.
+line only when a step or phase changes, when a step finishes, or on a throttle, never
+`\\r`; `--json` events carry stage, stage_id, pass, caption, phase, step, total, fraction,
+eta_ms and elapsed_ms on stdout while the human lines move to stderr.
+
+Before step 1 the `Prelude` writes one line for the startup work (`checking the device`
+and `loading on-screen models`); it is not a counted step.
 """
 
 from __future__ import annotations
@@ -26,17 +37,15 @@ from dataclasses import dataclass
 from typing import Any, TextIO
 
 from subsmith.cli import log
-
-HEAD_STAGES: tuple[str, ...] = (
-    "probe",
-    "extract",
-    "transcribe 1/2",
-    "glossary",
-    "transcribe 2/2",
-    "onscreen",
+from subsmith.pipeline.protocols import (
+    PHASE_DOWNLOADING,
+    PHASE_LOADING,
+    PHASE_RECOGNIZING,
 )
 
-TRANSCRIBE_PASSES: dict[int, str] = {1: "transcribe 1/2", 2: "transcribe 2/2"}
+# The units a phase's samples can be measured in; a phase with no measurable source has
+# unit None and shows elapsed only.
+PROGRESS_UNITS: tuple[str, ...] = ("bytes", "duration_ms", "frames", "chunks")
 
 # Terminal rewrites are throttled enough to stay readable; piped lines are sparser because
 # each one is a durable line a log reader sees.
@@ -44,20 +53,121 @@ TERMINAL_INTERVAL_S = 0.2
 PIPED_INTERVAL_S = 2.0
 TICK_INTERVAL_S = 0.2
 
+# A phase's ETA reads the rate observed over this many most recent seconds.
+ETA_WINDOW_S = 20.0
+
+# Two samples closer together than this say nothing about a rate: the first decode can
+# report two segments a few milliseconds apart, and dividing by that gap claims an ETA of
+# zero at 16 percent. The ETA stays `estimating` until the samples span this long.
+MIN_ETA_SPAN_S = 1.0
+
+# The one line shown before step 1, and the phases it names.
+PRELUDE_CAPTION = "preparing the run"
+PRELUDE_DEVICE = "checking the device"
+PRELUDE_ONSCREEN = "loading on-screen models"
+
 _MS = 1000
-_PHASE_EPSILON = 1e-6
+
+
+@dataclass(frozen=True, slots=True)
+class PhaseSpec:
+    """One named phase inside a step: its machine id, its human label and its unit."""
+
+    id: str
+    label: str
+    unit: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class StepSpec:
+    """One step of the plan: its machine id, caption, phases and recognition pass."""
+
+    id: str
+    caption: str
+    phases: tuple[PhaseSpec, ...] = ()
+    pass_index: int | None = None
+
+    def phase(self, phase_id: str) -> PhaseSpec | None:
+        """The defined phase with this id, or None when the spec does not name it."""
+        for definition in self.phases:
+            if definition.id == phase_id:
+                return definition
+        return None
+
+
+TRANSCRIBE_PHASES: tuple[PhaseSpec, ...] = (
+    PhaseSpec(PHASE_DOWNLOADING, "downloading model", "bytes"),
+    PhaseSpec(PHASE_LOADING, "loading model", None),
+    PhaseSpec(PHASE_RECOGNIZING, "recognizing", "duration_ms"),
+)
+
+PROBE = StepSpec("probe", "checking video streams")
+EXTRACT = StepSpec("extract", "extracting the audio")
+TRANSCRIBE_PASS_ONE = StepSpec("transcribe", "transcribing the speech", TRANSCRIBE_PHASES, 1)
+GLOSSARY = StepSpec("glossary", "picking key terms")
+TRANSCRIBE_PASS_TWO = StepSpec("transcribe", "rechecking with key terms", TRANSCRIBE_PHASES, 2)
+ONSCREEN = StepSpec("onscreen", "reading on-screen text")
+TRANSLATE = StepSpec("translate", "translating the subtitles")
+FIT = StepSpec("fit", "fitting subtitle timing")
+WRITE = StepSpec("write", "writing subtitle files")
+
+STEP_SPECS: tuple[StepSpec, ...] = (
+    PROBE,
+    EXTRACT,
+    TRANSCRIBE_PASS_ONE,
+    GLOSSARY,
+    TRANSCRIBE_PASS_TWO,
+    ONSCREEN,
+    TRANSLATE,
+    FIT,
+    WRITE,
+)
+
+
+def spec_for(stage: str, pass_index: int | None = None) -> StepSpec | None:
+    """The defined step for a pipeline stage report, or None when no spec claims it.
+
+    A stage reported twice (the two recognition passes) needs its pass index; a stage with
+    one definition answers with or without one.
+    """
+    candidates = [spec for spec in STEP_SPECS if spec.id == stage]
+    if len(candidates) == 1 and candidates[0].pass_index is None:
+        return candidates[0]
+    wanted = None if pass_index in (0, None) else pass_index
+    for spec in candidates:
+        if spec.pass_index == wanted:
+            return spec
+    return None
+
+
+def stage_key(spec: StepSpec) -> str:
+    """The stage key JSON events carried before captions, derived from the definition.
+
+    A pass step is named with its pass against the number of defined passes
+    (`transcribe 1/2`); every other step is its machine id.
+    """
+    if spec.pass_index is None:
+        return spec.id
+    passes = [other for other in STEP_SPECS if other.id == spec.id and other.pass_index is not None]
+    return f"{spec.id} {spec.pass_index}/{len(passes)}"
 
 
 @dataclass(frozen=True, slots=True)
 class Step:
-    """One step of the plan: its stage label and, for the tail, the target tag."""
+    """One step of the plan: its definition and, for the tail, the target tag."""
 
-    stage: str
+    spec: StepSpec
     target: str = ""
 
     @property
+    def caption(self) -> str:
+        return self.spec.caption
+
+    @property
     def label(self) -> str:
-        return f"{self.stage} {self.target}" if self.target else self.stage
+        """The legacy stage label, with the target tag when there is one."""
+        stem = stage_key(self.spec)
+        return f"{stem} {self.target}" if self.target else stem
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,16 +176,30 @@ class Snapshot:
 
     step: int
     total: int
-    stage: str
-    target: str
-    fraction: float | None
-    eta_ms: int | None
-    elapsed_ms: int
+    spec: StepSpec
+    target: str = ""
+    phase: PhaseSpec | None = None
+    fraction: float | None = None
+    eta_ms: int | None = None
+    elapsed_ms: int = 0
     done: bool = False
 
     @property
-    def label(self) -> str:
-        return f"{self.stage} {self.target}" if self.target else self.stage
+    def caption(self) -> str:
+        return self.spec.caption
+
+    @property
+    def stage_id(self) -> str:
+        return self.spec.id
+
+    @property
+    def pass_index(self) -> int | None:
+        return self.spec.pass_index
+
+    @property
+    def stage(self) -> str:
+        """The legacy stage key the JSON event has always carried."""
+        return stage_key(self.spec)
 
 
 def build_plan(
@@ -90,14 +214,20 @@ def build_plan(
     translate step it will never run. `onscreen` is false when the stage is absent rather
     than built and skipped.
     """
-    steps = [Step(stage) for stage in HEAD_STAGES if stage != "onscreen"]
+    steps = [
+        Step(PROBE),
+        Step(EXTRACT),
+        Step(TRANSCRIBE_PASS_ONE),
+        Step(GLOSSARY),
+        Step(TRANSCRIBE_PASS_TWO),
+    ]
     if onscreen:
-        steps.insert(len(steps), Step("onscreen"))
+        steps.append(Step(ONSCREEN))
     for tag, translates in targets:
         if translates:
-            steps.append(Step("translate", tag))
-        steps.append(Step("fit", tag))
-        steps.append(Step("write", tag))
+            steps.append(Step(TRANSLATE, tag))
+        steps.append(Step(FIT, tag))
+        steps.append(Step(WRITE, tag))
     return tuple(steps)
 
 
@@ -120,26 +250,37 @@ def format_fraction(snapshot: Snapshot) -> str:
     return f"{percent}%"
 
 
-def render_line(snapshot: Snapshot) -> str:
-    """The one human line for a snapshot, in the `subsmith-cli: <stage>: ...` shape."""
-    head = f"subsmith-cli: {snapshot.label}: {snapshot.step}/{snapshot.total}"
-    elapsed = format_duration(snapshot.elapsed_ms)
-    if snapshot.done:
-        return f"{head} 100% {elapsed}"
+def _progress_tokens(snapshot: Snapshot) -> str:
+    """The percent, ETA and elapsed tokens after the caption and optional phase label."""
     if snapshot.fraction is None:
-        return f"{head} estimating {elapsed}"
+        return f"estimating {format_duration(snapshot.elapsed_ms)}"
     percent = format_fraction(snapshot)
     if snapshot.eta_ms is None:
-        return f"{head} {percent} estimating {elapsed}"
-    return f"{head} {percent} eta {format_duration(snapshot.eta_ms)}"
+        return f"{percent} estimating {format_duration(snapshot.elapsed_ms)}"
+    return f"{percent} eta {format_duration(snapshot.eta_ms)}"
+
+
+def render_line(snapshot: Snapshot) -> str:
+    """The one human line for a snapshot: `subsmith-cli: <step>/<total> <caption>: ...`."""
+    head = f"subsmith-cli: {snapshot.step}/{snapshot.total} {snapshot.caption}:"
+    if snapshot.done:
+        return f"{head} 100% {format_duration(snapshot.elapsed_ms)}"
+    tokens = _progress_tokens(snapshot)
+    if snapshot.phase is not None:
+        return f"{head} {snapshot.phase.label} {tokens}"
+    return f"{head} {tokens}"
 
 
 def event_payload(snapshot: Snapshot) -> dict[str, Any]:
-    """The `--json` object for a snapshot: stage, step, total, fraction and eta_ms."""
+    """The `--json` object for a snapshot: the step, its caption and phase, and progress."""
     fraction = None if snapshot.fraction is None else round(snapshot.fraction, 4)
     payload: dict[str, Any] = {
         "event": "stage",
         "stage": snapshot.stage,
+        "stage_id": snapshot.stage_id,
+        "pass": snapshot.pass_index,
+        "caption": snapshot.caption,
+        "phase": None if snapshot.phase is None else snapshot.phase.label,
         "status": "ok" if snapshot.done else "running",
         "step": snapshot.step,
         "total": snapshot.total,
@@ -152,8 +293,55 @@ def event_payload(snapshot: Snapshot) -> dict[str, Any]:
     return payload
 
 
+class _Rate:
+    """Monotonic fraction and ETA from the most recent samples of one phase.
+
+    The ETA is the remaining fraction over the rate measured between the oldest sample in
+    the last 20 seconds and the newest. It stays None, which the line renders as
+    `estimating`, until two samples span at least a second: closer samples say nothing
+    about a rate. The fraction never falls inside one phase, and a phase that reaches 1.0
+    reports an ETA of 0.
+    """
+
+    def __init__(self) -> None:
+        self.samples: list[tuple[float, float]] = []
+        self.fraction: float | None = None
+        self.eta_ms: int | None = None
+
+    def reset(self) -> None:
+        self.samples = []
+        self.fraction = None
+        self.eta_ms = None
+
+    def observe(self, now: float, current: int, total: int) -> None:
+        if total <= 0:
+            return
+        value = max(0.0, min(1.0, current / total))
+        if self.fraction is not None and value < self.fraction:
+            value = self.fraction
+        self.fraction = value
+        self.samples.append((now, value))
+        horizon = now - ETA_WINDOW_S
+        self.samples = [sample for sample in self.samples if sample[0] >= horizon]
+        if value >= 1.0:
+            self.eta_ms = 0
+            return
+        if len(self.samples) < 2:
+            self.eta_ms = None
+            return
+        start_time, start_fraction = self.samples[0]
+        end_time, end_fraction = self.samples[-1]
+        elapsed = end_time - start_time
+        gained = end_fraction - start_fraction
+        if elapsed < MIN_ETA_SPAN_S or gained <= 0:
+            self.eta_ms = None
+            return
+        rate = gained / elapsed
+        self.eta_ms = max(0, round((1.0 - value) / rate * _MS))
+
+
 class Progress:
-    """The step state machine: which step is current, its fraction and its ETA."""
+    """The step state machine: which step and phase are current, fraction and ETA."""
 
     def __init__(self, plan: Sequence[Step], *, clock: Callable[[], float] = time.monotonic):
         if not plan:
@@ -164,10 +352,8 @@ class Progress:
         self._index = 0
         self._completed: set[int] = set()
         self._step_started = clock()
-        self._phase_started = self._step_started
-        self._phase_fraction = 0.0
-        self._fraction: float | None = None
-        self._eta_ms: int | None = None
+        self._phase: PhaseSpec | None = None
+        self._rate = _Rate()
 
     @property
     def total(self) -> int:
@@ -182,86 +368,102 @@ class Progress:
         with self._lock:
             return self._plan[self._index] if self._index < len(self._plan) else None
 
-    def _find(self, stage: str) -> int | None:
+    def _find(self, stage: str, pass_index: int | None = None) -> int | None:
+        wanted = None if pass_index in (0, None) else pass_index
         for index in range(self._index, len(self._plan)):
             if index in self._completed:
                 continue
-            if self._plan[index].stage == stage:
-                return index
+            spec = self._plan[index].spec
+            if spec.id != stage:
+                continue
+            if wanted is not None and spec.pass_index != wanted:
+                continue
+            return index
         return None
+
+    def _reset_phase(self, phase: PhaseSpec | None) -> None:
+        self._phase = phase
+        self._rate.reset()
 
     def _move_to(self, index: int, now: float) -> None:
         if index != self._index:
             # A stage reported ahead of the current step means the steps between were
-            # skipped; keep the timer running rather than claiming they took no time.
+            # skipped; keep the step timer running rather than claiming they took no time.
             self._index = index
-            self._phase_started = now
-            self._phase_fraction = 0.0
-            self._fraction = None
-            self._eta_ms = None
+            self._reset_phase(None)
 
-    def _snapshot(self, *, done: bool, now: float, stage: str, target: str) -> Snapshot:
-        if done:
-            fraction: float | None = 1.0
-            eta_ms: int | None = 0
-        else:
-            fraction = self._fraction
-            eta_ms = self._eta_ms
+    def _snapshot(self, *, done: bool, now: float, step: Step) -> Snapshot:
         elapsed_ms = max(0, round((now - self._step_started) * _MS))
+        if done:
+            return Snapshot(
+                step=self._index + 1,
+                total=len(self._plan),
+                spec=step.spec,
+                target=step.target,
+                fraction=1.0,
+                eta_ms=0,
+                elapsed_ms=elapsed_ms,
+                done=True,
+            )
         return Snapshot(
             step=self._index + 1,
             total=len(self._plan),
-            stage=stage,
-            target=target,
-            fraction=fraction,
-            eta_ms=eta_ms,
+            spec=step.spec,
+            target=step.target,
+            phase=self._phase,
+            fraction=self._rate.fraction,
+            eta_ms=self._rate.eta_ms,
             elapsed_ms=elapsed_ms,
-            done=done,
         )
 
-    def update(self, stage: str, current: int, total: int) -> Snapshot | None:
-        """Record progress inside `stage` and return the new snapshot.
+    def update(
+        self,
+        stage: str,
+        current: int,
+        total: int,
+        *,
+        pass_index: int | None = None,
+        phase: str | None = None,
+    ) -> Snapshot | None:
+        """Record a sample in `stage` (and in its named `phase`) and return the snapshot.
 
-        `total` at or below zero means the source could not say how large the step is, so
-        the step stays indeterminate. A fraction that drops is a new phase of the same
-        step (a model download finishing and recognition beginning); the ETA restarts from
-        that phase's measured rate instead of carrying the old one.
+        `phase` names the phase this sample belongs to; a different phase id starts that
+        phase from `estimating` with no carried fraction or ETA, and a phase with no
+        measurable unit stays indeterminate. `total` at or below zero means the source
+        could not say how large the step or phase is, so it stays indeterminate. A
+        fraction below the previous one inside one phase is clamped, never shown falling.
         """
         with self._lock:
-            index = self._find(stage)
+            index = self._find(stage, pass_index)
             if index is None:
                 return None
+            step = self._plan[index]
+            spec = step.spec
             now = self._clock()
             self._move_to(index, now)
-            fraction = None
-            if total > 0:
-                fraction = max(0.0, min(1.0, current / total))
-            if fraction is not None:
-                previous = self._fraction
-                if previous is not None and fraction + _PHASE_EPSILON < previous:
-                    self._phase_started = now
-                    self._phase_fraction = fraction
-                self._fraction = fraction
-                if fraction >= 1.0:
-                    self._eta_ms = 0
-                elif fraction <= self._phase_fraction or now <= self._phase_started:
-                    self._eta_ms = None
-                else:
-                    elapsed = now - self._phase_started
-                    gained = fraction - self._phase_fraction
-                    rate = gained / elapsed
-                    self._eta_ms = (
-                        max(0, round((1.0 - fraction) / rate * _MS)) if rate > 0 else None
-                    )
-            step = self._plan[index]
-            return self._snapshot(done=False, now=now, stage=step.stage, target=step.target)
+            if spec.phases:
+                if phase is not None:
+                    resolved = spec.phase(phase)
+                    if resolved is None:
+                        return None
+                    if self._phase is None or self._phase.id != resolved.id:
+                        self._reset_phase(resolved)
+                elif self._phase is None:
+                    return None
+            if self._phase is not None and self._phase.unit is None:
+                self._rate.fraction = None
+                self._rate.eta_ms = None
+            else:
+                self._rate.observe(now, current, total)
+            return self._snapshot(done=False, now=now, step=step)
 
     def advance(self, stage: str) -> Snapshot | None:
-        """Mark the next pending `stage` complete and return its final snapshot.
+        """Mark the next pending step of `stage` complete and return its final snapshot.
 
         Reported stages arrive in plan order, so a stage that is not the current step means
         the steps between were skipped (a resumed job directory reports only `write`); those
         steps are dropped silently instead of inventing lines for work this run did not do.
+        The two recognition passes share one stage id and complete in pass order.
         """
         with self._lock:
             index = self._find(stage)
@@ -270,15 +472,12 @@ class Progress:
             now = self._clock()
             self._move_to(index, now)
             step = self._plan[index]
-            snapshot = self._snapshot(done=True, now=now, stage=step.stage, target=step.target)
+            snapshot = self._snapshot(done=True, now=now, step=step)
             self._completed.add(index)
             self._index = index + 1
             if self._index < len(self._plan):
                 self._step_started = now
-                self._phase_started = now
-                self._phase_fraction = 0.0
-                self._fraction = None
-                self._eta_ms = None
+                self._reset_phase(None)
             return snapshot
 
     def snapshot(self) -> Snapshot | None:
@@ -287,8 +486,7 @@ class Progress:
             if self._index >= len(self._plan):
                 return None
             now = self._clock()
-            step = self._plan[self._index]
-            return self._snapshot(done=False, now=now, stage=step.stage, target=step.target)
+            return self._snapshot(done=False, now=now, step=self._plan[self._index])
 
 
 class ProgressView:
@@ -372,16 +570,29 @@ class ProgressView:
         self._emit(snapshot, force=True)
         if self._verbose and self._enabled:
             log.debug(
-                f"step {snapshot.step}/{snapshot.total} {snapshot.label}:"
+                f"step {snapshot.step}/{snapshot.total} {snapshot.caption}:"
                 f" {snapshot.elapsed_ms / _MS:.2f}s"
             )
         return snapshot
 
-    def update(self, stage: str, current: int, total: int) -> Snapshot | None:
-        """Record progress and emit a line when the throttle allows one."""
-        snapshot = self._progress.update(stage, current, total)
+    def update(
+        self,
+        stage: str,
+        current: int,
+        total: int,
+        *,
+        pass_index: int | None = None,
+        phase: str | None = None,
+    ) -> Snapshot | None:
+        """Record a sample and emit a line when the throttle allows one.
+
+        A phase change is not throttled: the new phase label with `estimating` is written
+        at once, so a finished phase never sits on screen at 100% while the next one runs.
+        """
+        before = self._progress.snapshot()
+        snapshot = self._progress.update(stage, current, total, pass_index=pass_index, phase=phase)
         if snapshot is not None:
-            self._emit_running(snapshot)
+            self._emit(snapshot, force=_identity_changed(before, snapshot))
         return snapshot
 
     def _emit_running(self, snapshot: Snapshot) -> None:
@@ -418,6 +629,181 @@ class ProgressView:
         self._human.flush()
 
 
+def _identity(before: Snapshot | None) -> tuple[int, str, int | None, str | None]:
+    """The step and phase a snapshot is on, for telling a change from a throttle."""
+    if before is None:
+        return (0, "", None, None)
+    return (
+        before.step,
+        before.stage_id,
+        before.pass_index,
+        None if before.phase is None else before.phase.id,
+    )
+
+
+def _identity_changed(before: Snapshot | None, after: Snapshot) -> bool:
+    """Whether the step or its named phase changed, which is never throttled."""
+    return _identity(before) != _identity(after)
+
+
+@dataclass(frozen=True, slots=True)
+class PreludeState:
+    """What the prelude line knows at one instant."""
+
+    phase: str
+    detail: str = ""
+    fraction: float | None = None
+    eta_ms: int | None = None
+    elapsed_ms: int = 0
+
+
+def render_prelude_line(state: PreludeState) -> str:
+    """The one `subsmith-cli: preparing the run: <phase>` line."""
+    head = f"subsmith-cli: {PRELUDE_CAPTION}: {state.phase}"
+    if state.fraction is None:
+        return f"{head} {format_duration(state.elapsed_ms)}"
+    percent = f"{max(0, min(100, round(state.fraction * 100)))}%"
+    detail = f" {state.detail}" if state.detail else ""
+    if state.eta_ms is None:
+        return f"{head}:{detail} {percent} estimating {format_duration(state.elapsed_ms)}"
+    return f"{head}:{detail} {percent} eta {format_duration(state.eta_ms)}"
+
+
+class Prelude:
+    """The line shown before step 1, covering device setup and on-screen model loading.
+
+    The line is not a counted step: it names its current phase (`checking the device`,
+    `loading on-screen models`), shows a CUDA wheel download's percent and ETA against the
+    wheel's own bytes, and is closed before the first step line is drawn. A caller printing
+    its own line to the same stream while the line is open (the on-screen model notices)
+    calls `end_line` first, so that line starts fresh instead of landing on the prelude's
+    rewritten line. A terminal updates one line in place; a pipe gets a line per phase
+    change and throttled download lines. A quiet run shows nothing.
+    """
+
+    def __init__(
+        self,
+        *,
+        human_stream: TextIO,
+        terminal: bool = False,
+        enabled: bool = True,
+        clock: Callable[[], float] = time.monotonic,
+        terminal_interval_s: float = TERMINAL_INTERVAL_S,
+        piped_interval_s: float = PIPED_INTERVAL_S,
+        tick_interval_s: float = TICK_INTERVAL_S,
+        ticker: bool = True,
+    ) -> None:
+        self._human = human_stream
+        self._terminal = terminal
+        self._enabled = enabled
+        self._clock = clock
+        self._terminal_interval_s = terminal_interval_s
+        self._piped_interval_s = piped_interval_s
+        self._tick_interval_s = tick_interval_s
+        self._use_ticker = ticker
+        self._lock = threading.Lock()
+        self._phase = ""
+        self._detail = ""
+        self._rate = _Rate()
+        self._started = clock()
+        self._last_emit_at = self._started
+        self._line_length = 0
+        self._open_line = False
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def _state(self, now: float) -> PreludeState:
+        return PreludeState(
+            phase=self._phase,
+            detail=self._detail,
+            fraction=self._rate.fraction,
+            eta_ms=self._rate.eta_ms,
+            elapsed_ms=max(0, round((now - self._started) * _MS)),
+        )
+
+    def start(self, phase: str) -> None:
+        """Begin the line at `phase`: written at once, before the startup work runs."""
+        self._phase = phase
+        self._started = self._clock()
+        self._emit(force=True)
+        if self._use_ticker and self._thread is None and self._enabled:
+            self._thread = threading.Thread(target=self._tick, name="subsmith-prelude", daemon=True)
+            self._thread.start()
+
+    def phase(self, label: str) -> None:
+        """Move the prelude line to a new startup phase."""
+        if label == self._phase:
+            return
+        self._phase = label
+        self._detail = ""
+        self._rate.reset()
+        self._emit(force=True)
+
+    def download(self, name: str, done: int, total: int) -> None:
+        """Record bytes of one downloaded artifact against its size.
+
+        The first sample of a new artifact is written at once, so a piped log names the
+        wheel it started on; later samples follow the pipe throttle.
+        """
+        if not self._enabled:
+            return
+        with self._lock:
+            now = self._clock()
+            changed = name != self._detail
+            if changed:
+                self._detail = name
+                self._rate.reset()
+            self._rate.observe(now, done, total)
+        self._emit(force=changed)
+
+    def end_line(self) -> None:
+        """End the open terminal line before anything else writes to the same stream.
+
+        A caller printing its own line (the on-screen model notices) calls this first: the
+        ticker stops and a half-written terminal line gets its newline, so the notice starts
+        on a fresh line instead of landing on the rewritten prelude line. A pipe never has
+        an open line, and calling this again, or `close` afterwards, is a no-op.
+        """
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=1.0)
+            self._thread = None
+        with self._lock:
+            if self._open_line:
+                self._human.write("\n")
+                self._human.flush()
+                self._open_line = False
+                self._line_length = 0
+
+    def close(self) -> None:
+        """Stop the ticker and finish a half-written terminal line."""
+        self.end_line()
+
+    def _tick(self) -> None:
+        while not self._stop.wait(self._tick_interval_s):
+            self._emit(force=False)
+
+    def _emit(self, *, force: bool) -> None:
+        if not self._enabled or not self._phase:
+            return
+        now = self._clock()
+        with self._lock:
+            if not force:
+                interval = self._terminal_interval_s if self._terminal else self._piped_interval_s
+                if now - self._last_emit_at < interval:
+                    return
+            self._last_emit_at = now
+            line = render_prelude_line(self._state(now))
+            if self._terminal:
+                padding = " " * max(0, self._line_length - len(line))
+                self._human.write(f"\r{line}{padding}")
+                self._line_length = len(line)
+                self._open_line = True
+            else:
+                print(line, file=self._human, flush=True)
+            self._human.flush()
+
+
 def json_printer(stream: TextIO | None = None) -> Callable[[dict[str, Any]], None]:
     """A JSON-lines emitter for stdout, the default event stream."""
     target = sys.stdout if stream is None else stream
@@ -429,18 +815,39 @@ def json_printer(stream: TextIO | None = None) -> Callable[[dict[str, Any]], Non
 
 
 __all__ = [
-    "HEAD_STAGES",
+    "ETA_WINDOW_S",
+    "EXTRACT",
+    "FIT",
+    "GLOSSARY",
+    "ONSCREEN",
     "PIPED_INTERVAL_S",
+    "PRELUDE_CAPTION",
+    "PRELUDE_DEVICE",
+    "PRELUDE_ONSCREEN",
+    "PROBE",
+    "PROGRESS_UNITS",
+    "STEP_SPECS",
     "TERMINAL_INTERVAL_S",
-    "TRANSCRIBE_PASSES",
+    "TRANSCRIBE_PASS_ONE",
+    "TRANSCRIBE_PASS_TWO",
+    "TRANSCRIBE_PHASES",
+    "TRANSLATE",
+    "WRITE",
+    "PhaseSpec",
+    "Prelude",
+    "PreludeState",
     "Progress",
     "ProgressView",
     "Snapshot",
     "Step",
+    "StepSpec",
     "build_plan",
     "event_payload",
     "format_duration",
     "format_fraction",
     "json_printer",
     "render_line",
+    "render_prelude_line",
+    "spec_for",
+    "stage_key",
 ]
