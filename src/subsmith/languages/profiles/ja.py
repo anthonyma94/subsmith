@@ -1,4 +1,5 @@
-"""Japanese: the source profile for speech subtitled into English or Japanese itself."""
+"""Japanese: a shipped profile for either role: speech in Japanese into another language,
+or another language's speech into Japanese."""
 
 from subsmith.languages.attribution import WordAttribution
 from subsmith.languages.profile import (
@@ -37,6 +38,12 @@ JAPANESE_CREDIT_WORDS: tuple[str, ...] = (
 # (`提供なし`) is still a caption: the tail is the label's last word, not any word.
 JAPANESE_SPACE_SEPARATED: tuple[str, ...] = ("提供",)
 
+TARGET_RULES = """\
+Write natural spoken Japanese in the register of the scene, not a word-for-word gloss.
+Keep names and sentence-final particles as Japanese writes them and choose the speech
+level the speaker and addressee call for. Never use em-dashes or en-dashes in the
+subtitle text. Rewrite the line with a comma, a colon, parentheses or a full stop instead."""
+
 # The marks that end a clause in Japanese text: the ideographic comma and full stop and
 # the full-width exclamation and question marks. Japanese writes no spaces between words,
 # so a long cue splits at these marks.
@@ -50,7 +57,7 @@ JAPANESE_CLAUSE_MARKS: tuple[str, ...] = (
 PROFILE = LanguageProfile(
     tag=Tag("ja"),
     name="Japanese",
-    prompt=PromptRules(source_rules=SOURCE_RULES),
+    prompt=PromptRules(source_rules=SOURCE_RULES, target_rules=TARGET_RULES),
     cue=CueSettings.model_validate(
         {**CUE_DEFAULTS.model_dump(), "clause_marks": JAPANESE_CLAUSE_MARKS}
     ),
@@ -72,4 +79,5 @@ __all__ = [
     "JAPANESE_SPACE_SEPARATED",
     "PROFILE",
     "SOURCE_RULES",
+    "TARGET_RULES",
 ]

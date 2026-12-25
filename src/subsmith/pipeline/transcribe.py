@@ -51,6 +51,11 @@ BEAM_SIZE = 5
 # segments, text, word times and probabilities with the filter on.
 VAD_FILTER = True
 
+# faster-whisper's multilingual mode: detect a language for each decode window instead of
+# forcing one over the whole file. Measured on the 90 s bilingual slice, the Korean reply
+# decoded as Hangul next to the English interview in one speech run.
+MULTILINGUAL = True
+
 _MILLI = 1000
 
 
@@ -263,26 +268,25 @@ class FasterWhisperTranscriber:
         self,
         audio_path: Path,
         *,
-        language: str,
         hotwords: Sequence[str] = (),
         pass_index: int = PASS_ONE,
-        spans: Sequence[SpeechRun] | None = None,
         on_progress: ProgressCallback | None = None,
         on_phase: PhaseCallback | None = None,
     ) -> list[Segment]:
         """Recognize `audio_path` once, returning word-timed segments in time order.
 
-        The recognizer's own segment text is kept when present; a segment whose text is
-        blank falls back to its words rather than being dropped, because the words carry
-        the boundaries the fit stage needs. `spans` restricts decoding to those runs
-        (`clip_timestamps`); recognition keeps the audio's absolute timeline either way.
-        `on_phase` names the download, load and recognition phases this pass enters, and
-        `on_progress` reports segment ends against the media duration.
+        No language is forced: the decoder runs in multilingual mode, so every 30 s decode
+        window detects the language it is written in and a file whose speech switches
+        language inside one speech run comes back with each line in its own language. The
+        line's language label used for routing arrives from the labelling stage afterwards,
+        not from the recogniser. The recognizer's own segment text is kept when present; a
+        segment whose text is blank falls back to its words rather than being dropped,
+        because the words carry the boundaries the fit stage needs. `on_phase` names the
+        download, load and recognition phases this pass enters, and `on_progress` reports
+        segment ends against the media duration.
         """
         if pass_index not in PASSES:
             raise FieldError(f"pass_index must be one of {PASSES}, got {pass_index!r}")
-        if not isinstance(language, str) or not language.strip():
-            raise FieldError("transcribe needs a language token")
         # Recognition decodes the audio file itself, so the decoded copy shared by speech
         # runs and language detection is released here instead of staying alive through
         # recognition and the rest of the job.
@@ -290,7 +294,9 @@ class FasterWhisperTranscriber:
         self._samples_path = None
         terms = tuple(term.strip() for term in hotwords if term.strip())
         options: dict[str, Any] = {
-            "language": language.strip(),
+            # Multilingual mode detects a language for each decode window instead of
+            # forcing one language over the whole file.
+            "multilingual": MULTILINGUAL,
             "beam_size": BEAM_SIZE,
             "word_timestamps": True,
             # Off for the raw pass: a repeated line feeds itself back into the next window.
@@ -300,12 +306,6 @@ class FasterWhisperTranscriber:
             # a silent or music-only file cannot come back with a fabricated segment.
             "vad_filter": VAD_FILTER,
         }
-        if spans is not None:
-            # A clip list in seconds; the run boundaries came from VAD already, so the
-            # adapter's own filter is not applied a second time.
-            options["clip_timestamps"] = [
-                edge / 1000 for span in spans for edge in (span.start_ms, span.end_ms)
-            ]
         model = self._load(on_progress=on_progress, on_phase=on_phase)
         if on_phase is not None:
             on_phase(PHASE_RECOGNIZING)
@@ -378,6 +378,7 @@ __all__ = [
     "CUDA_COMPUTE_TYPE",
     "DEFAULT_CPU_THREADS",
     "DEVICES",
+    "MULTILINGUAL",
     "SAMPLE_RATE_HZ",
     "VAD_FILTER",
     "FasterWhisperTranscriber",

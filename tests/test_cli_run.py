@@ -45,6 +45,7 @@ from subsmith.pipeline.translate import ProviderRefusal
 from subsmith.pipeline.types import PASS_ONE, PASS_TWO, EngineName, JobConfig, Segment, Word
 from tests.fakes import (
     GOLDEN_SEGMENTS,
+    FakeLabeller,
     FakeLanguageDetector,
     FakeMediaRunner,
     FakeNominator,
@@ -205,6 +206,7 @@ def run_cli(
     kwargs.setdefault("transcriber", FakeTranscriber())
     kwargs.setdefault("runner", FakeMediaRunner())
     kwargs.setdefault("translator_for", lambda target: FakeTranslator())
+    kwargs.setdefault("labeller", FakeLabeller())
     kwargs.setdefault("onscreen", OnscreenStage(engine=EngineName.OFF))
     code = main(["--home", str(home), "run", *arguments], **kwargs)  # type: ignore[arg-type]
     captured = capsys.readouterr()
@@ -241,7 +243,10 @@ def synthetic_profile(tag: str, name: str) -> LanguageProfile:
     return LanguageProfile(
         tag=Tag(tag),
         name=name,
-        prompt=PromptRules(target_rules=f"Write {name} subtitles plainly."),
+        prompt=PromptRules(
+            source_rules=f"Keep {name} names as spoken.",
+            target_rules=f"Write {name} subtitles plainly.",
+        ),
         cue=CUE_DEFAULTS,
         codes=Codes(whisper=tag[:2]),
         script=LATIN,
@@ -782,13 +787,13 @@ def test_exit_two_when_the_job_file_misses_a_required_field(
     home = write_home(tmp_path)
     path, _ = write_job(tmp_path)
     payload = json.loads(path.read_text(encoding="utf-8"))
-    del payload["source_lang"]
+    del payload["target_lang"]
     path.write_text(json.dumps(payload), encoding="utf-8")
 
     code, _, err = run_cli(home, ["--job", str(path)], capsys)
 
     assert code == 2
-    assert "source_lang" in err
+    assert "target_lang" in err
 
 
 def test_exit_two_when_the_job_file_is_not_json_or_not_utf8(
@@ -823,16 +828,19 @@ def test_exit_two_when_a_target_has_no_shipped_profile(
     assert "fr" in err
 
 
-def test_exit_two_when_run_names_a_video_with_no_source_language(
+def test_a_run_needs_no_source_language_and_writes_the_target_deliverable(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     home = write_home(tmp_path)
     video = write_video(tmp_path)
 
     code, _, err = run_cli(home, [str(video)], capsys)
+    job = next(path for path in (home / "data" / "jobs").iterdir() if path.is_dir())
 
-    assert code == 2
-    assert "--source" in err
+    assert code == 0, err
+    assert (video.parent / "input.en.srt").is_file()
+    snapshot = json.loads((job / "job.json").read_text(encoding="utf-8"))
+    assert "source_lang" not in snapshot
 
 
 def test_exit_two_when_no_video_and_no_job_are_named(
@@ -989,10 +997,8 @@ def test_one_sigint_finishes_the_stage_and_exits_130_with_a_resumable_job_direct
             self,
             audio_path: Path,
             *,
-            language: str,
             hotwords: Sequence[str] = (),
             pass_index: int = PASS_ONE,
-            spans: Sequence[SpeechRun] | None = None,
             on_progress: ProgressCallback | None = None,
             on_phase: Any = None,
         ) -> list[Segment]:
@@ -1000,10 +1006,8 @@ def test_one_sigint_finishes_the_stage_and_exits_130_with_a_resumable_job_direct
                 os.kill(os.getpid(), signal.SIGINT)
             return super().transcribe(
                 audio_path,
-                language=language,
                 hotwords=hotwords,
                 pass_index=pass_index,
-                spans=spans,
                 on_progress=on_progress,
                 on_phase=on_phase,
             )
@@ -1063,10 +1067,8 @@ def test_a_second_sigint_exits_without_waiting_for_the_stage(
             self,
             audio_path: Path,
             *,
-            language: str,
             hotwords: Sequence[str] = (),
             pass_index: int = PASS_ONE,
-            spans: Sequence[SpeechRun] | None = None,
             on_progress: ProgressCallback | None = None,
             on_phase: Any = None,
         ) -> list[Segment]:
@@ -1075,10 +1077,8 @@ def test_a_second_sigint_exits_without_waiting_for_the_stage(
             finished.set()
             return super().transcribe(
                 audio_path,
-                language=language,
                 hotwords=hotwords,
                 pass_index=pass_index,
-                spans=spans,
                 on_progress=on_progress,
                 on_phase=on_phase,
             )
@@ -1280,9 +1280,28 @@ def test_the_job_snapshot_records_the_resolved_job(
 
     assert code == 0, err
     snapshot = json.loads((job.job_dir / "job.json").read_text(encoding="utf-8"))
-    assert snapshot["source_lang"] == "ko"
+    assert "source_lang" not in snapshot
     assert snapshot["target_lang"] == "en"
     assert "overwrite" not in snapshot
+
+
+def test_a_source_flag_left_the_output_unchanged(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--source` is still accepted for one release and changes nothing in the output."""
+    outputs: list[str] = []
+    for name, extra in (("without", []), ("with", ["--source", "ko"])):
+        folder = tmp_path / name
+        folder.mkdir()
+        home = write_home(folder)
+        video = write_video(folder)
+        code, _, err = run_cli(home, [str(video), *extra], capsys)
+        assert code == 0, err
+        outputs.append((folder / "input.en.srt").read_text(encoding="utf-8"))
+        job = next(path for path in (home / "data" / "jobs").iterdir() if path.is_dir())
+        snapshot = json.loads((job / "job.json").read_text(encoding="utf-8"))
+        assert "source_lang" not in snapshot
+    assert outputs[0] == outputs[1]
 
 
 def test_a_job_file_inside_its_job_directory_is_not_rewritten(
@@ -1534,59 +1553,54 @@ def test_a_cross_language_run_still_refuses_a_blank_translation_key(
     assert not (video.parent / "input.en.srt").exists()
 
 
-# --- interpretation: dropped spans and the interpreter-only refusal ---------------------
+# --- routing: dropped spans and the unsupported-only refusal ----------------------------
 
-# An interpreter speaking Japanese after a Korean speaker; the fake transcriber returns
-# both languages' segments unless the job restricts decoding to the speaker's run.
-INTERPRETER_SEGMENT = Segment(
+# A target-language line after the Korean speaker's segments: routing drops it with
+# reason `target language`, and the run prints one line naming the span.
+TARGET_LANGUAGE_SEGMENT = Segment(
     id=99,
     start_ms=10_000,
     end_ms=11_000,
-    text="通訳の文です",
+    text="The interview starts now.",
     words=(
-        Word(text="通訳の", start_ms=10_000, end_ms=10_500),
-        Word(text="文です", start_ms=10_500, end_ms=11_000),
+        Word(text="The", start_ms=10_000, end_ms=10_200),
+        Word(text="interview", start_ms=10_200, end_ms=10_600),
+        Word(text="now.", start_ms=10_700, end_ms=11_000),
     ),
+    language="en",
 )
 
-INTERPRETED_RUNS = (
-    RunDetection(SpeechRun(0, 9_000), "ko"),
-    RunDetection(SpeechRun(10_000, 19_000), "ja"),
-)
-
-# Every segment the fake recognizer can return for the interpreted clip.
-INTERPRETED_SEGMENTS = (*GOLDEN_SEGMENTS, INTERPRETER_SEGMENT)
+MIXED_SEGMENTS = (*GOLDEN_SEGMENTS, TARGET_LANGUAGE_SEGMENT)
 
 
-def test_a_run_that_drops_interpreter_spans_prints_one_line_naming_them(
+def test_a_run_that_drops_target_language_lines_prints_one_line_naming_them(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     home = write_home(tmp_path)
     video = write_video(tmp_path)
-    transcriber = FakeTranscriber(INTERPRETED_SEGMENTS)
-    detector = FakeLanguageDetector(INTERPRETED_RUNS)
+    transcriber = FakeTranscriber(MIXED_SEGMENTS)
 
     code, out, err = run_cli(
         home,
         [str(video), "--source", "ko"],
         capsys,
         transcriber=transcriber,
-        detector=detector,
+        labeller=FakeLabeller(),
     )
 
     assert code == 0, err
     dropped_lines = [line for line in out.splitlines() if "dropped" in line]
-    assert dropped_lines == ["dropped 1 span: 10000-19000 ms ja (not the declared source language)"]
+    assert dropped_lines == ["dropped 1 span: 10000-11000 ms en (target language)"]
     srt = (tmp_path / "input.en.srt").read_text(encoding="utf-8")
-    assert "通訳の文です" not in srt
+    assert "The interview starts now." not in srt
     job_dir = next(path for path in (home / "data" / "jobs").iterdir() if path.is_dir())
     qa = json.loads((job_dir / "qa.json").read_text(encoding="utf-8"))
     assert qa["dropped"] == [
         {
             "start_ms": 10_000,
-            "end_ms": 19_000,
-            "language": "ja",
-            "reason": "not the declared source language",
+            "end_ms": 11_000,
+            "language": "en",
+            "reason": "target language",
         }
     ]
 
@@ -1646,8 +1660,8 @@ def test_quiet_run_keeps_only_written_paths_for_dropped_spans_and_keeps_json_eve
     home = write_home(tmp_path)
     video = write_video(tmp_path)
     seams: dict[str, Any] = {
-        "transcriber": FakeTranscriber(INTERPRETED_SEGMENTS),
-        "detector": FakeLanguageDetector(INTERPRETED_RUNS),
+        "transcriber": FakeTranscriber(MIXED_SEGMENTS),
+        "labeller": FakeLabeller(),
         "runner": FakeMediaRunner(),
         "onscreen": OnscreenStage(engine=EngineName.OFF),
         "translator_for": lambda target: FakeTranslator(),
@@ -1714,8 +1728,8 @@ def test_a_json_run_emits_one_dropped_event_and_keeps_the_human_line_on_stderr(
         home,
         [str(video), "--source", "ko", "--json"],
         capsys,
-        transcriber=FakeTranscriber(INTERPRETED_SEGMENTS),
-        detector=FakeLanguageDetector(INTERPRETED_RUNS),
+        transcriber=FakeTranscriber(MIXED_SEGMENTS),
+        labeller=FakeLabeller(),
     )
 
     assert code == 0, err
@@ -1727,38 +1741,39 @@ def test_a_json_run_emits_one_dropped_event_and_keeps_the_human_line_on_stderr(
             "spans": [
                 {
                     "start_ms": 10_000,
-                    "end_ms": 19_000,
-                    "language": "ja",
-                    "reason": "not the declared source language",
+                    "end_ms": 11_000,
+                    "language": "en",
+                    "reason": "target language",
                 }
             ],
         }
     ]
-    assert "dropped 1 span: 10000-19000 ms ja" in err
+    assert "dropped 1 span: 10000-11000 ms en" in err
 
 
-def test_a_file_whose_only_speech_is_the_interpreters_exits_1_naming_it(
+def test_a_file_whose_only_speech_has_no_shipped_profile_exits_1_naming_it(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     home = write_home(tmp_path)
     video = write_video(tmp_path)
-    transcriber = FakeTranscriber((INTERPRETER_SEGMENT,))
-    detector = FakeLanguageDetector((RunDetection(SpeechRun(10_000, 19_000), "ja"),))
+    transcriber = FakeTranscriber((TARGET_LANGUAGE_SEGMENT,))
+    detector = FakeLanguageDetector((RunDetection(SpeechRun(10_000, 11_000), "fr"),))
 
     code, out, err = run_cli(
         home,
         [str(video), "--source", "ko"],
         capsys,
         transcriber=transcriber,
+        labeller=FakeLabeller(error="gateway unreachable"),
         detector=detector,
     )
 
     assert code == 1
-    assert "ja" in err
-    assert "not the declared source" in err
+    assert "fr" in err
+    assert "no shipped language profile" in err
     assert "Traceback" not in err
     assert "wrote" not in out
-    assert transcriber.calls == []
+    assert [call.pass_index for call in transcriber.calls] == [PASS_ONE]
     assert list(tmp_path.glob("*.srt")) == []
     assert list(tmp_path.glob("*.ass")) == []
     job_dir = next(path for path in (home / "data" / "jobs").iterdir() if path.is_dir())

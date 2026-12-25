@@ -34,7 +34,13 @@ from subsmith.onscreen import OnscreenStage
 from subsmith.pipeline import atomic as atomic_module
 from subsmith.pipeline import transcribe as transcribe_module
 from subsmith.pipeline.types import EngineName
-from tests.fakes import FakeMediaRunner, FakeNominator, FakeTranscriber, FakeTranslator
+from tests.fakes import (
+    FakeLabeller,
+    FakeMediaRunner,
+    FakeNominator,
+    FakeTranscriber,
+    FakeTranslator,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -101,6 +107,7 @@ def run_cli(
     kwargs.setdefault("runner", FakeMediaRunner())
     kwargs.setdefault("translator_for", lambda target: FakeTranslator())
     kwargs.setdefault("nominator", FakeNominator())
+    kwargs.setdefault("labeller", FakeLabeller())
     kwargs.setdefault("onscreen", OnscreenStage(engine=EngineName.OFF))
     code = main(["--home", str(home), *arguments], **kwargs)
     captured = capsys.readouterr()
@@ -621,7 +628,12 @@ def test_a_cpu_fallback_warns_once_per_invocation_and_records_cpu_for_each_video
     second = write_video(tmp_path, "second.mkv")
     home = write_home(tmp_path)
 
-    code, _out, err = run_cli(home, ["run", str(first), str(second), "--source", "ko"], capsys)
+    code, _out, err = run_cli(
+        home,
+        ["run", str(first), str(second), "--source", "ko"],
+        capsys,
+        labeller=FakeLabeller({1: "ko"}),
+    )
 
     assert code == 0, err
     assert err.splitlines() == [

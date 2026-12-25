@@ -245,6 +245,10 @@ def load_segments(
         return None
     if len(segments) != len(raw_segments) or len(dropped) != len(raw_dropped):
         return None
+    # A segments file from before per-line labels cannot route its lines, so it does not
+    # resume: the recognition runs again and labels every line.
+    if any(segment.language is None for segment in segments):
+        return None
     return segments, tuple(raw_disagreements), warning, dropped
 
 

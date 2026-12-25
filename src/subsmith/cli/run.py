@@ -38,7 +38,6 @@ from subsmith.languages import LanguagePair, LanguageRegistry, ProfileError
 from subsmith.languages.profile import (
     CueSettings,
     LanguageProfile,
-    require_role_fragments,
 )
 from subsmith.languages.profiles import REGISTRY
 from subsmith.models import ModelError, prefer_server, resolve_for_pair
@@ -54,7 +53,7 @@ from subsmith.paths import (
 )
 from subsmith.pipeline.ass import AssError, AssExistsError
 from subsmith.pipeline.cues import FitError
-from subsmith.pipeline.glossary import GlossaryError
+from subsmith.pipeline.glossary import GlossaryError, NominatedTerm
 from subsmith.pipeline.ingest import (
     IngestError,
     MediaReading,
@@ -66,12 +65,19 @@ from subsmith.pipeline.interpretation import DroppedSpan, InterpretationError
 from subsmith.pipeline.naming import Location, NameStyle, deliverable_directory
 from subsmith.pipeline.openai_client import (
     OpenAIChatClient,
+    OpenAILanguageLabeller,
     OpenAITermNominator,
     OpenAITranslator,
     chat_client_from_settings,
 )
 from subsmith.pipeline.output import OutputError
-from subsmith.pipeline.protocols import LanguageDetector, TermNominator, Transcriber, Translator
+from subsmith.pipeline.protocols import (
+    LanguageDetector,
+    LanguageLabeller,
+    TermNominator,
+    Transcriber,
+    Translator,
+)
 from subsmith.pipeline.run import (
     Deliverables,
     JobHeldError,
@@ -84,7 +90,7 @@ from subsmith.pipeline.run import (
 from subsmith.pipeline.srt import SrtError, SrtExistsError
 from subsmith.pipeline.transcribe import FasterWhisperTranscriber, TranscriptionError
 from subsmith.pipeline.translate import ProviderRefusal, TranslationError
-from subsmith.pipeline.types import EngineName, FieldError, JobConfig
+from subsmith.pipeline.types import EngineName, FieldError, JobConfig, Segment
 from subsmith.settings import Settings, SettingsError, load_settings
 from subsmith.watch.skip import Existing, decide
 
@@ -249,11 +255,51 @@ def build_onscreen(
     return stage
 
 
-def _translator_factory(client: OpenAIChatClient, source: LanguageProfile) -> TranslatorFactory:
-    """One translator per target, over the single client the settings file built."""
+class _ClientSlot:
+    """The settings chat client, built on first use so a run that needs no call needs no key."""
+
+    def __init__(self, settings: Settings) -> None:
+        self._settings = settings
+        self._client: OpenAIChatClient | None = None
+
+    def get(self) -> OpenAIChatClient:
+        if self._client is None:
+            self._client = chat_client_from_settings(self._settings.translate)
+        return self._client
+
+
+class _LazyLabeller:
+    """The gateway labeller over the slot, building its client when first asked."""
+
+    def __init__(self, slot: _ClientSlot, allowed: tuple[str, ...]) -> None:
+        self._slot = slot
+        self._allowed = allowed
+
+    def label(self, segments: Sequence[Segment], *, context: str = "") -> Mapping[int, str]:
+        return OpenAILanguageLabeller(client=self._slot.get(), allowed=self._allowed).label(
+            segments, context=context
+        )
+
+
+class _LazyNominator:
+    """The gateway glossary nominator over the slot, building its client when first asked."""
+
+    def __init__(self, slot: _ClientSlot) -> None:
+        self._slot = slot
+
+    def nominate(
+        self, segments: Sequence[Segment], *, context: str = ""
+    ) -> Sequence[NominatedTerm]:
+        return OpenAITermNominator(client=self._slot.get()).nominate(segments, context=context)
+
+
+def _translator_factory(
+    slot: _ClientSlot, profiles: Mapping[str, LanguageProfile]
+) -> TranslatorFactory:
+    """One translator per target, over the client slot built on first translation."""
 
     def build(target: LanguageProfile) -> Translator:
-        return OpenAITranslator(client=client, source=source, target=target)
+        return OpenAITranslator(client=slot.get(), target=target, sources=profiles)
 
     return build
 
@@ -265,7 +311,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("videos", nargs="*", type=Path, help="one or more video files")
     parser.add_argument("--job", type=Path, help="run from a job.json instead of a video")
-    parser.add_argument("--source", help="source language tag")
+    # Accepted for one release as a no-op so existing commands keep working; the language
+    # of every spoken line is detected and labelled automatically.
+    parser.add_argument("--source", help=argparse.SUPPRESS)
     parser.add_argument(
         "--target",
         action="append",
@@ -491,11 +539,6 @@ def _job_from_settings(
     options: argparse.Namespace, settings: Settings, video: Path, paths: AppPaths
 ) -> JobConfig:
     """Build a job for one video from the settings file and the flags of this invocation."""
-    if not options.source:
-        raise ConfigurationError(
-            "--source <tag> is required to run a video: the settings file has no source"
-            " language key, and the job must know what is spoken"
-        )
     targets = list(options.target) or [str(tag) for tag in settings.output.target_languages]
     if not targets:
         raise ConfigurationError("no target language: pass --target or set output.target_languages")
@@ -507,7 +550,6 @@ def _job_from_settings(
         return JobConfig(
             input_path=resolve_user_path(video, Path.cwd()),
             job_dir=directory,
-            source_lang=options.source,
             target_lang=targets[0],
             context=options.context or "",
             model=settings.transcribe.model,
@@ -518,25 +560,23 @@ def _job_from_settings(
         raise ConfigurationError(str(error)) from error
 
 
-def _job_from_file(options: argparse.Namespace) -> tuple[JobConfig, list[str], str]:
+def _job_from_file(options: argparse.Namespace) -> tuple[JobConfig, list[str]]:
     """Read `--job <file>` and apply the flags of this invocation over it."""
     job = load_job(options.job)
-    source = options.source or job.source_lang
     targets = list(options.target) or [job.target_lang]
-    fields: dict[str, object] = {"source_lang": source, "target_lang": targets[0]}
+    fields: dict[str, object] = {"target_lang": targets[0]}
     if options.context is not None:
         fields["context"] = options.context
     if options.job_dir is not None:
         fields["job_dir"] = resolve_user_path(options.job_dir, Path.cwd())
     if options.overwrite:
         fields["overwrite"] = True
-    return replace(job, **fields), targets, source  # type: ignore[arg-type]
+    return replace(job, **fields), targets  # type: ignore[arg-type]
 
 
 def _execute(
     job: JobConfig,
     *,
-    source_tag: str,
     target_tags: Sequence[str],
     settings: Settings,
     paths: AppPaths,
@@ -551,20 +591,20 @@ def _execute(
     onscreen: OnscreenStage | None,
     reading: MediaReading | None,
     warn_cpu_fallback: bool = True,
+    labeller: LanguageLabeller | None = None,
     detector: LanguageDetector | None = None,
 ) -> bool:
-    """Resolve the languages, wire the stages and run one job into its deliverables.
+    """Resolve the targets, wire the stages and run one job into its deliverables.
 
     Returns whether this call printed the CPU fallback warning, so a multi-video invocation
-    can print the same one line once instead of once per video. `detector` is the
-    interpretation seam: when omitted, the speech model this call builds is also the
-    detector; an injected transcriber answers only what it was handed.
+    can print the same one line once instead of once per video. `labeller` labels every
+    decoded line from the transcript text; when omitted the gateway labeller is built over
+    the settings client. `detector` is the fallback seam: when omitted, the speech model
+    this call builds is also the detector; an injected transcriber answers only what it
+    was handed.
     """
-    source = registry.profile(source_tag)
     targets = [registry.profile(tag) for tag in target_tags]
-    pairs = [LanguagePair(source=source, target=target) for target in targets]
-    for pair in pairs:
-        require_role_fragments(pair)
+    profiles = {str(profile.tag): profile for profile in (*registry.profiles.values(), *targets)}
 
     warned = False
     fallback_line: str | None = None
@@ -592,11 +632,14 @@ def _execute(
                         prepared.cuda_failure, prepared.cuda_attempted
                     )
                 warned = True
-        if translator_for is None and any(pair.translates for pair in pairs):
-            client = chat_client_from_settings(settings.translate)
-            translator_for = _translator_factory(client, source)
+        if translator_for is None or labeller is None or nominator is None:
+            slot = _ClientSlot(settings)
+            if translator_for is None:
+                translator_for = _translator_factory(slot, profiles)
+            if labeller is None:
+                labeller = _LazyLabeller(slot, tuple(sorted(profiles)))
             if nominator is None:
-                nominator = OpenAITermNominator(client=client, source=source)
+                nominator = _LazyNominator(slot)
         # Last of the wiring, so a run that a setting already refuses pays for no model set.
         # `off` is the one engine that reads nothing: the stage is absent rather than built
         # and then skipped, so a run with it resolves no model. Settings load already refused
@@ -604,7 +647,7 @@ def _execute(
         if onscreen is None and settings.onscreen.engine != EngineName.OFF:
             prelude.phase(PRELUDE_ONSCREEN)
             onscreen = build_onscreen(
-                LanguagePair(source=source, target=targets[0]),
+                LanguagePair(source=targets[0], target=targets[0]),
                 job,
                 paths,
                 stream=human_stream,
@@ -615,8 +658,10 @@ def _execute(
         prelude.close()
     if fallback_line is not None:
         print(fallback_line, file=sys.stderr)
+    # A line's language is unknown until it is labelled, so the plan names a translate
+    # step for every target; a target that runs the same-language path skips it.
     plan = build_plan(
-        [(str(pair.target.tag), pair.translates) for pair in pairs],
+        [(str(target.tag), True) for target in targets],
         onscreen=onscreen is not None,
     )
     progress = Progress(plan)
@@ -632,8 +677,8 @@ def _execute(
     try:
         run_targets(
             job,
-            source=source,
             targets=targets,
+            profiles=profiles,
             transcriber=engine,
             translator_for=translator_for,
             nominator=nominator,
@@ -646,6 +691,7 @@ def _execute(
             on_target=_wrote_printer(events),
             checkpoint=interrupts.check,
             reading=reading,
+            labeller=labeller,
             detector=identifying,
             language_tag_for=registry.tag_for_whisper,
             on_progress=_progress_printer(view),
@@ -678,6 +724,7 @@ def main(
     runner: Runner | None = None,
     onscreen: OnscreenStage | None = None,
     registry: LanguageRegistry = REGISTRY,
+    labeller: LanguageLabeller | None = None,
     detector: LanguageDetector | None = None,
 ) -> int:
     """Run `run` and return the exit code the lane maps.
@@ -704,6 +751,7 @@ def main(
                 runner=runner,
                 onscreen=onscreen,
                 registry=registry,
+                labeller=labeller,
                 detector=detector,
             )
     except KeyboardInterrupt:
@@ -746,6 +794,7 @@ def _run(
     runner: Runner | None,
     onscreen: OnscreenStage | None,
     registry: LanguageRegistry,
+    labeller: LanguageLabeller | None,
     detector: LanguageDetector | None,
 ) -> int:
     if options.job is not None and options.videos:
@@ -759,21 +808,18 @@ def _run(
             " video in its own invocation"
         )
     settings = load_settings(paths.settings, environ=environ)
-    jobs: list[tuple[JobConfig, str, list[str]]] = []
+    jobs: list[tuple[JobConfig, list[str]]] = []
     if options.job is not None:
-        job, targets, source = _job_from_file(options)
-        jobs.append((job, source, targets))
+        job, targets = _job_from_file(options)
+        jobs.append((job, targets))
     else:
         for video in options.videos:
             job = _job_from_settings(options, settings, video, paths)
             targets = list(options.target) or [str(tag) for tag in settings.output.target_languages]
-            jobs.append((job, job.source_lang, targets))
+            jobs.append((job, targets))
     warned_cpu_fallback = False
-    for job, source, targets in jobs:
+    for job, targets in jobs:
         target_profiles = [registry.profile(tag) for tag in targets]
-        source_profile = registry.profile(source)
-        for target in target_profiles:
-            require_role_fragments(LanguagePair(source=source_profile, target=target))
         check = _embedded_matches(job, target_profiles, runner=runner)
         # The pre-flight probe runs outside the pipeline, so its pending interrupt is
         # checked here: the skip branches below leave the loop without reaching the
@@ -794,7 +840,6 @@ def _run(
                 continue
         printed_warning = _execute(
             job,
-            source_tag=source,
             target_tags=targets,
             settings=settings,
             paths=paths,
@@ -809,6 +854,7 @@ def _run(
             onscreen=onscreen,
             reading=check.reading,
             warn_cpu_fallback=not warned_cpu_fallback,
+            labeller=labeller,
             detector=detector,
         )
         warned_cpu_fallback = warned_cpu_fallback or printed_warning

@@ -30,7 +30,7 @@ def make_profile(
     name: str = "Language",
     aliases: tuple[str, ...] = (),
     source_rules: str = "Keep honorifics.",
-    target_rules: str = "",
+    target_rules: str = "Write plainly.",
 ) -> LanguageProfile:
     return LanguageProfile(
         tag=Tag(tag),
@@ -93,21 +93,46 @@ def test_load_pair_resolves_a_same_language_pair() -> None:
         assert pair.target.tag == tag
 
 
-def test_load_pair_still_refuses_a_cross_language_pair_missing_a_role_fragment() -> None:
-    with pytest.raises(ProfileError, match="source_rules"):
-        load_pair("en", "ko")
+def test_every_shipped_profile_carries_both_prompt_fragments_and_pairs_either_way() -> None:
+    for tag in SHIPPED:
+        profile = REGISTRY.profile(tag)
+        assert profile.prompt.source_rules.strip(), tag
+        assert profile.prompt.target_rules.strip(), tag
+    for source in SHIPPED:
+        for target in SHIPPED:
+            if source == target:
+                continue
+            pair = load_pair(source, target)
+            prompt = compose_prompt(pair.source, pair.target)
+            assert "## Source language:" in prompt
+            assert "## Target language:" in prompt
 
 
-def test_japanese_is_a_source_only_profile() -> None:
+def test_a_profile_missing_a_prompt_fragment_is_refused_at_load_naming_tag_and_field() -> None:
+    for field in ("source_rules", "target_rules"):
+        rules = {"source_rules": "Keep honorifics.", "target_rules": "Write plainly."}
+        rules[field] = ""
+        profile = make_profile("aa", source_rules=rules["source_rules"])
+        profile = profile.model_copy(
+            update={
+                "prompt": PromptRules(
+                    source_rules=rules["source_rules"], target_rules=rules["target_rules"]
+                )
+            }
+        )
+        with pytest.raises(ProfileError, match=rf"aa has no prompt\.{field}"):
+            LanguageRegistry.from_profiles([profile])
+
+
+def test_japanese_can_now_be_a_target_as_well_as_a_source() -> None:
     pair = load_pair("ja", "en")
 
     assert "## Source language: Japanese [ja]" in compose_prompt(pair.source, pair.target)
     for source in ("en", "ko"):
-        with pytest.raises(
-            ProfileError,
-            match=r"ja has no prompt\.target_rules, so it cannot be the target",
-        ):
-            load_pair(source, "ja")
+        into_japanese = load_pair(source, "ja")
+        assert "## Target language: Japanese [ja]" in compose_prompt(
+            into_japanese.source, into_japanese.target
+        )
     same = load_pair("ja", "ja")
     assert not same.translates
 

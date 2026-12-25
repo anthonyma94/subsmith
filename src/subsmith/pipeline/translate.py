@@ -95,21 +95,37 @@ class ProviderRefusal(TranslationError):
 
 @dataclass(frozen=True, slots=True)
 class Chunk:
-    """A slice of the segment list, ids preserved in input order."""
+    """A slice of segments in one source language, ids preserved in input order."""
 
     index: int
     units: tuple[TranslationUnit, ...]
+    language: str = ""
 
     @property
     def ids(self) -> tuple[int, ...]:
         return tuple(unit.id for unit in self.units)
 
 
+def source_lang_header(segments: Sequence[Segment]) -> str:
+    """The `source_lang` header of `translated.json`: the distinct line labels, sorted.
+
+    A single-language job keeps the one tag; a file whose speech changes language reports
+    every source label it was translated from, joined with `+`.
+    """
+    labels = sorted({(segment.language or "other").strip().lower() for segment in segments})
+    return "+".join(labels)
+
+
 def chunk_segments(segments: Sequence[Segment], *, size: int = CHUNK_SIZE) -> list[Chunk]:
-    """Split segments into chunks of at most `size`, ids untouched.
+    """Split segments into chunks of at most `size`, grouped by consecutive line language.
+
+    A chunk never mixes source languages, because one request composes one prompt from
+    one source profile and one target profile. Consecutive lines of one label are grouped
+    before the size split, so a language change starts a new chunk.
 
     Refusing is better than repairing here: a repeated id means the transcriber or an
-    earlier stage produced a list this stage cannot key an answer against.
+    earlier stage produced a list this stage cannot key an answer against, and a line
+    without a language label cannot be composed into a prompt.
     """
     if isinstance(size, bool) or not isinstance(size, int) or size < 1:
         raise FieldError(f"chunk size must be a positive int, got {size!r}")
@@ -119,19 +135,32 @@ def chunk_segments(segments: Sequence[Segment], *, size: int = CHUNK_SIZE) -> li
         raise FieldError("translation has no segments to translate")
 
     seen: set[int] = set()
-    units: list[TranslationUnit] = []
+    groups: list[tuple[str, list[TranslationUnit]]] = []
     for segment in segments:
         if not isinstance(segment, Segment):
             raise FieldError(f"translation expects Segment values, got {type(segment).__name__}")
         if segment.id in seen:
             raise FieldError(f"segment ids repeat: {segment.id}")
         seen.add(segment.id)
-        units.append(TranslationUnit(id=segment.id, text=segment.text))
+        if segment.language is None or not segment.language.strip():
+            raise FieldError(f"segment {segment.id} has no language label")
+        language = segment.language.strip().lower()
+        if groups and groups[-1][0] == language:
+            groups[-1][1].append(TranslationUnit(id=segment.id, text=segment.text))
+        else:
+            groups.append((language, [TranslationUnit(id=segment.id, text=segment.text)]))
 
-    return [
-        Chunk(index=index, units=tuple(units[start : start + size]))
-        for index, start in enumerate(range(0, len(units), size))
-    ]
+    chunks: list[Chunk] = []
+    for language, units in groups:
+        for start in range(0, len(units), size):
+            chunks.append(
+                Chunk(
+                    index=len(chunks),
+                    units=tuple(units[start : start + size]),
+                    language=language,
+                )
+            )
+    return chunks
 
 
 def _canonical_id(key: object) -> int | None:
@@ -349,28 +378,43 @@ def _ask_one(
 def translation_fingerprint(
     segments: Sequence[Segment],
     *,
-    source_lang: str,
     target_lang: str,
     context: str = "",
     glossary: Sequence[tuple[str, str]] = (),
 ) -> str:
     """The identity of everything one translate stage reads besides the endpoint."""
     payload = {
-        "source_lang": source_lang,
         "target_lang": target_lang,
         "context": context,
-        "segments": [[segment.id, segment.text] for segment in segments],
+        "segments": [
+            [segment.id, segment.text, (segment.language or "").strip().lower()]
+            for segment in segments
+        ],
         "glossary": [list(pair) for pair in glossary],
     }
     body = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 
+def _chunk_glossary(
+    chunk: Chunk, glossary: Sequence[tuple[str, str]]
+) -> tuple[tuple[str, str], ...]:
+    """The glossary rows whose source term occurs in a line of this chunk.
+
+    A row whose term does not occur in the chunk's text would spend prompt space on a rule
+    the model cannot apply to any line here.
+    """
+    return tuple(
+        (term, rendering)
+        for term, rendering in glossary
+        if term.strip() and any(term in unit.text for unit in chunk.units)
+    )
+
+
 def translate_segments(
     segments: Sequence[Segment],
     translator: Translator,
     *,
-    source_lang: str,
     target_lang: str,
     output_path: Path,
     context: str = "",
@@ -380,16 +424,18 @@ def translate_segments(
 ) -> TranslationResult:
     """Translate every segment and write `translated.json` after each chunk.
 
-    A failed chunk is recorded with its ids rather than dropped, and every write carries
-    a fingerprint of the inputs so resume can tell whether the file still applies.
-    `on_progress` is called once per finished chunk with the finished count and the
-    planned chunk count, which is the translate stage's progress source.
+    Chunks are grouped by each line's source language, so every request names one source
+    language and one target; the prompt is composed from that line's source profile and the
+    target profile. A failed chunk is recorded with its ids rather than dropped, and every
+    write carries a fingerprint of the inputs so resume can tell whether the file still
+    applies. `on_progress` is called once per finished chunk with the finished count and
+    the planned chunk count, which is the translate stage's progress source.
     """
     chunks = chunk_segments(segments, size=chunk_size)
     path = Path(output_path)
+    source_lang = source_lang_header(segments)
     fingerprint = translation_fingerprint(
         segments,
-        source_lang=source_lang,
         target_lang=target_lang,
         context=context,
         glossary=glossary,
@@ -402,10 +448,10 @@ def translate_segments(
     for chunk in chunks:
         request = TranslationRequest(
             units=chunk.units,
-            source_lang=source_lang,
+            source_lang=chunk.language,
             target_lang=target_lang,
             context=context,
-            glossary=tuple(glossary),
+            glossary=_chunk_glossary(chunk, glossary),
             previous_lines=tuple(previous),
         )
         texts, attempts, error = _ask_chunk(chunk, request, translator, calls)
@@ -501,21 +547,20 @@ def load_translated(
     path: Path,
     *,
     segments: Sequence[Segment],
-    source_lang: str,
     target_lang: str,
     context: str = "",
     glossary: Sequence[tuple[str, str]] = (),
 ) -> TranslationResult | None:
     """Read `translated.json` back when it matches these inputs and covers every segment.
 
-    A partial file from a run that died between chunks, a file for another language pair,
+    A partial file from a run that died between chunks, a file for another language,
     a file made from a different glossary or context, or one whose line shapes do not
     match what this stage writes answers None, and the caller runs the stage again.
     `calls` is not persisted, so a resumed result reports 0.
     """
+    source_lang = source_lang_header(segments)
     expected = translation_fingerprint(
         segments,
-        source_lang=source_lang,
         target_lang=target_lang,
         context=context,
         glossary=glossary,
@@ -628,6 +673,7 @@ __all__ = [
     "TranslationResult",
     "chunk_segments",
     "load_translated",
+    "source_lang_header",
     "translate_segments",
     "translation_fingerprint",
     "validate_translation",

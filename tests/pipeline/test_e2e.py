@@ -252,6 +252,13 @@ def profile_pair() -> LanguagePair:
 # --- The run --------------------------------------------------------------------------
 
 
+class EnglishLabeller:
+    """Labels every decoded line English: the slow fixture is English speech."""
+
+    def label(self, segments: Sequence[Segment], *, context: str = "") -> dict[int, str]:
+        return {segment.id: "en" for segment in segments}
+
+
 def test_a_thirty_second_video_becomes_a_clean_srt_on_cpu(
     fixture_video: Path, profile_pair: LanguagePair, tmp_path: Path
 ) -> None:
@@ -288,6 +295,7 @@ def test_a_thirty_second_video_becomes_a_clean_srt_on_cpu(
         translator=translator,
         nominator=nominator,
         pair=profile_pair,
+        labeller=EnglishLabeller(),
         on_stage=lambda stage, status: stages.append(stage),
     )
     wall = time.monotonic() - started
@@ -310,7 +318,6 @@ def test_a_thirty_second_video_becomes_a_clean_srt_on_cpu(
         "write",
     ]
     assert [call.pass_index for call in transcriber.calls] == [1, 2]
-    assert transcriber.calls[0].language == "en"
     assert translator.requests, "the translate stage was never asked for a chunk"
 
     # The artifacts a user keeps, all present.
@@ -400,7 +407,7 @@ def test_a_silent_video_yields_no_segments_and_the_empty_output_error(
     )
 
     # The recognizer alone produces nothing, so there is no segment to carry.
-    assert transcriber.transcribe(silent_video, language="ko") == []
+    assert transcriber.transcribe(silent_video) == []
 
     # And the job reaches the named refusal before it writes a file a person could mistake
     # for a subtitle.

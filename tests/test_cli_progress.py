@@ -666,7 +666,7 @@ def test_help_with_a_verb_prints_that_verbs_own_help_and_an_unknown_verb_exits_t
     run_help = capsys.readouterr()
     assert code == 0, run_help.err
     assert "usage: subsmith-cli run" in run_help.out
-    assert "--source" in run_help.out
+    assert "--source" not in run_help.out
 
     code = main(["help", "settings", "init"])
     init_help = capsys.readouterr()

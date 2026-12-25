@@ -164,6 +164,10 @@ class Segment:
     # Who said it, when a turn identity is known. The producer is a later stage;
     # the fit stage only consumes the value, and a segment without one is a valid segment.
     speaker: str | None = None
+    # The routing label: the language the line is spoken in, as a shipped tag or the
+    # `other` token for a language without a profile. Decoding leaves it unset; the
+    # labelling step fills it before routing, and every routed line carries one.
+    language: str | None = None
 
     def __post_init__(self) -> None:
         _ms(self.id, "segment.id")
@@ -172,6 +176,8 @@ class Segment:
         _text(self.text, "segment.text")
         if self.speaker is not None:
             _text(self.speaker, "segment.speaker")
+        if self.language is not None:
+            _code(self.language, "segment.language")
         if self.end_ms < self.start_ms:
             raise FieldError(
                 f"segment.end_ms {self.end_ms} is before segment.start_ms {self.start_ms}"
@@ -204,13 +210,14 @@ class Segment:
             "words": [word.to_dict() for word in self.words],
             "pass_index": self.pass_index,
             "speaker": self.speaker,
+            "language": self.language,
         }
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any], where: str = "segment") -> Segment:
         _reject_unknown(
             data,
-            ("id", "start_ms", "end_ms", "text", "words", "pass_index", "speaker"),
+            ("id", "start_ms", "end_ms", "text", "words", "pass_index", "speaker", "language"),
             where,
         )
         raw_words = data.get("words", [])
@@ -227,6 +234,7 @@ class Segment:
             ),
             pass_index=data.get("pass_index", PASS_ONE),
             speaker=data.get("speaker"),
+            language=data.get("language"),
         )
 
 
@@ -651,20 +659,30 @@ class JobConfig:
     """The job description: what to subtitle, into what, with which machine settings.
 
     This is `job.json`. A missing required field raises `FieldError` naming the
-    field, so the worker can exit 2 with the name instead of a traceback.
+    field, so the worker can exit 2 with the name instead of a traceback. A job has no
+    source language: the language of every spoken line is detected per line. A v0.2.0
+    file that still carries `source_lang` loads, and the value is not written back.
     """
 
     input_path: Path
     job_dir: Path
-    source_lang: str
     target_lang: str
     context: str = ""
     model: str = "large-v3"
     device: str = "auto"
     overwrite: bool = False
+    # Accepted from an older job file and never required or written. The pipeline does
+    # not read it: every line's language is labelled from its text.
+    source_lang: str | None = None
 
-    REQUIRED: ClassVar[tuple[str, ...]] = ("input_path", "job_dir", "source_lang", "target_lang")
-    OPTIONAL: ClassVar[tuple[str, ...]] = ("context", "model", "device", "overwrite")
+    REQUIRED: ClassVar[tuple[str, ...]] = ("input_path", "job_dir", "target_lang")
+    OPTIONAL: ClassVar[tuple[str, ...]] = (
+        "context",
+        "model",
+        "device",
+        "overwrite",
+        "source_lang",
+    )
 
     def __post_init__(self) -> None:
         for name in ("input_path", "job_dir"):
@@ -673,8 +691,9 @@ class JobConfig:
                 raise FieldError(f"job.{name} must be a Path, got {type(value).__name__}")
             if not str(value).strip():
                 raise FieldError(f"job.{name} must not be blank")
-        _code(self.source_lang, "job.source_lang")
         _code(self.target_lang, "job.target_lang")
+        if self.source_lang is not None:
+            _code(self.source_lang, "job.source_lang")
         if not isinstance(self.context, str):
             raise FieldError(f"job.context must be a str, got {type(self.context).__name__}")
         _code(self.model, "job.model")
@@ -687,7 +706,6 @@ class JobConfig:
         return {
             "input_path": str(self.input_path),
             "job_dir": str(self.job_dir),
-            "source_lang": self.source_lang,
             "target_lang": self.target_lang,
             "context": self.context,
             "model": self.model,
@@ -708,10 +726,10 @@ class JobConfig:
         return cls(
             input_path=Path(data["input_path"]),
             job_dir=Path(data["job_dir"]),
-            source_lang=data["source_lang"],
             target_lang=data["target_lang"],
             context=data.get("context", ""),
             model=data.get("model", "large-v3"),
             device=data.get("device", "auto"),
             overwrite=data.get("overwrite", False),
+            source_lang=data.get("source_lang"),
         )

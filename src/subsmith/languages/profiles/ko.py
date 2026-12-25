@@ -1,4 +1,5 @@
-"""Korean: the source profile for the first shipped pair."""
+"""Korean: a shipped profile for either role: speech in Korean into another language,
+or another language's speech into Korean."""
 
 from subsmith.languages.attribution import WordAttribution
 from subsmith.languages.profile import Codes, LanguageProfile, OnscreenOcr, PromptRules
@@ -20,10 +21,16 @@ KOREAN_CREDIT_WORDS: tuple[str, ...] = ("출처", "제공", "사진", "자료", 
 # (`사진 잘 찍었네`) is still a caption: the tail is the label's last word, not any word.
 KOREAN_SPACE_SEPARATED: tuple[str, ...] = ("출처", "제공")
 
+TARGET_RULES = """\
+Write natural spoken Korean in the register of the scene, not a word-for-word gloss.
+Keep names and honorifics as Korean writes them and end each sentence with the speech
+level the speaker and addressee call for. Never use em-dashes or en-dashes in the
+subtitle text. Rewrite the line with a comma, a colon, parentheses or a full stop instead."""
+
 PROFILE = LanguageProfile(
     tag=Tag("ko"),
     name="Korean",
-    prompt=PromptRules(source_rules=SOURCE_RULES),
+    prompt=PromptRules(source_rules=SOURCE_RULES, target_rules=TARGET_RULES),
     cue=CUE_DEFAULTS,
     codes=Codes(aliases=("kor",), iso_639_2b="kor"),
     script=HANGUL,
@@ -36,4 +43,10 @@ PROFILE = LanguageProfile(
     onscreen=OnscreenOcr(recognisers=("korean_mobile",)),
 )
 
-__all__ = ["KOREAN_CREDIT_WORDS", "KOREAN_SPACE_SEPARATED", "PROFILE", "SOURCE_RULES"]
+__all__ = [
+    "KOREAN_CREDIT_WORDS",
+    "KOREAN_SPACE_SEPARATED",
+    "PROFILE",
+    "SOURCE_RULES",
+    "TARGET_RULES",
+]

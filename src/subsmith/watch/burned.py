@@ -113,7 +113,7 @@ class BurnedInChecker:
     def __init__(
         self,
         *,
-        source: LanguageProfile,
+        source: LanguageProfile | None,
         settings: BurnedInSettings,
         frames_for: Callable[[Path], FrameSource],
         ocr_for: Callable[[LanguageProfile], OcrEngine],
@@ -138,6 +138,17 @@ class BurnedInChecker:
                 verdict=BURNED_IN_OFF,
                 skip=False,
                 evidence="watch.burned_in.detect = false, so the burned-in check was off",
+            )
+        if self._source is None:
+            return BurnedInVerdict(
+                video=path,
+                target=target,
+                verdict=BURNED_IN_AMBIGUOUS,
+                skip=False,
+                evidence=(
+                    "no source language is configured, so burned-in captions cannot be"
+                    " attributed to a script"
+                ),
             )
         if self._source.script == target.script:
             return BurnedInVerdict(

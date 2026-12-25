@@ -23,9 +23,11 @@ import pytest
 from subsmith.languages import load_pair
 from subsmith.languages.profile import LanguageProfile
 from subsmith.pipeline.glossary import NominatedTerm, NominatorError
+from subsmith.pipeline.labelling import LabellerUnavailable, LabelRejected
 from subsmith.pipeline.openai_client import (
     JSON_OBJECT,
     OpenAIChatClient,
+    OpenAILanguageLabeller,
     OpenAITermNominator,
     OpenAITranslator,
     chat_client_from_settings,
@@ -107,16 +109,34 @@ class ScriptedChatClient:
 
 def test_the_answer_is_parsed_into_an_id_keyed_map() -> None:
     client = ScriptedChatClient([json_reply(GOLDEN_TRANSLATIONS)])
-    translator = OpenAITranslator(client, ko(), en())
+    translator = OpenAITranslator(client, en(), {"ko": ko()})
 
     answer = translator.translate(request())
 
     assert answer == {str(key): value for key, value in GOLDEN_TRANSLATIONS.items()}
 
 
+def test_each_request_composes_from_its_own_source_profile() -> None:
+    japanese = load_pair("ja", "en").source
+    client = ScriptedChatClient([json_reply(GOLDEN_TRANSLATIONS)])
+    translator = OpenAITranslator(client, en(), {"ko": ko(), "ja": japanese})
+    request_from_japanese = TranslationRequest(
+        units=tuple(
+            TranslationUnit(id=segment.id, text=segment.text) for segment in GOLDEN_SEGMENTS
+        ),
+        source_lang="ja",
+        target_lang="en",
+    )
+
+    translator.translate(request_from_japanese)
+
+    assert "## Source language: Japanese [ja]" in client.system_prompts[0]
+    assert "## Target language: English [en]" in client.system_prompts[0]
+
+
 def test_the_translator_asks_for_a_json_object_with_an_id_to_text_user_message() -> None:
     client = ScriptedChatClient([json_reply(GOLDEN_TRANSLATIONS)])
-    translator = OpenAITranslator(client, ko(), en())
+    translator = OpenAITranslator(client, en(), {"ko": ko()})
 
     translator.translate(request())
 
@@ -128,7 +148,7 @@ def test_the_translator_asks_for_a_json_object_with_an_id_to_text_user_message()
 
 def test_the_job_context_reaches_the_system_message() -> None:
     client = ScriptedChatClient([json_reply(GOLDEN_TRANSLATIONS)])
-    translator = OpenAITranslator(client, ko(), en())
+    translator = OpenAITranslator(client, en(), {"ko": ko()})
 
     translator.translate(request(context="A variety show."))
 
@@ -137,7 +157,7 @@ def test_the_job_context_reaches_the_system_message() -> None:
 
 def test_validation_feedback_is_rendered_into_the_system_message() -> None:
     client = ScriptedChatClient([json_reply(GOLDEN_TRANSLATIONS)])
-    translator = OpenAITranslator(client, ko(), en())
+    translator = OpenAITranslator(client, en(), {"ko": ko()})
 
     translator.translate(request(feedback="missing ids: 3"))
 
@@ -147,7 +167,7 @@ def test_validation_feedback_is_rendered_into_the_system_message() -> None:
 
 def test_every_glossary_row_with_a_rendering_reaches_the_system_message() -> None:
     client = ScriptedChatClient([json_reply(GOLDEN_TRANSLATIONS)])
-    translator = OpenAITranslator(client, ko(), en())
+    translator = OpenAITranslator(client, en(), {"ko": ko()})
     glossary = (("Minjun", "민준"), ("Seoul", "서울"), ("Gimpo", ""))
 
     translator.translate(request(glossary=glossary))
@@ -161,7 +181,7 @@ def test_every_glossary_row_with_a_rendering_reaches_the_system_message() -> Non
 def test_an_answer_that_is_not_a_json_object_is_rejected() -> None:
     for reply in ("this is not json", '["one", "two", "three"]'):
         client = ScriptedChatClient([reply])
-        translator = OpenAITranslator(client, ko(), en())
+        translator = OpenAITranslator(client, en(), {"ko": ko()})
 
         with pytest.raises(ResponseRejected, match="did not return a JSON object"):
             translator.translate(request())
@@ -179,7 +199,7 @@ def test_the_nominator_reads_a_terms_object() -> None:
             )
         ]
     )
-    nominator = OpenAITermNominator(client=client, source=ko())
+    nominator = OpenAITermNominator(client=client)
     terms = nominator.nominate(GOLDEN_SEGMENTS, context="a show interview")
 
     assert terms == (NominatedTerm("지효", "Jihyo", "person"),)
@@ -192,7 +212,7 @@ def test_the_nominator_reads_a_terms_object() -> None:
 
 def test_the_nominator_retries_once_on_a_bad_answer() -> None:
     client = ScriptedChatClient(["not json", json.dumps({"terms": []})])
-    nominator = OpenAITermNominator(client=client, source=ko())
+    nominator = OpenAITermNominator(client=client)
 
     assert nominator.nominate(GOLDEN_SEGMENTS) == ()
     assert len(client.calls) == 2
@@ -201,7 +221,7 @@ def test_the_nominator_retries_once_on_a_bad_answer() -> None:
 
 def test_the_nominator_raises_after_two_bad_answers() -> None:
     client = ScriptedChatClient(["not json", "still not json"])
-    nominator = OpenAITermNominator(client=client, source=ko())
+    nominator = OpenAITermNominator(client=client)
 
     with pytest.raises(NominatorError, match="not JSON"):
         nominator.nominate(GOLDEN_SEGMENTS)
@@ -209,7 +229,7 @@ def test_the_nominator_raises_after_two_bad_answers() -> None:
 
 def test_a_transport_failure_is_a_nominator_error() -> None:
     client = ScriptedChatClient([RequestFailed("endpoint down")])
-    nominator = OpenAITermNominator(client=client, source=ko())
+    nominator = OpenAITermNominator(client=client)
 
     with pytest.raises(NominatorError, match="endpoint down"):
         nominator.nominate(GOLDEN_SEGMENTS)
@@ -217,7 +237,7 @@ def test_a_transport_failure_is_a_nominator_error() -> None:
 
 def test_an_empty_transcript_makes_no_call() -> None:
     client = ScriptedChatClient([json.dumps({"terms": []})])
-    nominator = OpenAITermNominator(client=client, source=ko())
+    nominator = OpenAITermNominator(client=client)
 
     assert nominator.nominate(()) == ()
     assert client.calls == []
@@ -434,17 +454,80 @@ def test_only_a_content_policy_answer_is_a_refusal() -> None:
 def test_a_refusal_names_the_call_it_came_from() -> None:
     translator = OpenAITranslator(
         client=ScriptedChatClient([ProviderRefusal("content_policy_violation", call="chat")]),
-        source=ko(),
         target=en(),
+        sources={"ko": ko()},
     )
     with pytest.raises(ProviderRefusal) as refusal:
         translator.translate(request())
     assert refusal.value.call == "translate"
 
     nominator = OpenAITermNominator(
-        client=ScriptedChatClient([ProviderRefusal("content_policy_violation", call="chat")]),
-        source=ko(),
+        client=ScriptedChatClient([ProviderRefusal("content_policy_violation", call="chat")])
     )
     with pytest.raises(ProviderRefusal) as refusal:
         nominator.nominate(GOLDEN_SEGMENTS)
     assert refusal.value.call == "glossary"
+
+    labeller = OpenAILanguageLabeller(
+        client=ScriptedChatClient([ProviderRefusal("content_policy_violation", call="chat")]),
+        allowed=("en", "ko"),
+    )
+    with pytest.raises(ProviderRefusal) as refusal:
+        labeller.label(GOLDEN_SEGMENTS)
+    assert refusal.value.call == "label"
+
+
+# --- the language labeller: one validated label per decoded line ---------------------
+
+
+def test_the_labeller_asks_for_one_label_per_line_with_the_allowed_vocabulary_and_context() -> None:
+    client = ScriptedChatClient([json_reply({1: "ko", 2: "en", 3: "ko"})])
+    labeller = OpenAILanguageLabeller(client=client, allowed=("en", "ko"))
+
+    labels = labeller.label(GOLDEN_SEGMENTS, context="a bilingual interview")
+
+    assert labels == {1: "ko", 2: "en", 3: "ko"}
+    assert client.calls[0]["response_format"] == JSON_OBJECT
+    assert "en, ko, other" in client.system_prompts[0]
+    assert "a bilingual interview" in client.system_prompts[0]
+    payload = json.loads(client.user_payloads[0])
+    assert payload == {str(segment.id): segment.text for segment in GOLDEN_SEGMENTS}
+
+
+def test_the_labeller_retries_once_with_the_validation_error_and_recovers() -> None:
+    client = ScriptedChatClient(
+        [json_reply({1: "ko", 2: "fr", 3: "ko"}), json_reply({1: "ko", 2: "en", 3: "ko"})]
+    )
+    labeller = OpenAILanguageLabeller(client=client, allowed=("en", "ko"))
+
+    labels = labeller.label(GOLDEN_SEGMENTS)
+
+    assert labels == {1: "ko", 2: "en", 3: "ko"}
+    assert len(client.calls) == 2
+    assert "Correction" in client.system_prompts[1]
+    assert "not one of the allowed labels" in client.system_prompts[1]
+
+
+def test_a_labeller_reply_that_stays_invalid_is_rejected() -> None:
+    for reply in (json_reply({1: "ko", 2: "en"}), json_reply({1: "ko", 2: "en", 3: "xx"})):
+        client = ScriptedChatClient([reply, reply])
+        labeller = OpenAILanguageLabeller(client=client, allowed=("en", "ko"))
+
+        with pytest.raises(LabelRejected):
+            labeller.label(GOLDEN_SEGMENTS)
+
+
+def test_a_labeller_transport_failure_is_unavailable_for_the_fallback() -> None:
+    client = ScriptedChatClient([RequestFailed("gateway down")])
+    labeller = OpenAILanguageLabeller(client=client, allowed=("en", "ko"))
+
+    with pytest.raises(LabellerUnavailable, match="gateway down"):
+        labeller.label(GOLDEN_SEGMENTS)
+
+
+def test_an_empty_labelling_transcript_makes_no_call() -> None:
+    client = ScriptedChatClient([json_reply({})])
+    labeller = OpenAILanguageLabeller(client=client, allowed=("en", "ko"))
+
+    assert labeller.label(()) == {}
+    assert client.calls == []

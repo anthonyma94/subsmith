@@ -595,6 +595,21 @@ def test_an_unshipped_watch_source_language_is_refused_without_the_language_tabl
     assert "language table" not in err, err
 
 
+def test_watch_settings_load_without_a_source_language_and_warn_when_a_v0_2_one_is_present(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = tmp_path / "home"
+    write_settings(home, BASE + "\n[watch]\ninclude = []\n")
+    code, _, err = run_cli(["--home", str(home), "settings", "check"], capsys)
+    assert code == 0, err
+    assert err == ""
+
+    write_settings(home, BASE + '\n[watch]\nsource_lang = "ko"\n')
+    code, _, err = run_cli(["--home", str(home), "settings", "check"], capsys)
+    assert code == 0, err
+    assert "watch.source_lang is ignored" in err
+
+
 # --- the output table: the vendor warning ----------------------------------------------
 
 

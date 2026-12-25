@@ -35,8 +35,8 @@ from subsmith.languages.profile import (
     CueSettings,
     LanguagePair,
     LanguageProfile,
-    require_role_fragments,
 )
+from subsmith.languages.profiles import REGISTRY
 from subsmith.onscreen.run import OnscreenResult, OnscreenStage, resolve_engine, run_onscreen
 from subsmith.paths import JobLock, JobLockedError
 from subsmith.pipeline.ass import write_ass
@@ -55,8 +55,14 @@ from subsmith.pipeline.ingest import AudioFile, MediaReading, Runner, ingest, lo
 from subsmith.pipeline.interpretation import (
     DroppedSpan,
     InterpretationError,
-    SpeechRun,
-    interpret_runs,
+    Routing,
+    route_lines,
+)
+from subsmith.pipeline.labelling import (
+    LabellingError,
+    apply_labels,
+    detector_labels,
+    validate_labels,
 )
 from subsmith.pipeline.naming import NameStyle, deliverable_stem
 from subsmith.pipeline.output import (
@@ -72,6 +78,7 @@ from subsmith.pipeline.output import (
 )
 from subsmith.pipeline.protocols import (
     LanguageDetector,
+    LanguageLabeller,
     PhaseCallback,
     ProgressCallback,
     TermNominator,
@@ -85,6 +92,7 @@ from subsmith.pipeline.translate import (
     TranslationEntry,
     TranslationResult,
     load_translated,
+    source_lang_header,
     translate_segments,
 )
 from subsmith.pipeline.types import (
@@ -231,12 +239,13 @@ class RunSet:
 
 @dataclass(frozen=True, slots=True)
 class _Head:
-    """Everything the targets share: the probe, the audio, the segments, the picture."""
+    """Everything the targets share: the probe, the audio, the labelled segments, the picture."""
 
     job: JobConfig
     probe: Probe
     audio: AudioFile
     segments: tuple[Segment, ...]
+    routing: Routing
     glossary: Glossary
     disagreements: tuple[int, ...]
     onscreen: OnscreenResult | None
@@ -244,7 +253,6 @@ class _Head:
     device: str
     model: str
     resumed: bool
-    dropped: tuple[DroppedSpan, ...] = ()
 
 
 def merge_passes(
@@ -264,7 +272,7 @@ def merge_passes(
         if first.text == second.text:
             kept.append(first)
         else:
-            kept.append(second)
+            kept.append(replace(second, language=first.language))
             disagreements.append(second.id)
     return tuple(kept), tuple(disagreements)
 
@@ -299,7 +307,6 @@ def _same_job_snapshot(snapshot: Path, job: JobConfig) -> bool:
     )
     return (
         stored_input.resolve() == job.input_path.resolve()
-        and stored.source_lang == job.source_lang
         and stored.context == job.context
         and stored.model == job.model
         and stored.device == job.device
@@ -372,22 +379,109 @@ def _progress_callback(
     return report
 
 
+def _label_segments(
+    segments: Sequence[Segment],
+    *,
+    labeller: LanguageLabeller | None,
+    detector: LanguageDetector | None,
+    audio_path: Path,
+    context: str,
+    shipped: Sequence[str],
+    tag_for: Callable[[str], str | None] | None,
+    on_progress: ProgressSink | None,
+) -> tuple[Segment, ...]:
+    """Give every decoded line one routing label.
+
+    The gateway model reads the transcript text with the job's context and answers one
+    label per line, validated to exactly the decoded ids and the shipped tags plus
+    `other`. A failed or unavailable gateway falls back to the local speech-run detector,
+    which labels each line from the run it sits in. With neither seam wired, a line keeps
+    the label the decoder supplied and a line without one is refused.
+    """
+    ids = tuple(segment.id for segment in segments)
+    labels: dict[int, str] | None = None
+    if labeller is not None:
+        try:
+            labels = validate_labels(
+                labeller.label(segments, context=context),
+                ids,
+                allowed=(*shipped, "other"),
+            )
+        except LabellingError:
+            labels = None
+    if labels is None and detector is not None:
+        runs = tuple(detector.speech_runs(audio_path))
+        detect_progress, detect_phase = _transcribe_callbacks(on_progress, PASS_ONE)
+        tokens = tuple(
+            detector.detect_language(
+                audio_path,
+                run,
+                on_progress=detect_progress,
+                on_phase=detect_phase,
+            )
+            for run in runs
+        )
+        labels = detector_labels(segments, runs, tokens, tag_for=tag_for, shipped=shipped)
+    if labels is None:
+        carried = {segment.id: segment.language for segment in segments}
+        missing = sorted(segment.id for segment in segments if segment.language is None)
+        if missing:
+            raise RunError(
+                "no language labeller or detector is wired and segment(s)"
+                f" {', '.join(str(value) for value in missing)} carry no language label"
+            )
+        labels = {key: (value or "").strip().lower() for key, value in carried.items()}
+    return apply_labels(segments, labels)
+
+
+def _route(
+    job: JobConfig,
+    segments: Sequence[Segment],
+    *,
+    targets: Sequence[str],
+    shipped: Sequence[str],
+) -> Routing:
+    """Route decoded lines, naming the input file when the speech is refused."""
+    try:
+        return route_lines(segments, targets=targets, shipped=shipped)
+    except InterpretationError as error:
+        raise InterpretationError(f"{job.input_path}: {error}") from error
+
+
+def _needs_translation(kept: Sequence[Segment], targets: Sequence[str]) -> bool:
+    """Whether any kept line is translated into at least one target."""
+    target_set = {tag.strip().lower() for tag in targets}
+    return any(
+        (segment.language or "").strip().lower() != target
+        for segment in kept
+        for target in target_set
+    )
+
+
+def _source_tag(kept: Sequence[Segment]) -> str:
+    """The `source_tag` a target's QA report names: the kept lines' distinct labels."""
+    return source_lang_header(kept) or "unknown"
+
+
 def _head(
     job: JobConfig,
     *,
     transcriber: Transcriber,
     nominator: TermNominator | None,
-    source: LanguageProfile,
+    profiles: Mapping[str, LanguageProfile],
+    targets: Sequence[str],
+    reference: LanguageProfile,
     runner: Runner | None,
     on_stage: StageCallback | None,
     onscreen: OnscreenStage | None,
     source_path: Path | None,
     reading: MediaReading | None = None,
+    labeller: LanguageLabeller | None = None,
     detector: LanguageDetector | None = None,
     language_tag_for: Callable[[str], str | None] | None = None,
     on_progress: ProgressSink | None = None,
 ) -> _Head:
-    """Probe, extract, recognize twice, build the glossary and read the picture: once."""
+    """Probe, extract, recognize twice unforced, label, route, and read the picture: once."""
     job_dir = job.job_dir
     report = _reporter(on_stage)
     snapshot = (job_dir / JOB_FILENAME).resolve()
@@ -398,6 +492,7 @@ def _head(
         payload.pop("overwrite", None)  # a CLI switch, not job state
         write_json(snapshot, payload)
 
+    shipped = tuple(profiles)
     # Probe and extraction are one call because ingest commits them together: probe.json
     # exists only if the audio beside it passed verification, so resuming reads a validated
     # artifact and skips both stages instead of re-probing the container.
@@ -419,64 +514,33 @@ def _head(
         report("probe")
         report("extract")
 
-    # Recognition and the glossary are committed together: glossary.tsv is written before
-    # the second pass and segments.json after the merge, so a valid pair skips both stages.
-    # When ingest had to run again, the old segments describe audio that is no longer the
-    # job's input, so recognition runs again too.
+    # Recognition, labelling and the glossary are committed together: glossary.tsv is
+    # written before the second pass and segments.json after the merge, so a valid pair
+    # skips both stages.
     glossary_path = job_dir / GLOSSARY_FILENAME
     glossary: Glossary | None = None
     glossary_warning = ""
     resumed = False
     segments: tuple[Segment, ...] = ()
     disagreements: tuple[int, ...] = ()
-    dropped: tuple[DroppedSpan, ...] = ()
+    routing: Routing | None = None
     if reused_ingest:
         loaded = load_segments(job_dir)
         if loaded is not None and glossary_path.is_file():
+            loaded_segments, loaded_disagreements, loaded_warning, _stored = loaded
             glossary, _ = _read_working_glossary(glossary_path)
             if glossary is not None:
-                segments, disagreements, glossary_warning, dropped = loaded
+                segments = loaded_segments
+                disagreements = loaded_disagreements
+                glossary_warning = loaded_warning
+                routing = _route(job, segments, targets=targets, shipped=shipped)
                 resumed = True
     if not resumed:
-        language = source.whisper
-        # Every speech run is classified against the declared source before decoding:
-        # only the runs spoken in the source language are recognized, and the rest are
-        # recorded as dropped spans. A file the detector says is entirely another
-        # language is refused here, before any recognition or deliverable.
-        spans: tuple[SpeechRun, ...] | None = None
-        if detector is not None:
-            runs = tuple(detector.speech_runs(ingested.audio.path))
-            detect_progress, detect_phase = _transcribe_callbacks(on_progress, PASS_ONE)
-            tokens = tuple(
-                detector.detect_language(
-                    ingested.audio.path,
-                    run,
-                    on_progress=detect_progress,
-                    on_phase=detect_phase,
-                )
-                for run in runs
-            )
-            try:
-                interpretation = interpret_runs(
-                    runs,
-                    tokens,
-                    source_language=language,
-                    tag_for=language_tag_for,
-                )
-            except InterpretationError as error:
-                raise InterpretationError(f"{job.input_path}: {error}") from error
-            dropped = interpretation.dropped
-            # With nothing dropped the whole audio is decoded exactly as before; a
-            # dropped span restricts both passes to the runs kept as the source.
-            if dropped:
-                spans = interpretation.kept
         first_progress, first_phase = _transcribe_callbacks(on_progress, PASS_ONE)
         first_pass = tuple(
             transcriber.transcribe(
                 ingested.audio.path,
-                language=language,
                 pass_index=PASS_ONE,
-                spans=spans,
                 on_progress=first_progress,
                 on_phase=first_phase,
             )
@@ -486,6 +550,19 @@ def _head(
                 f"no speech was recognized in {job.input_path}; the file is silent or carries"
                 " no speech, so no subtitle file was written"
             )
+        labelled_first = _label_segments(
+            first_pass,
+            labeller=labeller,
+            detector=detector,
+            audio_path=ingested.audio.path,
+            context=job.context,
+            shipped=shipped,
+            tag_for=language_tag_for,
+            on_progress=on_progress,
+        )
+        # Routing the first pass decides the kept lines before the glossary is nominated
+        # and refuses a file whose speech has no shipped profile before any pass two.
+        first_routing = _route(job, labelled_first, targets=targets, shipped=shipped)
         report("transcribe")
 
         glossary, glossary_problem = _read_working_glossary(glossary_path)
@@ -498,33 +575,36 @@ def _head(
                 f" {glossary_problem}"
             )
         nominated: Sequence[NominatedTerm] = ()
-        if nominator is not None:
+        if nominator is not None and _needs_translation(first_routing.kept, targets):
             try:
-                nominated = tuple(nominator.nominate(first_pass, context=job.context))
+                nominated = tuple(nominator.nominate(first_routing.kept, context=job.context))
             except NominatorError as error:
                 warnings.append(str(error))
         glossary_warning = "; ".join(warnings)
+        kept_transcript = " ".join(segment.text for segment in first_routing.kept)
         glossary = merge_glossary(
             glossary,
             nominated,
-            transcript=" ".join(segment.text for segment in first_pass),
+            transcript=kept_transcript,
         )
         write_glossary(glossary_path, glossary)
         report("glossary")
 
+        # Pass two is one unforced decode over the whole audio, so every glossary row is a
+        # hotword for that pass, as the glossary property documents.
+        hotwords = glossary.hotwords
         second_progress, second_phase = _transcribe_callbacks(on_progress, PASS_TWO)
         second_pass = tuple(
             transcriber.transcribe(
                 ingested.audio.path,
-                language=language,
-                hotwords=glossary.hotwords,
+                hotwords=hotwords,
                 pass_index=PASS_TWO,
-                spans=spans,
                 on_progress=second_progress,
                 on_phase=second_phase,
             )
         )
-        segments, disagreements = merge_passes(first_pass, second_pass)
+        segments, disagreements = merge_passes(labelled_first, second_pass)
+        routing = _route(job, segments, targets=targets, shipped=shipped)
         # Commit the merged segments before the completion event: a caller's stage
         # callback may stop the run on a pending interrupt, and the finished recognition
         # pair must survive that stop for the next run to resume from.
@@ -534,11 +614,12 @@ def _head(
                 "segments": [segment.to_dict() for segment in segments],
                 "disagreements": list(disagreements),
                 "glossary_warning": glossary_warning,
-                "dropped": [span.to_dict() for span in dropped],
+                "dropped": [span.to_dict() for span in routing.dropped],
             },
         )
         report("transcribe")
     assert glossary is not None
+    assert routing is not None
 
     # The picture's text is read once the speech that classifies it exists, and before
     # translation, which is where the cards it keeps would go next.
@@ -546,9 +627,9 @@ def _head(
     if onscreen is not None:
         onscreen_result = run_onscreen(
             ingested.probe,
-            segments,
+            routing.kept,
             job_dir,
-            profile=source,
+            profile=reference,
             engine=onscreen.engine,
             ocr=onscreen.ocr,
             frames=onscreen.frames,
@@ -561,6 +642,7 @@ def _head(
         probe=ingested.probe,
         audio=ingested.audio,
         segments=segments,
+        routing=routing,
         glossary=glossary,
         disagreements=disagreements,
         onscreen=onscreen_result,
@@ -568,27 +650,6 @@ def _head(
         device=transcriber.device,
         model=transcriber.model,
         resumed=resumed,
-        dropped=dropped,
-    )
-
-
-def _recognised_as_target(
-    segments: Sequence[Segment], *, source_lang: str, target_lang: str
-) -> TranslationResult:
-    """The recognised text already in the target language, with no request or chunk.
-
-    Chunk 0 and attempt 0 mark that no request produced these entries, and a same-language
-    run writes no `translated.json`.
-    """
-    return TranslationResult(
-        source_lang=source_lang,
-        target_lang=target_lang,
-        entries={
-            segment.id: TranslationEntry(text=segment.text, chunk=0, attempt=0)
-            for segment in segments
-        },
-        chunks=(),
-        calls=0,
     )
 
 
@@ -596,7 +657,7 @@ def _tail(
     head: _Head,
     *,
     job: JobConfig,
-    pair: LanguagePair,
+    target: LanguageProfile,
     translator: Translator | None,
     cue: CueSettings,
     condenser: CondenseHook | None,
@@ -607,6 +668,7 @@ def _tail(
 ) -> RunResult:
     """Translate, fit and write one target, into its own working directory."""
     report = _reporter(on_stage)
+    target_tag = str(target.tag)
     try:
         work_dir.mkdir(parents=True, exist_ok=True)
     except OSError as error:
@@ -618,16 +680,26 @@ def _tail(
             f"cannot create deliverable directory {deliverables.directory}: {error}"
         ) from error
 
+    kept = head.routing.kept
+    to_translate = tuple(
+        segment for segment in kept if (segment.language or "").strip().lower() != target_tag
+    )
+    spoken = tuple(
+        segment for segment in kept if (segment.language or "").strip().lower() == target_tag
+    )
+    entries: dict[int, TranslationEntry] = {
+        segment.id: TranslationEntry(text=segment.text, chunk=0, attempt=0) for segment in spoken
+    }
     translation: TranslationResult
     reuse = head.resumed
-    if pair.translates:
-        assert translator is not None
+    if to_translate:
+        if translator is None:
+            raise RunError(f"the target {target_tag} needs a translator for this speech")
         loaded_translation = (
             load_translated(
                 work_dir / TRANSLATED_FILENAME,
-                segments=head.segments,
-                source_lang=job.source_lang,
-                target_lang=job.target_lang,
+                segments=to_translate,
+                target_lang=target_tag,
                 context=job.context,
                 glossary=head.glossary.pairs,
             )
@@ -636,28 +708,48 @@ def _tail(
         )
         if loaded_translation is None:
             reuse = False
-            translation = translate_segments(
-                head.segments,
+            translated = translate_segments(
+                to_translate,
                 translator,
-                source_lang=job.source_lang,
-                target_lang=job.target_lang,
+                target_lang=target_tag,
                 output_path=work_dir / TRANSLATED_FILENAME,
                 context=job.context,
                 glossary=head.glossary.pairs,
-                on_progress=_progress_callback(on_progress, "translate", str(pair.target.tag)),
+                on_progress=_progress_callback(on_progress, "translate", target_tag),
             )
             report("translate")
+            entries.update(translated.entries)
+            translation = TranslationResult(
+                source_lang=translated.source_lang,
+                target_lang=translated.target_lang,
+                entries=dict(entries),
+                chunks=translated.chunks,
+                calls=translated.calls,
+                fingerprint=translated.fingerprint,
+            )
         else:
-            translation = loaded_translation
+            entries.update(loaded_translation.entries)
+            translation = TranslationResult(
+                source_lang=loaded_translation.source_lang,
+                target_lang=loaded_translation.target_lang,
+                entries=dict(entries),
+                chunks=loaded_translation.chunks,
+                calls=loaded_translation.calls,
+                fingerprint=loaded_translation.fingerprint,
+            )
     else:
-        translation = _recognised_as_target(
-            head.segments, source_lang=job.source_lang, target_lang=job.target_lang
+        translation = TranslationResult(
+            source_lang=_source_tag(kept),
+            target_lang=target_tag,
+            entries=entries,
+            chunks=(),
+            calls=0,
         )
 
     policy = CuePolicy(**cue.model_dump())
-    fit_glossary = head.glossary.targets if pair.translates else ()
+    fit_glossary = head.glossary.targets if to_translate else ()
     fingerprint = cue_fingerprint(
-        head.segments,
+        kept,
         translation.translations,
         policy,
         fit_glossary,
@@ -666,7 +758,7 @@ def _tail(
     ran_fit = fitted is None
     if fitted is None:
         fitted = fit_cues(
-            head.segments,
+            kept,
             translation.translations,
             policy,
             condenser=condenser,
@@ -686,7 +778,7 @@ def _tail(
     if ran_fit:
         report("fit")
 
-    stem = deliverable_stem(job.input_path, pair.target.tag, deliverables.naming)
+    stem = deliverable_stem(job.input_path, target.tag, deliverables.naming)
     written: dict[str, Path] = {}
     for name in deliverables.formats:
         destination = deliverables.directory / f"{stem}.{name}"
@@ -710,18 +802,18 @@ def _tail(
 
     qa: dict[str, Any] = measure_qa(
         fitted.cues,
-        head.segments,
-        source_tag=str(pair.source.tag),
-        target_tag=str(pair.target.tag),
+        kept,
+        source_tag=_source_tag(kept),
+        target_tag=target_tag,
         device=head.device,
         model=head.model,
-        glossary=head.glossary.pairs if pair.translates else (),
+        glossary=head.glossary.pairs if to_translate else (),
         untranslated=translation.failed_ids,
         disagreements=head.disagreements,
         onset_ms=first_speech_onset_ms(head.audio.path),
         offset_ms=head.probe.start_offset_ms,
         glossary_warning=head.glossary_warning,
-        dropped=head.dropped,
+        dropped=head.routing.dropped,
     )
     if head.onscreen is not None:
         block = head.onscreen.qa.to_dict()
@@ -739,7 +831,7 @@ def _tail(
         job=job,
         probe=head.probe,
         audio=head.audio,
-        segments=head.segments,
+        segments=kept,
         glossary=head.glossary,
         translation=translation,
         fit=fitted,
@@ -749,7 +841,7 @@ def _tail(
         onscreen=head.onscreen,
         ass_path=written.get("ass"),
         work_dir=work_dir,
-        dropped=head.dropped,
+        dropped=head.routing.dropped,
     )
 
 
@@ -758,12 +850,27 @@ def _target_cue(target: LanguageProfile) -> CueSettings:
     return target.cue
 
 
+def _profiles(
+    profiles: Mapping[str, LanguageProfile] | None,
+    targets: Sequence[LanguageProfile],
+) -> dict[str, LanguageProfile]:
+    """The shipped profiles a run routes against: the registry plus any injected target."""
+    mapping: dict[str, LanguageProfile] = {
+        str(profile.tag): profile for profile in REGISTRY.profiles.values()
+    }
+    if profiles is not None:
+        mapping = {tag.strip().lower(): profile for tag, profile in profiles.items()}
+    for target in targets:
+        mapping.setdefault(str(target.tag), target)
+    return mapping
+
+
 def run_targets(
     job: JobConfig,
     *,
-    source: LanguageProfile,
     targets: Sequence[LanguageProfile],
     transcriber: Transcriber,
+    profiles: Mapping[str, LanguageProfile] | None = None,
     translator_for: Callable[[LanguageProfile], Translator] | None = None,
     nominator: TermNominator | None = None,
     cue_for: Callable[[LanguageProfile], CueSettings] | None = None,
@@ -776,21 +883,24 @@ def run_targets(
     on_target: Callable[[RunResult], None] | None = None,
     checkpoint: Callable[[], None] | None = None,
     reading: MediaReading | None = None,
+    labeller: LanguageLabeller | None = None,
     detector: LanguageDetector | None = None,
     language_tag_for: Callable[[str], str | None] | None = None,
     on_progress: ProgressSink | None = None,
 ) -> RunSet:
     """Run recognition once and translate, fit and write once per target.
 
-    `translator_for` builds one translator per target, because a translator carries the
-    pair's two profiles; it may be omitted when no target differs from the source, and a
-    job that needs one without it is refused. `cue_for` answers the cue values the fit
-    stage uses for a tag, which is how the settings object reaches it; the target's own
-    profile answers when the caller passes none. `on_target` receives each finished
-    target's result after its artifacts are committed, and `checkpoint` runs before the
-    first target and again after that handoff, so a caller can emit a finished target's
-    deliverables and then stop a multi-target job between targets without the pipeline
-    knowing what a signal is.
+    Recognition decodes once without a forced language, every decoded line is labelled
+    and routed against the target set, and each target translates only the kept lines
+    whose language differs from its own. `translator_for` builds one translator per target
+    and is called only for a target that has a line to translate; a target whose lines are
+    all already in its language runs the same-language path with no call. `cue_for`
+    answers the cue values the fit stage uses for a tag, which is how the settings object
+    reaches it; the target's own profile answers when the caller passes none. `on_target`
+    receives each finished target's result after its artifacts are committed, and
+    `checkpoint` runs before the first target and again after that handoff, so a caller
+    can emit a finished target's deliverables and then stop a multi-target job between
+    targets without the pipeline knowing what a signal is.
 
     `reading` is an ffprobe answer the caller already holds (the CLI's existing-target
     gate); passing it lets ingest reuse that read instead of probing the input again.
@@ -801,57 +911,55 @@ def run_targets(
     """
     if onscreen is not None:
         resolve_engine(onscreen.engine)
-    pairs = tuple(LanguagePair(source=source, target=target) for target in targets)
-    if not pairs:
+    target_list = tuple(targets)
+    if not target_list:
         raise RunError("a job needs at least one target language")
-    for pair in pairs:
-        require_role_fragments(pair)
-    translates = any(pair.translates for pair in pairs)
-    if job.source_lang != str(source.tag):
+    target_tags = tuple(str(target.tag) for target in target_list)
+    if job.target_lang != target_tags[0]:
         raise RunError(
-            f"the job asks for source {job.source_lang}, but this run carries {source.tag}"
+            f"the job asks for target {job.target_lang}, but this run starts with {target_tags[0]}"
         )
-    if job.target_lang != str(pairs[0].target.tag):
-        raise RunError(
-            f"the job asks for target {job.target_lang}, but this run starts with"
-            f" {pairs[0].target.tag}"
-        )
+    profile_map = _profiles(profiles, target_list)
+    reference = target_list[0]
     job.job_dir.mkdir(parents=True, exist_ok=True)
     try:
         with JobLock(job.job_dir):
             head = _head(
                 job,
                 transcriber=transcriber,
-                nominator=nominator if translates else None,
-                source=source,
+                nominator=nominator,
+                profiles=profile_map,
+                targets=target_tags,
+                reference=reference,
                 runner=runner,
                 on_stage=on_stage,
                 onscreen=onscreen,
                 source_path=source_path,
                 reading=reading,
+                labeller=labeller,
                 detector=detector,
                 language_tag_for=language_tag_for,
                 on_progress=on_progress,
             )
-            shared = len(pairs) > 1
+            shared = len(target_list) > 1
             results: list[RunResult] = []
             if checkpoint is not None:
                 checkpoint()
-            for pair in pairs:
-                tag = str(pair.target.tag)
+            for target in target_list:
+                tag = str(target.tag)
                 translator: Translator | None = None
-                if pair.translates:
+                if _needs_translation(head.routing.kept, (tag,)):
                     if translator_for is None:
                         raise RunError(
-                            f"the target {tag} differs from {source.tag} and needs a translator"
+                            f"the target {tag} needs a translator for the speech in this file"
                         )
-                    translator = translator_for(pair.target)
+                    translator = translator_for(target)
                 result = _tail(
                     head,
                     job=replace(job, target_lang=tag),
-                    pair=pair,
+                    target=target,
                     translator=translator,
-                    cue=(cue_for or _target_cue)(pair.target),
+                    cue=(cue_for or _target_cue)(target),
                     condenser=condenser,
                     on_stage=on_stage,
                     work_dir=job.job_dir / tag if shared else job.job_dir,
@@ -872,7 +980,7 @@ def run_targets(
                 onscreen=head.onscreen,
                 disagreements=head.disagreements,
                 targets=tuple(results),
-                dropped=head.dropped,
+                dropped=head.routing.dropped,
             )
     except JobLockedError as error:
         raise JobHeldError(str(error)) from error
@@ -882,9 +990,11 @@ def run_job(
     job: JobConfig,
     *,
     transcriber: Transcriber,
-    translator: Translator,
+    translator: Translator | None,
     nominator: TermNominator | None = None,
-    pair: LanguagePair,
+    pair: LanguagePair | None = None,
+    target: LanguageProfile | None = None,
+    profiles: Mapping[str, LanguageProfile] | None = None,
     cue: CueSettings | None = None,
     runner: Runner | None = None,
     condenser: CondenseHook | None = None,
@@ -892,6 +1002,7 @@ def run_job(
     onscreen: OnscreenStage | None = None,
     source_path: Path | None = None,
     reading: MediaReading | None = None,
+    labeller: LanguageLabeller | None = None,
     detector: LanguageDetector | None = None,
     language_tag_for: Callable[[str], str | None] | None = None,
     on_progress: ProgressSink | None = None,
@@ -901,29 +1012,39 @@ def run_job(
     This is the single-target shape the pipeline's own tests and the job-file contract
     drive: the subtitle lands beside the video and the working files stay in the job
     directory. The CLI writes the deliverables a person keeps through `run_targets`, which
-    is the same head and tail.
+    is the same head and tail. `pair` is accepted as the target profile plus the reference
+    profile the on-screen stage uses; the source half no longer decides which lines are
+    kept, because routing reads every line's label.
     """
     if onscreen is not None:
         resolve_engine(onscreen.engine)
-    if job.source_lang != pair.source.tag or job.target_lang != pair.target.tag:
+    resolved_target = target if target is not None else pair.target if pair is not None else None
+    if resolved_target is None:
+        resolved_target = REGISTRY.profile(job.target_lang)
+    if job.target_lang != str(resolved_target.tag):
         raise RunError(
-            f"the job asks for {job.source_lang}->{job.target_lang}, but this pair is"
-            f" {pair.source.tag}->{pair.target.tag}"
+            f"the job asks for target {job.target_lang}, but this run carries {resolved_target.tag}"
         )
-    resolved_cue = pair.target.cue if cue is None else cue
+    reference = pair.source if pair is not None else resolved_target
+    profile_map = _profiles(profiles, (resolved_target,))
+    profile_map.setdefault(str(reference.tag), reference)
+    resolved_cue = resolved_target.cue if cue is None else cue
     job.job_dir.mkdir(parents=True, exist_ok=True)
     try:
         with JobLock(job.job_dir):
             head = _head(
                 job,
                 transcriber=transcriber,
-                nominator=nominator if pair.translates else None,
-                source=pair.source,
+                nominator=nominator,
+                profiles=profile_map,
+                targets=(str(resolved_target.tag),),
+                reference=reference,
                 runner=runner,
                 on_stage=on_stage,
                 onscreen=onscreen,
                 source_path=source_path,
                 reading=reading,
+                labeller=labeller,
                 detector=detector,
                 language_tag_for=language_tag_for,
                 on_progress=on_progress,
@@ -931,7 +1052,7 @@ def run_job(
             return _tail(
                 head,
                 job=job,
-                pair=pair,
+                target=resolved_target,
                 translator=translator,
                 cue=resolved_cue,
                 condenser=condenser,

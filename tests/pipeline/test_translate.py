@@ -30,10 +30,16 @@ from subsmith.pipeline.types import FieldError, Segment
 from tests.fakes import GOLDEN_SEGMENTS, GOLDEN_TRANSLATIONS, FakeTranslator
 
 
-def segments(count: int, *, first: int = 1) -> list[Segment]:
+def segments(count: int, *, first: int = 1, language: str = "ko") -> list[Segment]:
     """`count` synthetic segments, one second apart, ids running from `first`."""
     return [
-        Segment(id=index, start_ms=index * 1000, end_ms=index * 1000 + 800, text=f"line {index}")
+        Segment(
+            id=index,
+            start_ms=index * 1000,
+            end_ms=index * 1000 + 800,
+            text=f"line {index}",
+            language=language,
+        )
         for index in range(first, first + count)
     ]
 
@@ -53,24 +59,31 @@ def run(
     return translate_segments(
         source_segments,
         translator,
-        source_lang="ko",
         target_lang="en",
         output_path=path,
         **kwargs,
     )
 
 
-# --- the glossary reaches every chunk's prompt ----------------------------------------
+# --- a glossary row reaches the chunk whose text mentions it --------------------------
 
 
-def test_every_chunk_carries_every_glossary_row_into_its_request(tmp_path: Path) -> None:
-    pairs = (("Minjun", "민준"), ("Seoul", "서울"))
+def test_a_glossary_row_reaches_the_chunk_whose_text_mentions_it(tmp_path: Path) -> None:
+    pairs = (("Minjun", "Min-jun"), ("Seoul", "Seoul"))
+    mentions = [
+        Segment(1, 0, 800, "Minjun arrived early.", language="ko"),
+        Segment(2, 1_000, 1_800, "no name here.", language="ko"),
+        Segment(3, 2_000, 2_800, "Seoul is far.", language="ko"),
+    ]
     translator = FakeTranslator()
 
-    run(segments(5), translator, tmp_path / "translated.json", glossary=pairs, chunk_size=2)
+    run(mentions, translator, tmp_path / "translated.json", glossary=pairs, chunk_size=2)
 
-    assert len(translator.requests) == 3
-    assert [request.glossary for request in translator.requests] == [pairs, pairs, pairs]
+    assert len(translator.requests) == 2
+    assert [request.glossary for request in translator.requests] == [
+        (("Minjun", "Min-jun"),),
+        (("Seoul", "Seoul"),),
+    ]
 
 
 # --- chunks of a given size, the exact id set -----------------------------------------
@@ -83,10 +96,27 @@ def test_chunks_split_at_the_given_size_and_carry_ids_and_text_only() -> None:
     flat = [unit.id for chunk in chunks for unit in chunk.units]
     assert flat == list(range(1, 46))
     assert all(chunk.ids == tuple(unit.id for unit in chunk.units) for chunk in chunks)
+    assert all(chunk.language == "ko" for chunk in chunks)
 
     (golden,) = chunk_segments(GOLDEN_SEGMENTS)
     assert golden.ids == (1, 2, 3)
     assert [unit.text for unit in golden.units] == [segment.text for segment in GOLDEN_SEGMENTS]
+
+
+def test_each_chunk_carries_one_source_language_when_the_line_labels_change() -> None:
+    mixed = [
+        Segment(1, 0, 800, "one", language="ko"),
+        Segment(2, 1_000, 1_800, "two", language="ko"),
+        Segment(3, 2_000, 2_800, "three", language="ja"),
+        Segment(4, 3_000, 3_800, "four", language="ko"),
+    ]
+    chunks = chunk_segments(mixed, size=10)
+
+    assert [(chunk.language, chunk.ids) for chunk in chunks] == [
+        ("ko", (1, 2)),
+        ("ja", (3,)),
+        ("ko", (4,)),
+    ]
 
 
 # --- refusals, one FieldError per unusable segment list -------------------------------
@@ -102,6 +132,11 @@ def test_chunks_split_at_the_given_size_and_carry_ids_and_text_only() -> None:
 def test_an_unusable_segment_list_is_refused(case_segments: Any, reason: str) -> None:
     with pytest.raises(FieldError, match=reason):
         chunk_segments(case_segments)
+
+
+def test_a_segment_without_a_language_label_is_refused() -> None:
+    with pytest.raises(FieldError, match="language label"):
+        chunk_segments([Segment(1, 0, 800, "no label")])
 
 
 # --- the validator rejects anything that is not the exact id set ----------------------

@@ -93,7 +93,6 @@ def transcribe_once(
     transcriber = FasterWhisperTranscriber("tiny", device="cpu", model_factory=Factory(model))
     recognized = transcriber.transcribe(
         Path("audio.wav"),
-        language="en",
         hotwords=hotwords,
         pass_index=pass_index,
         on_progress=on_progress,
@@ -180,7 +179,10 @@ def test_the_request_sets_word_timings_filtering_and_hotwords() -> None:
         hotwords=("Minjun", "Seoul"),
     )
     _, options = model.calls[0]
-    assert options["language"] == "en"
+    # No language is forced onto the decoder: multilingual mode detects the language of
+    # each window instead of one language over the whole file.
+    assert "language" not in options
+    assert options["multilingual"] is True
     assert options["word_timestamps"] is True
     assert options["beam_size"] == 5
     assert options["condition_on_previous_text"] is False
@@ -194,7 +196,7 @@ def test_the_request_sets_word_timings_filtering_and_hotwords() -> None:
     assert no_hotwords.calls[0][1]["hotwords"] is None
 
 
-# --- speech runs, per-run language detection and span-limited decoding -----------------
+# --- the unforced decode, speech runs and per-run language detection ------------------
 
 
 class RecordingSamples:
@@ -240,18 +242,16 @@ def detecting_transcriber(
     return transcriber, loaded, segmented
 
 
-def test_spans_restrict_decoding_to_their_seconds_as_clip_timestamps() -> None:
+def test_the_decoder_runs_unforced_in_multilingual_mode_and_takes_no_clip_spans() -> None:
     model = FakeModel([])
     transcriber, _, _ = detecting_transcriber(model, samples=RecordingSamples(160_000))
-    spans = (SpeechRun(1_000, 2_500), SpeechRun(5_000, 6_000))
 
-    transcriber.transcribe(Path("audio.wav"), language="ko", spans=spans)
+    transcriber.transcribe(Path("audio.wav"))
 
     _, options = model.calls[0]
-    assert options["clip_timestamps"] == [1.0, 2.5, 5.0, 6.0]
-    # No span means the whole audio is decoded exactly as before this stage existed.
-    transcriber.transcribe(Path("audio.wav"), language="ko")
-    assert "clip_timestamps" not in model.calls[1][1]
+    assert options["multilingual"] is True
+    assert "language" not in options
+    assert "clip_timestamps" not in options
 
 
 def test_speech_runs_convert_the_vad_sample_entries_to_audio_milliseconds() -> None:
@@ -333,7 +333,6 @@ def test_a_model_name_reports_downloading_loading_and_recognizing_phases_in_orde
 
     recognized = transcriber.transcribe(
         Path("audio.wav"),
-        language="en",
         on_progress=lambda current, total: samples.append((current, total)),
         on_phase=phases.append,
     )
@@ -362,10 +361,8 @@ def test_pass_two_on_a_loaded_model_reports_only_recognizing() -> None:
     transcriber = FasterWhisperTranscriber("tiny", device="cpu", model_factory=Factory(model))
     phases: list[str] = []
 
-    transcriber.transcribe(Path("audio.wav"), language="en", on_phase=phases.append)
-    transcriber.transcribe(
-        Path("audio.wav"), language="en", pass_index=PASS_TWO, on_phase=phases.append
-    )
+    transcriber.transcribe(Path("audio.wav"), on_phase=phases.append)
+    transcriber.transcribe(Path("audio.wav"), pass_index=PASS_TWO, on_phase=phases.append)
 
     assert phases == ["loading", "recognizing", "recognizing"]
 
@@ -403,6 +400,6 @@ def test_a_local_model_directory_is_opened_without_fetching_weights(
     monkeypatch.setattr("subsmith.models.fetch_whisper", refuse_download)
     transcriber = FasterWhisperTranscriber(str(model_dir), device="cpu")
 
-    transcriber.transcribe(Path("audio.wav"), language="en")
+    transcriber.transcribe(Path("audio.wav"))
 
     assert factory.created[0][0] == str(model_dir)

@@ -75,10 +75,10 @@ def _object(payload: Any, name: str) -> Mapping[str, Any]:
     return payload
 
 
-def _validate_job(path: Path) -> str:
+def _describe_job(path: Path) -> str:
     payload = _object(_read_json(path), path.name)
     job = JobConfig.from_dict(payload)
-    return f"{job.source_lang} -> {job.target_lang}"
+    return str(job.target_lang)
 
 
 def _validate_probe(path: Path) -> str:
@@ -174,7 +174,7 @@ def _validate_onscreen(path: Path) -> str:
 
 
 JOB_VALIDATORS: tuple[tuple[str, Callable[[Path], str]], ...] = (
-    (JOB_FILENAME, _validate_job),
+    (JOB_FILENAME, _describe_job),
     (PROBE_FILENAME, _validate_probe),
     (AUDIO_FILENAME, _validate_audio),
     (SEGMENTS_FILENAME, _validate_segments),
