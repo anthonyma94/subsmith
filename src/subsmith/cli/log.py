@@ -73,9 +73,11 @@ def debug(message: str) -> None:
 def configure_third_party(level: Verbosity | None = None) -> None:
     """Set Hugging Face logging and progress bars for this run's verbosity.
 
-    The Hugging Face environment switch has to be in place before the hub is imported for
-    its progress-bar toggle to take effect, so this runs at verb dispatch, before a verb
-    loads a model. onnxruntime is not imported here: importing it writes a telemetry cache
+    The Hugging Face environment switches have to be in place before the hub is imported
+    for its progress-bar toggle to take effect, so this runs at verb dispatch, before a
+    verb loads a model. The dispatcher points `HF_HOME` at the app's model cache just
+    before calling this, because the hub also reads that variable at import.
+    onnxruntime is not imported here: importing it writes a telemetry cache
     under the home directory, which a verb that never opens a session must not do. Its
     logger severity is applied by the OCR engine immediately before sessions open, using
     `onnx_severity()`.
