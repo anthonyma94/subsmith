@@ -112,6 +112,11 @@
             nativeBuildInputs = [
               pkgs.makeWrapper
               pkgs.patchelf
+              # CTranslate2 finds the NVIDIA driver's libcuda.so.1 by dlopen(), which only
+              # consults RUNPATH, so every bundled ELF needs /run/opengl-driver/lib: the
+              # setup hook adds it in fixup. On NixOS that directory is the only place the
+              # driver's libraries live, and LD_LIBRARY_PATH is not the user's to set.
+              pkgs.autoAddDriverRunpath
             ];
             dontStrip = true;
             installPhase = ''
@@ -129,6 +134,17 @@
                   --set-rpath '$ORIGIN:${glibc.out}/lib' \
                   $out/libexec/subsmith/$binary
               done
+              # autoAddDriverRunpath prepends the driver directory as
+              # "<driver>/lib:$origRpath". An ELF that shipped with no RUNPATH would get a
+              # trailing empty entry, which glibc reads as the working directory, so seed
+              # every rpath-less bundled ELF with $ORIGIN; the hook then yields
+              # "/run/opengl-driver/lib:$ORIGIN".
+              while IFS= read -r -d "" file; do
+                if [ "$(od -An -tx1 -N4 "$file" | tr -d '[:space:]')" = "7f454c46" ] \
+                  && [ -z "$(patchelf --print-rpath "$file")" ]; then
+                  patchelf --set-rpath '$ORIGIN' "$file"
+                fi
+              done < <(find $out/libexec/subsmith -type f -print0)
               # The CLI calls ffmpeg and ffprobe by name; the archive ships its own
               # decode-only ffmpeg, and this PATH directory holds only those two.
               ln -s ../_internal/ffmpeg $out/libexec/subsmith/bin/ffmpeg
