@@ -162,7 +162,7 @@ jobs:
             docker build -f "Dockerfile.$variant" -t "$image" .
             docker push "$image"
             docker tag "$image" "ghcr.io/$owner:$variant"
-            docker push "$image"
+            docker push "ghcr.io/$owner:$variant"
           done
 
   publish:

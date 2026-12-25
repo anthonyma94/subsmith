@@ -1439,3 +1439,8 @@ def test_the_release_workflow_triggers_on_main_and_guards_every_job_on_the_tag()
 
     for job in ("ci", "archives", "images", "publish"):
         assert "if: needs.detect.outputs.tag != ''" in workflow_job(workflow, job)
+
+    assert 'docker push "ghcr.io/$owner:$variant"' in workflow_job(workflow, "images"), (
+        "README.md promises :cpu and :cuda as the latest release: pushing only the versioned "
+        "tag leaves those floating tags at the previous release"
+    )
