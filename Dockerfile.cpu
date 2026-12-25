@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
-# CPU image: Python, ffmpeg and the project. Dockerfile.cuda repeats this base stage
-# verbatim and adds the CUDA libraries, so the two images cannot drift on Python, ffmpeg
-# or the installed package.
+# CPU host image: Python, ffmpeg and the project. Dockerfile.cuda repeats this base stage
+# and final stage; the two files differ only in comments, so the images cannot drift.
+# Neither image embeds the CUDA runtime: a GPU run fetches the pinned wheels on first use.
 FROM python:3.14-slim AS base
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -15,7 +15,7 @@ RUN apt-get update \
 RUN python -m venv /opt/app/venv
 
 WORKDIR /opt/app
-COPY pyproject.toml README.md models.lock ./
+COPY pyproject.toml README.md models.lock cuda.lock ./
 COPY src ./src
 RUN pip install --no-cache-dir .
 

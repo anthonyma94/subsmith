@@ -57,6 +57,7 @@ packages = ["src/subsmith"]
 # because a file outside the package is not installed.
 [tool.hatch.build.targets.wheel.force-include]
 "models.lock" = "subsmith/models.lock"
+"cuda.lock" = "subsmith/cuda.lock"
 
 [tool.ruff]
 line-length = 100

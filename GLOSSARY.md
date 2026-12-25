@@ -140,6 +140,30 @@ the audio timeline.
 Where: `src/subsmith/pipeline/ingest.py`, `src/subsmith/pipeline/run.py`,
 `src/subsmith/pipeline/types.py` (`Probe`)
 
+## CUDA runtime
+
+The pinned NVIDIA CUDA 12 libraries a GPU run needs: cuBLAS (including cuBLASLt) and
+cuDNN 9. `transcribe.device` decides when they are fetched from PyPI and verified against
+`cuda.lock`, unpacked as shared libraries under `<data>/runtime/cuda12/<platform>`, and
+preloaded with global symbol visibility before CTranslate2 loads a model. `cpu` never
+fetches them, `auto` fetches only with an NVIDIA card present and the libraries missing,
+and an explicit `cuda` requests the GPU path. The warning for an `auto` fallback names the
+missing library when provisioning failed, and the driver when the card is present but
+CTranslate2 still sees no device.
+
+Where: `src/subsmith/cuda_runtime.py` (`prepare_cuda_runtime`, `preload_runtime`,
+`install_cuda_runtime`), `src/subsmith/cli/run.py` (`_build_transcriber`),
+`src/subsmith/models_cli.py` (`_install_cuda`)
+
+## cuda.lock
+
+The pin file for the two CUDA runtime wheels, one wheel row per package and platform
+with its filename, URL, size and sha256. Every downloaded wheel and the libraries
+extracted from it are verified before CTranslate2 opens them, and the compiler, Python
+and interface inside the wheel are never executed.
+
+Where: `cuda.lock`, `src/subsmith/cuda_runtime.py` (`load_cuda_lock`)
+
 ## cue
 
 One final readable subtitle entry: a span whose end is after its start, one or more display
@@ -193,11 +217,14 @@ Where: `models.toml`, `src/subsmith/model_lock.py`, `src/subsmith/models.py`
 
 Where recognition runs: `auto`, `cpu` or `cuda`. `auto` resolves to `cuda` when the machine
 has a CUDA device CTranslate2 can see, otherwise to `cpu`; an explicit device is kept as
-asked, and a driver fault counts as zero devices. A run whose `auto` resolves to `cpu`
-prints one warning naming the CPU fallback.
+asked, and a driver fault counts as zero devices. A GPU-selected run provisions the CUDA
+runtime before CTranslate2 loads a model, while `cpu` never downloads it. A run whose
+`auto` resolves to `cpu` prints one warning naming the CPU fallback, with the missing
+library or the driver when one of them explains the fallback.
 
 Where: `src/subsmith/pipeline/transcribe.py` (`resolve_device`),
-`src/subsmith/cli/run.py` (`_execute`)
+`src/subsmith/cli/run.py` (`_execute`, `_cpu_fallback_line`),
+`src/subsmith/cuda_runtime.py` (`prepare_cuda_runtime`)
 
 ## dialogue caption
 
