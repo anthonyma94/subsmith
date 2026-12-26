@@ -16,9 +16,8 @@ interrupted. Every seam is injectable, so no test needs a model, a socket or a m
 
 import json
 import os
+import re
 import signal
-import threading
-import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from types import FrameType
@@ -196,6 +195,45 @@ def write_job(tmp_path: Path, **overrides: object) -> tuple[Path, JobConfig]:
     return path, job
 
 
+class FrozenClock:
+    """A monotonic clock frozen at zero, so progress timing is the test's, not the runner's."""
+
+    def __call__(self) -> float:
+        return 0.0
+
+
+@pytest.fixture(autouse=True)
+def frozen_progress(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Freeze the progress clock and stop the refresh ticker for every CLI run here.
+
+    The 0.2 s ticker and the 2 s pipe throttle exist for a person watching a real run; a
+    test must not gain or lose progress lines because the runner was slow. The ticker's
+    own step is covered with a fake clock in tests/test_cli_progress.py.
+    """
+    clock = FrozenClock()
+    real_prelude = subsmith.cli.run.Prelude
+    real_progress = subsmith.cli.run.Progress
+    real_view = subsmith.cli.run.ProgressView
+
+    def prelude(*args: Any, **kwargs: Any) -> Any:
+        kwargs["clock"] = clock
+        kwargs["ticker"] = False
+        return real_prelude(*args, **kwargs)
+
+    def progress(*args: Any, **kwargs: Any) -> Any:
+        kwargs["clock"] = clock
+        return real_progress(*args, **kwargs)
+
+    def view(*args: Any, **kwargs: Any) -> Any:
+        kwargs["clock"] = clock
+        kwargs["ticker"] = False
+        return real_view(*args, **kwargs)
+
+    monkeypatch.setattr(subsmith.cli.run, "Prelude", prelude)
+    monkeypatch.setattr(subsmith.cli.run, "Progress", progress)
+    monkeypatch.setattr(subsmith.cli.run, "ProgressView", view)
+
+
 def run_cli(
     home: Path,
     arguments: list[str],
@@ -245,23 +283,24 @@ def run_cli_clocked(
     return code, captured.out, captured.err
 
 
+FINISHED_STEP_RE = re.compile(
+    r"^subsmith-cli: \d+/\d+ (?P<caption>[^:]+): 100%"
+    r" (?:\d+h\d{2}m\d{2}s|\d+m\d{2}s|\d+s)$"
+)
+
+
 def stages_of(out: str) -> list[str]:
     """The step captions a piped run finished, in order.
 
-    A finished step is the only line that carries a `step/total ... 100%` tail; a throttled
-    running line carries a percent below 100 or `estimating`. The prelude line carries no
-    step count and is skipped.
+    A finished step line is exactly `<step>/<total> <caption>: 100% <duration>`; a
+    throttled running line carries a phase, `eta` or `estimating` after its percent, and
+    the prelude line carries no step count, so neither is counted.
     """
     captions: list[str] = []
     for line in out.splitlines():
-        if not line.startswith("subsmith-cli: ") or " 100% " not in line:
-            continue
-        body = line[len("subsmith-cli: ") :]
-        step, _, rest = body.partition(" ")
-        caption, _, _tail = rest.partition(":")
-        if not step.partition("/")[0].isdigit():
-            continue
-        captions.append(caption)
+        match = FINISHED_STEP_RE.match(line)
+        if match is not None:
+            captions.append(match.group("caption"))
     return captions
 
 
@@ -410,6 +449,18 @@ def test_the_event_stream_names_each_stage_once_in_order(
     assert " 1/9 checking video streams:" in out
 
 
+def test_stages_of_counts_a_finished_line_and_never_a_throttled_running_one() -> None:
+    out = "\n".join(
+        [
+            "subsmith-cli: 2/8 extracting the audio: estimating 1s",
+            "subsmith-cli: 3/8 transcribing the speech: recognizing 100% eta 0s",
+            "subsmith-cli: 3/8 transcribing the speech: 100% 0s",
+        ]
+    )
+
+    assert stages_of(out) == ["transcribing the speech"]
+
+
 # --- CLI12.2: `run --job <file>` and its relative paths --------------------------------
 
 
@@ -544,8 +595,10 @@ def test_json_streams_one_json_object_per_line_on_stdout_and_human_text_on_stder
     events = [json.loads(line) for line in lines]
     assert all(isinstance(event, dict) for event in events)
     stage_events = [event for event in events if event["event"] == "stage"]
+    finished_stage_events = [event for event in stage_events if event["status"] == "ok"]
     assert [
-        (event["stage"], event["status"], event["step"], event["total"]) for event in stage_events
+        (event["stage"], event["status"], event["step"], event["total"])
+        for event in finished_stage_events
     ] == [
         (stage, "ok", index, 8)
         for index, stage in enumerate(
@@ -562,9 +615,11 @@ def test_json_streams_one_json_object_per_line_on_stdout_and_human_text_on_stder
             start=1,
         )
     ]
-    assert all(event["fraction"] == 1.0 and event["eta_ms"] == 0 for event in stage_events)
-    assert all(event["target"] == "en" for event in stage_events if event["stage"] == "translate")
-    assert [event["stage_id"] for event in stage_events] == [
+    assert all(event["fraction"] == 1.0 and event["eta_ms"] == 0 for event in finished_stage_events)
+    assert all(
+        event["target"] == "en" for event in finished_stage_events if event["stage"] == "translate"
+    )
+    assert [event["stage_id"] for event in finished_stage_events] == [
         "probe",
         "extract",
         "transcribe",
@@ -574,8 +629,17 @@ def test_json_streams_one_json_object_per_line_on_stdout_and_human_text_on_stder
         "fit",
         "write",
     ]
-    assert [event["pass"] for event in stage_events] == [None, None, 1, None, 2, None, None, None]
-    assert [event["caption"] for event in stage_events] == [
+    assert [event["pass"] for event in finished_stage_events] == [
+        None,
+        None,
+        1,
+        None,
+        2,
+        None,
+        None,
+        None,
+    ]
+    assert [event["caption"] for event in finished_stage_events] == [
         "checking video streams",
         "extracting the audio",
         "transcribing the speech",
@@ -585,7 +649,7 @@ def test_json_streams_one_json_object_per_line_on_stdout_and_human_text_on_stder
         "fitting subtitle timing",
         "writing subtitle files",
     ]
-    assert all(event["phase"] is None for event in stage_events)
+    assert all(event["phase"] is None for event in finished_stage_events)
     assert [event["path"] for event in events if event["event"] == "wrote"] == [
         str(video.parent / "input.en.srt"),
         str(video.parent / "input.en.ass"),
@@ -1125,18 +1189,17 @@ def test_one_sigint_finishes_the_stage_and_exits_130_with_a_resumable_job_direct
 def test_a_second_sigint_exits_without_waiting_for_the_stage(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    entered = threading.Event()
-    finished = threading.Event()
-    first_delivered = threading.Event()
+    handled: list[int] = []
+    reached_after_signals: list[bool] = []
 
     class TrackingGuard(subsmith.cli.run.InterruptGuard):
         def _handle(self, signum: int, frame: FrameType | None) -> None:
+            handled.append(signum)
             super()._handle(signum, frame)
-            first_delivered.set()
 
     monkeypatch.setattr(subsmith.cli.run, "InterruptGuard", TrackingGuard)
 
-    class Blocking(FakeTranscriber):
+    class Interrupting(FakeTranscriber):
         def transcribe(
             self,
             audio_path: Path,
@@ -1146,9 +1209,12 @@ def test_a_second_sigint_exits_without_waiting_for_the_stage(
             on_progress: ProgressCallback | None = None,
             on_phase: Any = None,
         ) -> list[Segment]:
-            entered.set()
-            finished.wait(timeout=10)
-            finished.set()
+            os.kill(os.getpid(), signal.SIGINT)
+            # The first signal only requests a stop; the syscall has been delivered and its
+            # handler has run before the next statement, so the second raises in the handler.
+            assert handled == [signal.SIGINT]
+            os.kill(os.getpid(), signal.SIGINT)
+            reached_after_signals.append(True)
             return super().transcribe(
                 audio_path,
                 hotwords=hotwords,
@@ -1157,28 +1223,15 @@ def test_a_second_sigint_exits_without_waiting_for_the_stage(
                 on_phase=on_phase,
             )
 
-    def interrupt_twice() -> None:
-        entered.wait(timeout=5)
-        os.kill(os.getpid(), signal.SIGINT)
-        first_delivered.wait(timeout=5)
-        os.kill(os.getpid(), signal.SIGINT)
-
     home = write_home(tmp_path)
     video = write_video(tmp_path)
-    sender = threading.Thread(target=interrupt_twice)
-    sender.start()
-    try:
-        started = time.monotonic()
-        code, _, err = run_cli(home, [str(video), "--source", "ko"], capsys, transcriber=Blocking())
-        elapsed = time.monotonic() - started
-    finally:
-        sender.join()
+    code, _, err = run_cli(home, [str(video), "--source", "ko"], capsys, transcriber=Interrupting())
 
     assert code == 130
     assert "interrupted" in err
     assert "Traceback" not in err
-    assert not finished.is_set()
-    assert elapsed < 5
+    assert reached_after_signals == []
+    assert handled[0] == signal.SIGINT
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX signal delivery")

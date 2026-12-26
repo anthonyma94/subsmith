@@ -13,8 +13,6 @@ import os
 import signal
 import subprocess
 import sys
-import threading
-import time
 import types
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
@@ -40,6 +38,7 @@ from subsmith.settings import DEFAULT_SETTINGS, Settings, load_settings
 from subsmith.watch import state as watch_state
 from subsmith.watch.burned import BurnedInVerdict
 from subsmith.watch.loop import (
+    OBSERVER_WAIT_SLICE_S,
     WINDOWS_CREATE_NEW_PROCESS_GROUP,
     ChildProcess,
     ChildVerbosity,
@@ -52,6 +51,8 @@ from subsmith.watch.loop import (
 
 KO = REGISTRY.profile("ko")
 EN = REGISTRY.profile("en")
+# A written state file carries a fixed timestamp so no fast test reads the wall clock.
+STATE_TIME = datetime(2026, 12, 15, 12, 0, tzinfo=UTC).isoformat()
 
 SETTINGS = """\
 [translate]
@@ -871,13 +872,13 @@ def test_an_event_for_an_unchanged_failed_file_does_not_reopen_it(tmp_path: Path
         watch_state.RootState(
             root=paths_resolved,
             fingerprint=watch_state.fingerprint(transient_settings, KO, [EN]),
-            last_reconcile=datetime.now(UTC).isoformat(),
+            last_reconcile=STATE_TIME,
             files={
                 "show.mkv": watch_state.FileRecord(
                     verdict="failed",
                     reason="transient: child exited 70",
                     attempts=3,
-                    timestamp=datetime.now(UTC).isoformat(),
+                    timestamp=STATE_TIME,
                     size=stat.st_size,
                     mtime_ns=stat.st_mtime_ns,
                     job_dir=str(transient_paths.jobs / ("c" * 32)),
@@ -923,13 +924,13 @@ def test_a_started_record_left_by_a_killed_run_is_retried_on_the_next_start(
     saved = watch_state.RootState(
         root=root_resolved,
         fingerprint=watch_state.fingerprint(settings, KO, [EN]),
-        last_reconcile=datetime.now(UTC).isoformat(),
+        last_reconcile=STATE_TIME,
         files={
             "show.mkv": watch_state.FileRecord(
                 verdict="started",
                 reason="en",
                 attempts=1,
-                timestamp=datetime.now(UTC).isoformat(),
+                timestamp=STATE_TIME,
                 size=stat.st_size,
                 mtime_ns=stat.st_mtime_ns,
                 job_dir=str(future),
@@ -966,13 +967,13 @@ def test_recovering_a_started_record_at_the_attempt_limit_emits_a_failed_line(
         watch_state.RootState(
             root=root_resolved,
             fingerprint=watch_state.fingerprint(settings, KO, [EN]),
-            last_reconcile=datetime.now(UTC).isoformat(),
+            last_reconcile=STATE_TIME,
             files={
                 "show.mkv": watch_state.FileRecord(
                     verdict="started",
                     reason="en",
                     attempts=3,
-                    timestamp=datetime.now(UTC).isoformat(),
+                    timestamp=STATE_TIME,
                     size=stat.st_size,
                     mtime_ns=stat.st_mtime_ns,
                     job_dir=str(paths.jobs / ("b" * 32)),
@@ -1668,13 +1669,12 @@ def test_sigterm_while_idle_in_auto_mode_stops_promptly(tmp_path: Path) -> None:
     root.mkdir()
     paths, settings = write_home(tmp_path, include=root, events="auto", interval=900)
     closed: list[bool] = []
-    entered = threading.Event()
-    wake = threading.Event()
+    polls: list[float] = []
 
-    class SlowObserver:
+    class SignalingObserver:
         def poll(self, timeout_s: float) -> list[FileEvent]:
-            entered.set()
-            wake.wait(timeout_s)
+            polls.append(timeout_s)
+            os.kill(os.getpid(), signal.SIGTERM)
             return []
 
         def close(self) -> None:
@@ -1688,25 +1688,19 @@ def test_sigterm_while_idle_in_auto_mode_stops_promptly(tmp_path: Path) -> None:
         targets=[EN],
         prober=no_probe,
         burned_in=no_burned_in,
-        observer_factory=lambda roots: SlowObserver(),
+        observer_factory=lambda roots: SignalingObserver(),
         stop_grace_s=0.01,
         warn=lambda message: None,
         emit=lambda line: None,
     )
 
-    def sender() -> None:
-        entered.wait(timeout=5)
-        os.kill(os.getpid(), signal.SIGTERM)
-
-    thread = threading.Thread(target=sender, daemon=True)
-    thread.start()
-    started = time.monotonic()
     code = loop.run(max_iterations=2)
-    elapsed = time.monotonic() - started
-    thread.join(timeout=1.0)
 
     assert code == 0
-    assert elapsed < 1.0
+    # The handler set the stop flag inside the first OBSERVER_WAIT_SLICE_S slice of the
+    # observer wait, so the loop stopped before a second poll and closed the observer instead
+    # of running another iteration.
+    assert polls == [OBSERVER_WAIT_SLICE_S]
     assert closed == [True]
 
 

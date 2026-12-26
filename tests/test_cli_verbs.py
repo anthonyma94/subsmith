@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 
 from subsmith.cli import main
+from subsmith.cli.status import main as status_main
 from subsmith.languages import LanguageRegistry
 from subsmith.languages.profile import Codes, LanguageProfile, OnscreenOcr, PromptRules
 from subsmith.languages.profiles import REGISTRY
@@ -29,6 +30,7 @@ from subsmith.languages.profiles._defaults import CUE_DEFAULTS
 from subsmith.languages.script import LATIN
 from subsmith.languages.tags import Tag
 from subsmith.onscreen import OnscreenStage
+from subsmith.paths import app_paths
 from subsmith.pipeline.ingest import CommandResult
 from subsmith.pipeline.types import EngineName
 from tests.fakes import FakeLabeller, FakeMediaRunner, FakeTranscriber, FakeTranslator
@@ -285,6 +287,20 @@ def test_inspect_refuses_missing_and_unreadable_directories(
 # --- status: watch-state freshness, queue depth and verdict counts -----------------------
 
 
+# A fixed clock so no status test depends on how long the runner takes between writing a
+# state file and reading it.
+FIXED_NOW = datetime(2026, 12, 15, 12, 0, tzinfo=UTC)
+
+
+def run_status(
+    home: Path, capsys: pytest.CaptureFixture[str], *arguments: str
+) -> tuple[int, str, str]:
+    """Run `status` against the home with the clock held at FIXED_NOW."""
+    code = status_main(list(arguments), paths=app_paths(home=str(home)), environ={}, now=FIXED_NOW)
+    captured = capsys.readouterr()
+    return code, captured.out, captured.err
+
+
 def write_watch_state(
     home: Path,
     root: str,
@@ -310,11 +326,10 @@ def test_status_exits_zero_when_the_last_reconcile_is_within_two_intervals(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     home = write_home(tmp_path, interval=10)
-    now = datetime.now(UTC)
     write_watch_state(
         home,
         "/media/tv",
-        now - timedelta(seconds=5),
+        FIXED_NOW - timedelta(seconds=5),
         {
             "Show/a.mkv": {"verdict": "done"},
             "Show/b.mkv": {"verdict": "queued"},
@@ -322,7 +337,7 @@ def test_status_exits_zero_when_the_last_reconcile_is_within_two_intervals(
         },
     )
 
-    code, out, err = invoke(["--home", str(home), "status"], capsys)
+    code, out, err = run_status(home, capsys)
 
     assert code == 0, err
     assert "/media/tv" in out
@@ -336,14 +351,13 @@ def test_status_exits_one_with_the_age_when_the_last_reconcile_is_stale(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     home = write_home(tmp_path, interval=10)
-    now = datetime.now(UTC)
-    write_watch_state(home, "/media/tv", now - timedelta(seconds=25))
+    write_watch_state(home, "/media/tv", FIXED_NOW - timedelta(seconds=25))
 
-    code, out, err = invoke(["--home", str(home), "status"], capsys)
+    code, out, _err = run_status(home, capsys)
 
     assert code == 1
-    assert "stale" in out
-    assert "25" in out + err
+    assert "stale (age 25s exceeds 20s)" in out
+    assert "(25s ago)" in out
 
 
 def test_status_exits_one_when_no_state_or_a_corrupt_state_file_exists(
@@ -355,7 +369,7 @@ def test_status_exits_one_when_no_state_or_a_corrupt_state_file_exists(
     assert "never reconciled" in err
 
     home = write_home(tmp_path, interval=10)
-    write_watch_state(home, "/media/tv", datetime.now(UTC) - timedelta(seconds=5))
+    write_watch_state(home, "/media/tv", FIXED_NOW - timedelta(seconds=5))
     bad = home / "state" / "watch" / "broken.json"
     bad.write_text("not json", encoding="utf-8")
     code, _, err = invoke(["--home", str(home), "status"], capsys)
@@ -366,18 +380,13 @@ def test_status_exits_one_when_no_state_or_a_corrupt_state_file_exists(
 def test_status_treats_exactly_two_intervals_as_fresh_and_more_as_stale(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from subsmith.cli.status import main as status_main
-    from subsmith.paths import app_paths
-
     home = write_home(tmp_path, interval=900)
-    fixed = datetime(2026, 12, 15, 12, 0, tzinfo=UTC)
-    layout = app_paths(home=str(home))
-    write_watch_state(home, "/media/tv", fixed - timedelta(seconds=1800))
+    write_watch_state(home, "/media/tv", FIXED_NOW - timedelta(seconds=1800))
 
-    fresh = status_main([], paths=layout, environ={}, now=fixed)
-    capsys.readouterr()
-    write_watch_state(home, "/media/tv", fixed - timedelta(seconds=1801))
-    stale = status_main([], paths=layout, environ={}, now=fixed)
+    fresh, _, _ = run_status(home, capsys)
+
+    write_watch_state(home, "/media/tv", FIXED_NOW - timedelta(seconds=1801))
+    stale, _, _ = run_status(home, capsys)
 
     assert fresh == 0
     assert stale == 1
@@ -387,11 +396,10 @@ def test_status_json_emits_one_object_per_root(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     home = write_home(tmp_path, interval=10)
-    now = datetime.now(UTC)
-    write_watch_state(home, "/media/tv", now - timedelta(seconds=5))
-    write_watch_state(home, "/media/movies", now - timedelta(seconds=30))
+    write_watch_state(home, "/media/tv", FIXED_NOW - timedelta(seconds=5))
+    write_watch_state(home, "/media/movies", FIXED_NOW - timedelta(seconds=30))
 
-    code, out, _err = invoke(["--home", str(home), "status", "--json"], capsys)
+    code, out, _err = run_status(home, capsys, "--json")
 
     assert code == 1
     lines = [line for line in out.splitlines() if line.strip()]
@@ -399,7 +407,7 @@ def test_status_json_emits_one_object_per_root(
     roots = {payload["root"]: payload for payload in map(json.loads, lines)}
     assert roots["/media/tv"]["fresh"] is True
     assert roots["/media/movies"]["fresh"] is False
-    assert roots["/media/movies"]["age_s"] >= 29
+    assert roots["/media/movies"]["age_s"] == 30.0
 
 
 # --- languages: the shipped languages and tag refusals ----------------------------------
