@@ -390,6 +390,81 @@ def test_a_single_clip_with_an_uncertain_language_is_bisected_in_half() -> None:
     assert options["clip_timestamps"] == [0.0, 5.0, 5.0, 10.0]
 
 
+class SameLanguageModel(FakeModel):
+    """A fake that names one language uncertainly over a whole span and confidently per piece.
+
+    Every detection returns `ko`; a span of `uncertain_ms` or more is reported at 0.5
+    confidence and a shorter one at 0.95, so a split whose pieces agree on the language
+    can be recognised as one window again.
+    """
+
+    def __init__(self, *, uncertain_ms: int) -> None:
+        super().__init__([raw_segment(0.0, 1.0, " hi", (" hi", 0.0, 1.0))])
+        self.uncertain_ms = uncertain_ms
+
+    def detect_language(self, *, audio: Any) -> tuple[str, float, list[tuple[str, float]]]:
+        self.detected.append(audio)
+        _tag, start, stop = audio
+        if (stop - start) * 1000 // 16_000 >= self.uncertain_ms:
+            return "ko", 0.5, [("ko", 0.5), ("en", 0.5)]
+        return "ko", 0.95, [("ko", 0.95)]
+
+
+def test_same_language_pieces_from_a_pause_split_merge_back_into_one_window() -> None:
+    model = SameLanguageModel(uncertain_ms=6_000)
+    entries = [
+        {"start": 0, "end": 64_000},
+        {"start": 80_000, "end": 128_000},
+    ]
+    transcriber = FasterWhisperTranscriber(
+        "tiny",
+        device="cpu",
+        model_factory=Factory(model),
+        audio_loader=lambda _path: RecordingSamples(128_000),
+        speech_segmenter=lambda _samples: entries,
+    )
+
+    transcriber.transcribe(Path("audio.wav"))
+
+    _, options = model.calls[0]
+    # The 8 s candidate is uncertain, so it splits at the 1 s pause into 0-4 s and
+    # 5-8 s; both pieces detect as ko at 0.95, so the merge restores the single
+    # candidate window instead of decoding the same language twice.
+    assert [audio[1:] for audio in model.detected] == [
+        (0, 128_000),
+        (0, 64_000),
+        (80_000, 128_000),
+    ]
+    assert len(model.calls) == 1
+    assert options["clip_timestamps"] == [0.0, 8.0]
+
+
+def test_same_language_halves_of_a_bisected_clip_merge_back_into_one_window() -> None:
+    model = SameLanguageModel(uncertain_ms=3_000)
+    entries = [{"start": 0, "end": 64_000}]
+    transcriber = FasterWhisperTranscriber(
+        "tiny",
+        device="cpu",
+        model_factory=Factory(model),
+        audio_loader=lambda _path: RecordingSamples(64_000),
+        speech_segmenter=lambda _samples: entries,
+    )
+
+    transcriber.transcribe(Path("audio.wav"))
+
+    _, options = model.calls[0]
+    # The 4 s clip has no pause to cut at, so the uncertain detection bisects it at 2 s;
+    # both halves detect as ko at 0.95 and merge back, so no cue edge is split at the
+    # artificial midpoint.
+    assert [audio[1:] for audio in model.detected] == [
+        (0, 64_000),
+        (0, 32_000),
+        (32_000, 64_000),
+    ]
+    assert len(model.calls) == 1
+    assert options["clip_timestamps"] == [0.0, 4.0]
+
+
 def test_an_uncertain_clip_shorter_than_the_split_minimum_is_decoded_as_detected() -> None:
     model = FakeModel([], language="ko", confidence=0.5)
     entries = [{"start": 0, "end": 32_000}]
