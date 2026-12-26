@@ -25,6 +25,12 @@ from typing import Any, Protocol
 
 from subsmith.languages.profile import LanguageProfile
 from subsmith.pipeline.glossary import MAX_TERMS, GlossaryError, NominatedTerm, NominatorError
+from subsmith.pipeline.labelling import (
+    OTHER_LANGUAGE,
+    LabellerUnavailable,
+    LabelRejected,
+    validate_labels,
+)
 from subsmith.pipeline.prompt import compose_prompt
 from subsmith.pipeline.protocols import TranslationRequest
 from subsmith.pipeline.translate import ProviderRefusal, RequestFailed, ResponseRejected
@@ -48,19 +54,37 @@ Answer again with one JSON object whose keys are exactly the requested ids and w
 values are the translated strings. Do not add, drop, merge or renumber a line.
 """
 
+# One call per job, over the decoded lines. The vocabulary is the shipped profiles' tags
+# plus `other`, supplied by the caller, so this module names no language.
+LABELLING_TEMPLATE = """\
+You label subtitle lines with the language each one is spoken in.
+Answer with one JSON object and nothing else. Keys are the ids of the transcript lines
+exactly as given. Values are one language label per line, chosen from: {allowed}.
+Use other for any language not in that list.
+Do not translate, merge, drop or renumber a line; label every id exactly once.
+"""
+
+LABEL_CORRECTION_TEMPLATE = """
+
+## Correction
+Your previous answer was rejected: {error}
+Answer again with one JSON object whose keys are exactly the requested ids and whose
+values are one allowed label per line.
+"""
+
 # One call per job. The headword rule is what keeps an honorific or a plural suffix out of
 # its own glossary row: it stays in the line, where the translator can attach it.
 NOMINATION_TEMPLATE = """\
 You build the glossary for one subtitled video.
 List the names, places, organisations, works, brands, dishes and recurring terms whose
-English rendering has to stay the same for the whole video.
-For each, give the headword in the source language, exactly as it appears in the
-transcript, and the one English rendering a subtitle translator should use. Give the
+target-language rendering has to stay the same for the whole video.
+For each, give the headword in the language it is spoken in, exactly as it appears in the
+transcript, and the one target-language rendering a subtitle translator should use. Give the
 dictionary form, not an inflected form.
 Do not include common words or sentence fragments, and do not invent a term that is not
 in the transcript. At most {limit} terms, most important first.
 Answer with one JSON object and nothing else:
-{{"terms": [{{"term": "source headword", "rendering": "English",
+{{"terms": [{{"term": "source headword", "rendering": "target rendering",
             "kind": "person|place|org|work|dish|term"}}]}}
 """
 
@@ -224,11 +248,30 @@ def chat_client_from_settings(
 
 @dataclass(frozen=True, slots=True)
 class OpenAITranslator:
-    """`Translator` over an OpenAI-compatible endpoint, composing the prompt itself."""
+    """`Translator` over an OpenAI-compatible endpoint, composing the prompt itself.
+
+    One translator serves one target; `sources` maps every shipped source tag the job can
+    translate from to its profile, so each request composes the prompt from its own line's
+    source profile and the target profile.
+    """
 
     client: ChatClient
-    source: LanguageProfile
     target: LanguageProfile
+    sources: Mapping[str, LanguageProfile]
+
+    def __post_init__(self) -> None:
+        sources = dict(self.sources)
+        for tag, profile in sources.items():
+            if not isinstance(profile, LanguageProfile):
+                raise FieldError(
+                    f"translator source {tag!r} must be a LanguageProfile, got"
+                    f" {type(profile).__name__}"
+                )
+            if str(profile.tag) != tag:
+                raise FieldError(
+                    f"translator source key {tag!r} does not match profile tag {profile.tag}"
+                )
+        object.__setattr__(self, "sources", sources)
 
     def translate(self, request: TranslationRequest) -> Mapping[str, object]:
         """Compose the request, ask for a JSON object, and return the parsed answer.
@@ -236,16 +279,15 @@ class OpenAITranslator:
         The answer is parsed but not validated here: the id-set check belongs to the
         caller, so a bad answer is retried rather than trusted.
         """
-        if request.source_lang != self.source.tag:
+        if request.target_lang != str(self.target.tag):
             raise FieldError(
-                f"this translator carries {self.source.tag!r}, not {request.source_lang!r}"
+                f"this translator carries {str(self.target.tag)!r}, not {request.target_lang!r}"
             )
-        if request.target_lang != self.target.tag:
-            raise FieldError(
-                f"this translator carries {self.target.tag!r}, not {request.target_lang!r}"
-            )
+        source = self.sources.get(request.source_lang)
+        if source is None:
+            raise FieldError(f"this translator has no source profile for {request.source_lang!r}")
         system = compose_prompt(
-            self.source,
+            source,
             self.target,
             context=request.context,
             glossary=request.glossary,
@@ -269,11 +311,70 @@ class OpenAITranslator:
 
 
 @dataclass(frozen=True, slots=True)
+class OpenAILanguageLabeller:
+    """`LanguageLabeller` over an OpenAI-compatible endpoint, one call per transcript.
+
+    The reply is validated to exactly one label per decoded line, chosen from the allowed
+    vocabulary (shipped tags plus `other`); an invalid reply gets one retry carrying the
+    validator's complaint, and any failure raises `LabellingError` so the caller can fall
+    back to the local speech-run detector without changing which lines it keeps.
+    """
+
+    client: ChatClient
+    allowed: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        allowed = tuple(label.strip().lower() for label in self.allowed if label.strip())
+        if OTHER_LANGUAGE not in allowed:
+            allowed = (*allowed, OTHER_LANGUAGE)
+        if not allowed:
+            raise FieldError("labeller needs at least one allowed label")
+        object.__setattr__(self, "allowed", allowed)
+
+    def label(
+        self,
+        segments: Sequence[Segment],
+        *,
+        context: str = "",
+    ) -> Mapping[int, str]:
+        """Ask once for one label per decoded line, with the job's context supplied."""
+        if not segments:
+            return {}
+        system = LABELLING_TEMPLATE.format(allowed=", ".join(self.allowed))
+        if context.strip():
+            system += f"\n## Scene context\n{context.strip()}\n"
+        payload = json.dumps(
+            {str(segment.id): segment.text for segment in segments}, ensure_ascii=False
+        )
+        system_with_correction = system
+        ids = tuple(segment.id for segment in segments)
+        for attempt in (1, 2):
+            try:
+                content = _complete(
+                    self.client,
+                    (
+                        {"role": "system", "content": system_with_correction},
+                        {"role": "user", "content": payload},
+                    ),
+                    call="label",
+                )
+            except RequestFailed as error:
+                raise LabellerUnavailable(str(error)) from error
+            try:
+                answer = _parse(content)
+                return validate_labels(answer, ids, allowed=self.allowed)
+            except (ResponseRejected, LabelRejected) as error:
+                if attempt == 2:
+                    raise LabelRejected(str(error)) from error
+                system_with_correction = system + LABEL_CORRECTION_TEMPLATE.format(error=error)
+        raise AssertionError("the retry loop returns or raises")
+
+
+@dataclass(frozen=True, slots=True)
 class OpenAITermNominator:
     """`TermNominator` over an OpenAI-compatible endpoint, one call per job."""
 
     client: ChatClient
-    source: LanguageProfile
     limit: int = MAX_TERMS
 
     def __post_init__(self) -> None:
@@ -288,11 +389,7 @@ class OpenAITermNominator:
             return ()
         system = NOMINATION_TEMPLATE.format(limit=self.limit)
         transcript = "\n".join(f"[{segment.id}] {segment.text}" for segment in segments)
-        user = (
-            f"Source language: {self.source.name} [{self.source.display}]\n"
-            f"Scene context: {context.strip() or '(none)'}\n\n"
-            f"Transcript:\n{transcript}"
-        )
+        user = f"Scene context: {context.strip() or '(none)'}\n\nTranscript:\n{transcript}"
         content = self._ask(system, user)
         try:
             return _parse_nominated(content)
@@ -366,11 +463,14 @@ __all__ = [
     "DEFAULT_TEMPERATURE",
     "DEFAULT_TIMEOUT_S",
     "JSON_OBJECT",
+    "LABELLING_TEMPLATE",
+    "LABEL_CORRECTION_TEMPLATE",
     "NOMINATION_TEMPLATE",
     "REFUSAL_MARKERS",
     "REFUSAL_STATUSES",
     "ChatClient",
     "OpenAIChatClient",
+    "OpenAILanguageLabeller",
     "OpenAITermNominator",
     "OpenAITranslator",
     "chat_client_from_settings",

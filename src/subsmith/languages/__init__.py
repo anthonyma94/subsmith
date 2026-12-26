@@ -9,6 +9,7 @@ from subsmith.languages.profile import (
     LanguageProfile,
     ProfileError,
     PromptRules,
+    require_profile_fragments,
     require_role_fragments,
 )
 from subsmith.languages.profiles import REGISTRY, LanguageRegistry, load_pair
@@ -30,6 +31,7 @@ __all__ = [
     "TagError",
     "WordAttribution",
     "load_pair",
+    "require_profile_fragments",
     "require_role_fragments",
     "resolve_marker",
 ]

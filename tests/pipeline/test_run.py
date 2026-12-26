@@ -34,7 +34,6 @@ from subsmith.pipeline.glossary import (
     load_glossary,
     write_glossary,
 )
-from subsmith.pipeline.interpretation import SpeechRun
 from subsmith.pipeline.output import CUES_FILENAME, QA_FILENAME, SEGMENTS_FILENAME
 from subsmith.pipeline.run import (
     Deliverables,
@@ -54,6 +53,7 @@ from tests.fakes import (
     GOLDEN_SEGMENTS,
     GOLDEN_SEGMENTS_PASS_TWO,
     GOLDEN_TRANSLATIONS,
+    FakeLabeller,
     FakeMediaRunner,
     FakeNominator,
     FakeTranscriber,
@@ -83,6 +83,7 @@ JAPANESE_SEGMENTS: tuple[Segment, ...] = (
             Word(text="こんにちは", start_ms=1240, end_ms=1900),
             Word(text="世界", start_ms=1940, end_ms=2740),
         ),
+        language="ja",
     ),
 )
 
@@ -191,7 +192,6 @@ def test_a_successful_run_exposes_only_the_deliverables_and_the_qa_report(
 
     result = run_targets(
         job,
-        source=pair.source,
         targets=[pair.target],
         transcriber=FakeTranscriber(),
         translator_for=lambda target: FakeTranslator(),
@@ -224,7 +224,6 @@ def test_run_targets_without_deliverables_writes_beside_the_input(
 
     result = run_targets(
         job,
-        source=pair.source,
         targets=[pair.target],
         transcriber=FakeTranscriber(),
         translator_for=lambda target: FakeTranslator(),
@@ -258,7 +257,6 @@ def test_the_deliverable_list_holds_only_the_formats_the_run_selected(
 
         result = run_targets(
             job,
-            source=pair.source,
             targets=[pair.target],
             transcriber=FakeTranscriber(),
             translator_for=lambda target: FakeTranslator(),
@@ -556,7 +554,7 @@ def test_editing_the_working_glossary_reruns_translate_and_fit(
     run(job)
     glossary_path = job.job_dir / GLOSSARY_FILENAME
     with glossary_path.open("a", encoding="utf-8") as stream:
-        stream.write("새말\tnew thing\tterm\n")
+        stream.write("일찍\tearly\tterm\n")
     transcriber = FakeTranscriber()
     translator = FakeTranslator()
     stages: list[str] = []
@@ -573,7 +571,8 @@ def test_editing_the_working_glossary_reruns_translate_and_fit(
     assert stages == ["translate", "fit", "write"]
     assert transcriber.calls == []
     assert translator.requests
-    assert ("새말", "new thing") in translator.requests[0].glossary
+    # The row occurs in the first line's text, so it reaches that line's chunk prompt.
+    assert ("일찍", "early") in translator.requests[0].glossary
     assert result.srt_path is not None
 
 
@@ -840,11 +839,19 @@ def test_probe_json_names_the_device_that_was_chosen_not_the_one_requested(
     )
 
     class OneSegment:
-        def transcribe(self, audio: str, **options: object) -> tuple[Any, Any]:
+        def detect_language(self, *, audio: Any) -> tuple[str, float, list[tuple[str, float]]]:
+            return "ko", 0.95, [("ko", 0.95)]
+
+        def transcribe(self, audio: Any, **options: object) -> tuple[Any, Any]:
             return iter([raw]), SimpleNamespace(duration=1.0, language="ko")
 
     transcriber = FasterWhisperTranscriber(
-        "tiny", device="auto", cuda_devices=0, model_factory=lambda *args, **kwargs: OneSegment()
+        "tiny",
+        device="auto",
+        cuda_devices=0,
+        model_factory=lambda *args, **kwargs: OneSegment(),
+        audio_loader=lambda _path: [0.0] * 16_000,
+        speech_segmenter=lambda samples: [{"start": 0, "end": len(samples)}],
     )
     result = run_job(
         make_job(source, tmp_path, device="auto"),
@@ -852,6 +859,7 @@ def test_probe_json_names_the_device_that_was_chosen_not_the_one_requested(
         translator=FakeTranslator(),
         pair=load_pair("ko", "en"),
         runner=FakeMediaRunner(),
+        labeller=FakeLabeller({1: "ko"}),
     )
     probe = read_json(result.job.job_dir / "probe.json")
     assert (probe["device"], probe["model"]) == ("cpu", "tiny")
@@ -880,20 +888,16 @@ class GlossaryPeeker:
         self,
         audio_path: Path,
         *,
-        language: str,
         hotwords: Sequence[str] = (),
         pass_index: int = PASS_ONE,
-        spans: Sequence[SpeechRun] | None = None,
         on_progress: Any = None,
         on_phase: Any = None,
     ) -> list[Segment]:
         self.seen.append(self.path.read_text(encoding="utf-8-sig") if self.path.is_file() else None)
         return self.inner.transcribe(
             audio_path,
-            language=language,
             hotwords=hotwords,
             pass_index=pass_index,
-            spans=spans,
             on_progress=on_progress,
             on_phase=on_phase,
         )
@@ -1038,6 +1042,20 @@ def test_a_pass_two_with_a_different_segment_count_is_not_merged_word_by_word() 
     assert disagreements == ()
 
 
+def test_a_pass_two_with_the_same_count_but_different_spans_is_not_merged() -> None:
+    # Two passes can return the same number of lines while cutting them at different
+    # times. Pairing them by index would give one line the language label of another,
+    # so the first pass is kept whole and nothing is reported as a paired disagreement.
+    shifted = (
+        *GOLDEN_SEGMENTS[:-1],
+        replace(GOLDEN_SEGMENTS[-1], end_ms=GOLDEN_SEGMENTS[-1].end_ms + 20),
+    )
+    assert len(shifted) == len(GOLDEN_SEGMENTS)
+    merged, disagreements = merge_passes(GOLDEN_SEGMENTS, shifted)
+    assert merged == GOLDEN_SEGMENTS
+    assert disagreements == ()
+
+
 # --- Offset and output ----------------------------------------------------------------
 
 
@@ -1127,6 +1145,7 @@ def test_a_resumed_japanese_job_refits_when_the_settings_change_only_the_clause_
                 Word(text="行き", start_ms=5820, end_ms=7000),
                 Word(text="ましょう", start_ms=7020, end_ms=7800),
             ),
+            language="ja",
         ),
     )
     job = make_job(source, tmp_path, source_lang="ja", target_lang="ja", overwrite=True)
@@ -1214,7 +1233,6 @@ def test_a_job_with_several_targets_transcribes_once_and_writes_a_set_per_target
     stages: list[str] = []
     result = run_targets(
         make_job(source, tmp_path),
-        source=shipped.source,
         targets=[shipped.target, german],
         transcriber=transcriber,
         translator_for=translator_for,
@@ -1305,7 +1323,10 @@ def test_a_japanese_source_hands_the_transcriber_ja_and_writes_the_english_srt(
         runner=FakeMediaRunner(),
     )
 
-    assert [call.language for call in transcriber.calls] == ["ja", "ja"]
+    # Recognition decodes without a forced language; the Japanese labels route the lines
+    # into the English target.
+    assert [call.pass_index for call in transcriber.calls] == [PASS_ONE, PASS_TWO]
+    assert [request.source_lang for request in translator.requests] == ["ja"]
     assert result.srt_path == source.parent / "input.en.srt"
     assert result.srt_path is not None and result.srt_path.is_file()
 
@@ -1347,7 +1368,6 @@ def test_a_same_language_target_through_run_targets_needs_no_translator(
 
     result = run_targets(
         job,
-        source=korean,
         targets=[korean],
         transcriber=FakeTranscriber(),
         translator_for=unexpected,
@@ -1377,7 +1397,6 @@ def test_a_mixed_job_translates_only_the_target_that_differs_from_the_source(
     stages: list[str] = []
     result = run_targets(
         job,
-        source=korean,
         targets=[korean, english],
         transcriber=transcriber,
         translator_for=translator_for,
@@ -1473,7 +1492,6 @@ def test_run_targets_forwards_stage_progress_with_pass_and_target(
 
     run_targets(
         make_job(source, tmp_path),
-        source=pair.source,
         targets=[pair.target],
         transcriber=FakeTranscriber(),
         translator_for=lambda target: FakeTranslator(),
@@ -1497,7 +1515,6 @@ def test_run_targets_forwards_transcribe_phases_with_their_pass_and_marks_their_
 
     run_targets(
         make_job(source, tmp_path),
-        source=pair.source,
         targets=[pair.target],
         transcriber=FakeTranscriber(report_phases=True),
         translator_for=lambda target: FakeTranslator(),

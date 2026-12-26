@@ -509,8 +509,8 @@ class WatchLoop:
         settings: Settings,
         include: Sequence[str],
         paths: AppPaths,
-        source: LanguageProfile,
         targets: Sequence[LanguageProfile],
+        source: LanguageProfile | None = None,
         launcher: JobLauncher | None = None,
         prober: Prober | None = None,
         observer_factory: ObserverFactory | None = None,
@@ -935,7 +935,6 @@ class WatchLoop:
         job = JobConfig(
             input_path=entry.path,
             job_dir=job_dir,
-            source_lang=str(self._source.tag),
             target_lang=str(missing[0].tag),
             model=self._settings.transcribe.model,
             device=self._settings.transcribe.device,

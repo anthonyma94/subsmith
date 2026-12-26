@@ -1,28 +1,42 @@
-"""Interpreted audio: keep the declared source language and drop every other span.
+"""Language routing: which decoded lines are kept and which are dropped.
 
-One speaker and an interpreter repeating the same words in another language, inside one
-file. A subtitle file shows the speaker's words once, so a run keeps the speech runs whose
-detected language is the declared source and drops every other span. The comparison is
-against the declared source, not the target: an interpreter speaking the target language
-is a repeat too and is dropped the same way.
+Every decoded line carries one language label: a shipped profile's tag when the label
+resolves through the registry, or a token with no shipped profile (`other` from the
+gateway model, or the detector's raw token on the fallback). With target set T and a line
+labelled L:
 
-This module holds the rule and its data only. Detecting a run and its language belongs to
-the speech adapter behind `LanguageDetector`; refusing a file with no source speech left
-is `InterpretationError`, raised before any deliverable is written.
+- L in T: dropped, reason `target language`. The caller is one target: a job with several
+  targets calls the rule once per target with that target's own tag as T.
+- L resolves to a shipped profile: kept and translated.
+- L unsupported: dropped, reason `unsupported language`.
+
+Adjacent dropped lines of one language and reason merge into one span, which is what
+`qa.json` reports under `dropped` and what the run prints on one line. A file with no kept
+line but at least one target-language line runs the same-language path: the target lines
+are kept as spoken and translated only into other targets. A file whose speech has no
+shipped profile at all is refused naming the languages detected.
+
+This module holds the rule and its data only. Detecting and labelling a line belongs to
+the seams that supply `Segment.language`; refusing a file with no shipped speech is
+`InterpretationError`, raised before any deliverable is written.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
 from typing import Any
 
-from subsmith.pipeline.types import FieldError
+from subsmith.pipeline.types import FieldError, Segment
 
-# The reason recorded on every dropped span: the single rule this lane applies.
-DROP_REASON = "not the declared source language"
+# The reason recorded on a line whose language is one of the requested targets.
+DROP_REASON_TARGET = "target language"
+# The reason recorded on a line whose language has no shipped profile.
+DROP_REASON_UNSUPPORTED = "unsupported language"
 # The language recorded when the detector could not name one at all.
 UNKNOWN_LANGUAGE = "unknown"
+# The label the gateway model uses for a language with no shipped profile.
+OTHER_LANGUAGE = "other"
 # One language detection reads at most the first thirty seconds of a speech run, the
 # window faster-whisper's language detector scores on its own.
 DETECTION_WINDOW_MS = 30_000
@@ -63,17 +77,17 @@ class SpeechRun:
 
 @dataclass(frozen=True, slots=True)
 class DroppedSpan:
-    """A speech span kept out of the subtitle file, as `qa.json` reports it.
+    """A span of decoded lines kept out of the subtitle file, as `qa.json` reports it.
 
-    `language` is the shipped profile's tag when the detector's token resolves through the
-    registry, the detector's raw token when no profile claims it, and `unknown` when the
-    detector could not name a language at all.
+    `language` is the shipped profile's tag when the line's language resolves through the
+    registry, or the unsupported token when no profile claims it. Adjacent dropped lines of
+    one language and reason are merged into one span.
     """
 
     start_ms: int
     end_ms: int
     language: str
-    reason: str = DROP_REASON
+    reason: str = DROP_REASON_TARGET
 
     def __post_init__(self) -> None:
         _ms(self.start_ms, "dropped.start_ms")
@@ -115,11 +129,17 @@ class DroppedSpan:
 
 
 @dataclass(frozen=True, slots=True)
-class Interpretation:
-    """Which speech runs to decode, and which spans the rule kept out of the file."""
+class Routing:
+    """Which decoded lines are kept for translation and which spans were dropped.
 
-    kept: tuple[SpeechRun, ...]
+    `kept` carries each kept segment with its normalised language label. `same_language`
+    is true when no shipped language differed from the targets and the target-language
+    lines were kept as spoken instead of dropped.
+    """
+
+    kept: tuple[Segment, ...]
     dropped: tuple[DroppedSpan, ...]
+    same_language: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "kept", tuple(self.kept))
@@ -127,80 +147,131 @@ class Interpretation:
 
 
 class InterpretationError(RuntimeError):
-    """Every speech run in the audio is in another language, so no file is written."""
+    """No spoken line has a shipped language profile, so no file is written."""
 
 
-def _resolved_language(
-    token: str | None,
-    tag_for: Callable[[str], str | None] | None,
-) -> str:
-    """The dropped span's language: shipped tag, else the raw detector token, else unknown."""
-    if token is None or not token.strip():
-        return UNKNOWN_LANGUAGE
-    raw = token.strip().lower()
-    resolved = tag_for(raw) if tag_for is not None else None
-    if resolved is not None and resolved.strip():
-        return resolved.strip()
-    return raw
+def _tokens(values: Sequence[str], name: str) -> frozenset[str]:
+    normalized: set[str] = set()
+    for value in values:
+        if not isinstance(value, str) or not value.strip():
+            raise FieldError(f"{name} must contain non-blank tags")
+        normalized.add(value.strip().lower())
+    return frozenset(normalized)
 
 
-def interpret_runs(
-    runs: Sequence[SpeechRun],
-    detections: Sequence[str | None],
-    *,
-    source_language: str,
-    tag_for: Callable[[str], str | None] | None = None,
-) -> Interpretation:
-    """Keep the runs detected as the declared source and drop every other run.
+def _merge_dropped(
+    lines: Sequence[tuple[int, Segment, str, str]],
+) -> tuple[DroppedSpan, ...]:
+    """Merge dropped lines that follow one another with the same language and reason.
 
-    A detection the detector could not make (`None` or a blank token) is not the source,
-    so its run is dropped and reported as `unknown`. `tag_for` resolves a detected token
-    to a shipped language tag; without a profile the raw token is reported. A file with no
-    speech runs has nothing to classify, and a file whose every run is dropped is refused
-    before any cue is written, naming the languages detected.
+    `lines` carries each dropped line's position in the decoded list, so two dropped lines
+    of one language separated by a kept line stay two spans.
     """
-    if len(runs) != len(detections):
-        raise FieldError(
-            f"interpretation needs one detection per speech run, got {len(detections)}"
-            f" detection(s) for {len(runs)} run(s)"
-        )
-    source = source_language.strip().lower()
-    if not source:
-        raise FieldError("interpretation needs the declared source language")
-    kept: list[SpeechRun] = []
-    dropped: list[DroppedSpan] = []
-    for run, token in zip(runs, detections, strict=True):
-        if not isinstance(run, SpeechRun):
-            raise FieldError(f"speech runs must be SpeechRun values, got {type(run).__name__}")
-        if token is not None and not isinstance(token, str):
-            raise FieldError(f"a detection must be a str or None, got {type(token).__name__}")
-        if token is not None and token.strip().lower() == source:
-            kept.append(run)
-        else:
-            dropped.append(
-                DroppedSpan(
-                    start_ms=run.start_ms,
-                    end_ms=run.end_ms,
-                    language=_resolved_language(token, tag_for),
-                    reason=DROP_REASON,
+    spans: list[tuple[int, DroppedSpan]] = []
+    for index, segment, label, reason in lines:
+        if spans:
+            last_index, current = spans[-1]
+            if last_index == index - 1 and current.language == label and current.reason == reason:
+                spans[-1] = (
+                    index,
+                    DroppedSpan(
+                        start_ms=current.start_ms,
+                        end_ms=max(current.end_ms, segment.end_ms),
+                        language=label,
+                        reason=reason,
+                    ),
                 )
+                continue
+        spans.append(
+            (
+                index,
+                DroppedSpan(
+                    start_ms=segment.start_ms,
+                    end_ms=segment.end_ms,
+                    language=label,
+                    reason=reason,
+                ),
             )
-    if runs and not kept:
-        languages = ", ".join(sorted({span.language for span in dropped}))
-        raise InterpretationError(
-            f"the only speech detected in the audio is {languages}, not the declared"
-            f" source {source_language}, so no subtitle file was written"
         )
-    return Interpretation(kept=tuple(kept), dropped=tuple(dropped))
+    return tuple(span for _index, span in spans)
+
+
+def route_lines(
+    segments: Sequence[Segment],
+    *,
+    targets: Sequence[str],
+    shipped: Sequence[str],
+) -> Routing:
+    """Decide the kept lines and the merged dropped spans for one target set.
+
+    Every segment must carry a language label. A target-language line is dropped with
+    reason `target language`, a shipped non-target line is kept, and a line whose label is
+    not a shipped tag is dropped with reason `unsupported language`. When no shipped
+    non-target line exists but a target-language line does, the target lines are kept as
+    spoken (`same_language`). When nothing has a shipped profile the file is refused
+    naming the labels detected.
+    """
+    segment_list = tuple(segments)
+    target_set = _tokens(targets, "targets")
+    shipped_set = _tokens(shipped, "shipped")
+    entries: list[tuple[int, Segment, str, str | None]] = []
+    for index, segment in enumerate(segment_list):
+        if not isinstance(segment, Segment):
+            raise FieldError(f"routing expects Segment values, got {type(segment).__name__}")
+        if segment.language is None or not segment.language.strip():
+            raise FieldError(f"segment {segment.id} has no language label")
+        label = segment.language.strip().lower()
+        normalized = replace(segment, language=label)
+        if label in target_set:
+            entries.append((index, normalized, label, DROP_REASON_TARGET))
+        elif label in shipped_set:
+            entries.append((index, normalized, label, None))
+        else:
+            entries.append((index, normalized, label, DROP_REASON_UNSUPPORTED))
+
+    kept = tuple(segment for _index, segment, _label, reason in entries if reason is None)
+    if not kept:
+        target_lines = [
+            segment for _index, segment, _label, reason in entries if reason == DROP_REASON_TARGET
+        ]
+        if target_lines:
+            unsupported = [
+                (index, segment, label, reason)
+                for index, segment, label, reason in entries
+                if reason is not None and reason == DROP_REASON_UNSUPPORTED
+            ]
+            return Routing(
+                kept=tuple(target_lines),
+                dropped=_merge_dropped(unsupported),
+                same_language=True,
+            )
+        if entries:
+            languages = ", ".join(sorted({label for _index, _seg, label, _r in entries}))
+            raise InterpretationError(
+                f"the only speech detected in the audio is {languages}, which has no"
+                f" shipped language profile, so no subtitle file was written"
+            )
+        return Routing(kept=(), dropped=())
+
+    dropped = _merge_dropped(
+        [
+            (index, segment, label, reason)
+            for index, segment, label, reason in entries
+            if reason is not None
+        ]
+    )
+    return Routing(kept=kept, dropped=dropped)
 
 
 __all__ = [
     "DETECTION_WINDOW_MS",
-    "DROP_REASON",
+    "DROP_REASON_TARGET",
+    "DROP_REASON_UNSUPPORTED",
+    "OTHER_LANGUAGE",
     "UNKNOWN_LANGUAGE",
     "DroppedSpan",
-    "Interpretation",
     "InterpretationError",
+    "Routing",
     "SpeechRun",
-    "interpret_runs",
+    "route_lines",
 ]

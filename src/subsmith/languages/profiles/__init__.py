@@ -14,6 +14,7 @@ from subsmith.languages.profile import (
     LanguagePair,
     LanguageProfile,
     ProfileError,
+    require_profile_fragments,
     require_role_fragments,
 )
 from subsmith.languages.profiles import en, ja, ko
@@ -37,9 +38,15 @@ class LanguageRegistry:
 
     @classmethod
     def from_profiles(cls, profiles: Iterable[LanguageProfile]) -> LanguageRegistry:
-        """Build a registry from profiles, refusing two that resolve to one language."""
+        """Build a registry from profiles, refusing two that resolve to one language.
+
+        Every profile that ships carries both prompt fragments: any shipped language can
+        be a source and a target, so a missing fragment fails at load naming the tag and
+        field.
+        """
         by_tag: dict[Tag, LanguageProfile] = {}
         for profile in profiles:
+            require_profile_fragments(profile)
             if profile.tag in by_tag:
                 raise ProfileError(f"two profiles resolve to the same language: {profile.tag}")
             by_tag[profile.tag] = profile

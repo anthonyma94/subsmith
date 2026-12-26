@@ -1,8 +1,9 @@
-"""The two seams that keep a model, a GPU and a network out of the test suite.
+"""The seams that keep a model, a GPU and a network out of the test suite.
 
-Speech recognition and translation are the only parts of the pipeline that cannot run in
-CI, so they sit behind these protocols and every test uses a fake from `tests/fakes.py`.
-The pipeline talks to the protocol and never imports `faster_whisper` or `openai`.
+Speech recognition, language labelling and translation are the parts of the pipeline that
+cannot run in CI, so they sit behind these protocols and every test uses a fake from
+`tests/fakes.py`. The pipeline talks to the protocol and never imports `faster_whisper`
+or `openai`.
 """
 
 from __future__ import annotations
@@ -53,7 +54,9 @@ class TranslationRequest:
     """One chunk of cues plus everything the prompt composer supplies.
 
     `feedback` carries the validator's error on a retry, which is the only difference
-    between the first attempt and the retry that follows it.
+    between the first attempt and the retry that follows it. `source_lang` is the label
+    of every line in this chunk, so one request is always one source language into one
+    target.
     """
 
     units: tuple[TranslationUnit, ...]
@@ -105,7 +108,13 @@ class TranslationRequest:
 
 
 class Transcriber(Protocol):
-    """Speech recognition, one pass at a time, behind a seam."""
+    """Speech recognition, one pass at a time, behind a seam.
+
+    Recognition decodes without a forced language: the adapter runs the recogniser's
+    multilingual mode over clips cut at voice-activity pauses and language switches, so
+    each decode window detects its own language, and the language label used for routing
+    comes from the labelling seam afterwards.
+    """
 
     @property
     def device(self) -> str:
@@ -121,26 +130,23 @@ class Transcriber(Protocol):
         self,
         audio_path: Path,
         *,
-        language: str,
         hotwords: Sequence[str] = (),
         pass_index: int = PASS_ONE,
-        spans: Sequence[SpeechRun] | None = None,
         on_progress: ProgressCallback | None = None,
         on_phase: PhaseCallback | None = None,
     ) -> list[Segment]:
         """Recognize `audio_path` once and return segments carrying word times.
 
         `pass_index` labels which pass produced the output: `PASS_ONE` is raw,
-        `PASS_TWO` runs with `hotwords` from the glossary. `spans` restricts decoding
-        to those speech runs on the audio timeline; `None` decodes the whole audio.
-        `on_phase` names each phase this pass enters (`downloading`, `loading`,
-        `recognizing`), and `on_progress` reports samples inside the current phase.
+        `PASS_TWO` runs with `hotwords` from the glossary. `on_phase` names each phase
+        this pass enters (`downloading`, `loading`, `recognizing`), and `on_progress`
+        reports samples inside the current phase.
         """
         ...
 
 
 class LanguageDetector(Protocol):
-    """Which language each speech run is spoken in, behind the same seam as speech."""
+    """Which language a speech run is spoken in, the fallback behind line labelling."""
 
     def speech_runs(self, audio_path: Path) -> Sequence[SpeechRun]:
         """The speech runs in `audio_path`, on the audio timeline, in time order."""
@@ -160,6 +166,19 @@ class LanguageDetector(Protocol):
         call is what loaded the model, so a first run can show that wait; `on_phase` names
         the download and load phases it enters.
         """
+        ...
+
+
+class LanguageLabeller(Protocol):
+    """One language label per decoded line, from the decoded text behind a seam."""
+
+    def label(
+        self,
+        segments: Sequence[Segment],
+        *,
+        context: str = "",
+    ) -> Mapping[int, str]:
+        """Return one label per segment id, from the shipped tags plus `other`."""
         ...
 
 
@@ -203,6 +222,7 @@ __all__ = [
     "PHASE_RECOGNIZING",
     "TRANSCRIBE_PHASES",
     "LanguageDetector",
+    "LanguageLabeller",
     "PhaseCallback",
     "ProgressCallback",
     "TermNominator",

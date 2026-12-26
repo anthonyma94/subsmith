@@ -12,8 +12,9 @@ run on your machine; translation goes to an OpenAI-compatible endpoint you confi
   `probe`, `inspect` and `status` are the whole surface, and every verb exits with named
   exit codes. `run`, `languages`, `probe`, `inspect` and `status` accept `--json` for
   machine-readable output.
-- **One source language, a list of targets per job.** Probing and speech recognition run
-  once per video; translation, fitting and writing run once per missing target language.
+- **A list of targets, no source language.** Probing and speech recognition run once per
+  video; every decoded line is labelled with its language and routed, and translation,
+  fitting and writing run once per target language.
 - **Output naming and placement you choose.** `output.name` selects `plex`, `jellyfin`,
   `iso` or `plain` naming, and `output.location` writes beside the video or into a
   `Subs` folder. A deliverable is an `.srt` and a styled `.ass` file, selected by
@@ -212,7 +213,7 @@ The file holds one `[translate]` table for your OpenAI-compatible endpoint: `bas
 ### Transcribe and translate a video
 
 ```bash
-subsmith-cli run --source ko --target en /media/drama/holiday.mkv
+subsmith-cli run --target en /media/drama/holiday.mkv
 ```
 
 `--target` may be repeated for several target languages; without it the run uses
@@ -275,10 +276,9 @@ subsmith-cli watch /media/drama
 
 `watch.include` in the settings file holds absolute glob patterns to watch; a path given
 on the command line joins them for that run only and is never written back. `watch` uses
-`watch.source_lang` (default `ko`) and `output.target_languages`, and generates only for
-a target language the skip rule finds missing. `--source` overrides the source language
-for one run, `--force` processes a video the skip rule would skip, and `--once`
-reconciles one pass and exits.
+`output.target_languages` and generates only for a target language the skip rule finds
+missing; the language of each spoken line is detected automatically. `--force` processes a
+video the skip rule would skip, and `--once` reconciles one pass and exits.
 
 ### Models and other verbs
 
@@ -286,7 +286,7 @@ reconciles one pass and exits.
 |---|---|
 | `subsmith-cli models install` | Resolves the model pins in a source checkout and downloads the on-screen models for the shipped language profiles, verifying every file. `--lang <tag>` narrows it to one profile, `--whisper <name>` also fetches a speech model, and `--cuda` provisions the pinned CUDA 12 runtime (cuBLAS and cuDNN 9) for this platform; with no other selector it installs only that runtime. |
 | `subsmith-cli models status` | Lists the models already installed, without downloading; `models dir` prints the model directory. |
-| `subsmith-cli languages` | Lists the source-target pairs the shipped language profiles can run. Pass a target tag to filter, or `--json` for one object per pair. |
+| `subsmith-cli languages` | Lists the shipped languages with their tags and names. Pass a language tag to filter to that one language, or `--json` for one object per language with `tag` and `name`. |
 | `subsmith-cli probe <video> --target en` | Prints a video's streams and the skip rule's verdict for each target without creating a job directory or extracting audio. |
 | `subsmith-cli inspect <job_dir>` | Reports each artifact of a job directory as valid, missing or invalid, and prints the fields of each target's `qa.json`. |
 | `subsmith-cli status` | Reports whether every watched root reconciled within two intervals, and exits non-zero when one is stale. |

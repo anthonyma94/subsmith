@@ -1,11 +1,13 @@
 """Transcribe: the faster-whisper adapter, driven through an injected model factory.
 
-The adapter owns three decisions a real run depends on: which device it resolves to, how
-a recognizer's float seconds become the word times every cue edge comes from, and what it
-asks the model for (beam, word timestamps, hotwords).
+The adapter owns four decisions a real run depends on: which device it resolves to, how
+a recognizer's float seconds become the word times every cue edge comes from, where each
+decode window starts and ends (merged voice-activity clips and language switches), and what
+it asks the model for (multilingual detection per window, beam, word timestamps, hotwords).
 
 No test here imports faster-whisper or loads weights: `model_factory` stands in for
-`WhisperModel`, exactly as `ChatClient` does for the SDK.
+`WhisperModel`, `audio_loader` for the decoded samples and `speech_segmenter` for the
+voice-activity detector, exactly as `ChatClient` does for the SDK.
 """
 
 from pathlib import Path
@@ -36,19 +38,28 @@ def raw_segment(start: float, end: float, text: str, *words: tuple[str, float, f
 class FakeModel:
     """Returns canned raw segments and records every transcribe and detect call."""
 
-    def __init__(self, segments: list[Any], *, language: str = "ko") -> None:
+    def __init__(
+        self,
+        segments: list[Any],
+        *,
+        language: str = "ko",
+        confidence: float = 0.95,
+        duration: float = 30.0,
+    ) -> None:
         self.segments = segments
         self.language = language
-        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.confidence = confidence
+        self.duration = duration
+        self.calls: list[tuple[Any, dict[str, Any]]] = []
         self.detected: list[Any] = []
 
-    def transcribe(self, audio: str, **options: Any) -> tuple[Any, Any]:
+    def transcribe(self, audio: Any, **options: Any) -> tuple[Any, Any]:
         self.calls.append((audio, options))
-        return iter(self.segments), SimpleNamespace(duration=30.0, language="en")
+        return iter(self.segments), SimpleNamespace(duration=self.duration, language="en")
 
     def detect_language(self, *, audio: Any) -> tuple[str, float, list[tuple[str, float]]]:
         self.detected.append(audio)
-        return self.language, 0.9, [(self.language, 0.9)]
+        return self.language, self.confidence, [(self.language, self.confidence)]
 
 
 class Factory:
@@ -81,6 +92,19 @@ def test_an_unknown_device_is_refused_by_name() -> None:
 # --- segments, word times, pass label -------------------------------------------------
 
 
+FAKE_SAMPLES = 16_000 * 30
+
+
+def fake_audio(_path: Path) -> list[float]:
+    """Thirty seconds of 16 kHz silence, enough for the fake segmenter and detector."""
+    return [0.0] * FAKE_SAMPLES
+
+
+def whole_clip(samples: Any) -> list[dict[str, int]]:
+    """One voice-activity clip covering the whole buffer."""
+    return [{"start": 0, "end": len(samples)}]
+
+
 def transcribe_once(
     segments: list[Any],
     *,
@@ -90,10 +114,15 @@ def transcribe_once(
     on_phase: Any = None,
 ) -> tuple[list[Any], FakeModel]:
     model = FakeModel(segments)
-    transcriber = FasterWhisperTranscriber("tiny", device="cpu", model_factory=Factory(model))
+    transcriber = FasterWhisperTranscriber(
+        "tiny",
+        device="cpu",
+        model_factory=Factory(model),
+        audio_loader=fake_audio,
+        speech_segmenter=whole_clip,
+    )
     recognized = transcriber.transcribe(
         Path("audio.wav"),
-        language="en",
         hotwords=hotwords,
         pass_index=pass_index,
         on_progress=on_progress,
@@ -174,27 +203,38 @@ def test_a_word_out_of_order_is_a_transcription_error_naming_the_segment() -> No
 # --- What the model is asked for ------------------------------------------------------
 
 
-def test_the_request_sets_word_timings_filtering_and_hotwords() -> None:
-    _, model = transcribe_once(
-        [raw_segment(0.0, 1.0, " hi", (" hi", 0.0, 1.0))],
-        hotwords=("Minjun", "Seoul"),
+def test_the_request_decodes_each_speech_clip_unforced_with_word_timings_and_hotwords() -> None:
+    model = FakeModel([raw_segment(0.0, 1.0, " hi", (" hi", 0.0, 1.0))])
+    entries = [{"start": 16_000, "end": 48_000}]
+    transcriber = FasterWhisperTranscriber(
+        "tiny",
+        device="cpu",
+        model_factory=Factory(model),
+        audio_loader=fake_audio,
+        speech_segmenter=lambda _samples: entries,
     )
-    _, options = model.calls[0]
-    assert options["language"] == "en"
+    transcriber.transcribe(Path("audio.wav"), hotwords=("Minjun", "Seoul"))
+
+    audio, options = model.calls[0]
+    # The decoded samples are handed to the decoder as an array over the clips cut here.
+    assert len(audio) == FAKE_SAMPLES
+    # No language is forced onto the decoder: multilingual mode detects the language of
+    # each decode clip instead of one language over the whole file.
+    assert "language" not in options
+    assert options["multilingual"] is True
     assert options["word_timestamps"] is True
     assert options["beam_size"] == 5
     assert options["condition_on_previous_text"] is False
     assert options["hotwords"] == "Minjun, Seoul"
-    # On speech-free audio the recognizer fabricates a segment it is confident about
-    # (measured on large-v3: avg_logprob -0.31 to -0.50), so the filter has to run
-    # before decoding. The VAD model ships inside faster-whisper, so this needs no fetch.
-    assert options["vad_filter"] is True
+    # The voice-activity clip is the decode window; the decoder does not filter again.
+    assert options["clip_timestamps"] == [1.0, 3.0]
+    assert options["vad_filter"] is False
 
     _, no_hotwords = transcribe_once([raw_segment(0.0, 1.0, " hi", (" hi", 0.0, 1.0))])
     assert no_hotwords.calls[0][1]["hotwords"] is None
 
 
-# --- speech runs, per-run language detection and span-limited decoding -----------------
+# --- the unforced decode, speech runs and per-run language detection ------------------
 
 
 class RecordingSamples:
@@ -240,18 +280,215 @@ def detecting_transcriber(
     return transcriber, loaded, segmented
 
 
-def test_spans_restrict_decoding_to_their_seconds_as_clip_timestamps() -> None:
+def test_voice_activity_clips_within_the_window_cap_merge_into_one_decode_window() -> None:
     model = FakeModel([])
-    transcriber, _, _ = detecting_transcriber(model, samples=RecordingSamples(160_000))
-    spans = (SpeechRun(1_000, 2_500), SpeechRun(5_000, 6_000))
+    entries = [
+        {"start": 0, "end": 16_000},
+        {"start": 32_000, "end": 64_000},
+    ]
+    transcriber = FasterWhisperTranscriber(
+        "tiny",
+        device="cpu",
+        model_factory=Factory(model),
+        audio_loader=fake_audio,
+        speech_segmenter=lambda _samples: entries,
+    )
 
-    transcriber.transcribe(Path("audio.wav"), language="ko", spans=spans)
+    transcriber.transcribe(Path("audio.wav"))
 
     _, options = model.calls[0]
-    assert options["clip_timestamps"] == [1.0, 2.5, 5.0, 6.0]
-    # No span means the whole audio is decoded exactly as before this stage existed.
-    transcriber.transcribe(Path("audio.wav"), language="ko")
-    assert "clip_timestamps" not in model.calls[1][1]
+    assert options["multilingual"] is True
+    assert "language" not in options
+    # The two pause-separated utterances fit in one 30 s candidate window, so they pay
+    # one detection and one decode window instead of a 30 s-padded encoder pass each.
+    assert len(model.detected) == 1
+    assert options["clip_timestamps"] == [0.0, 4.0]
+
+
+def test_candidate_windows_break_at_the_decode_clip_cap() -> None:
+    model = FakeModel([])
+    entries = [
+        {"start": 0, "end": 320_000},
+        {"start": 400_000, "end": 720_000},
+        {"start": 800_000, "end": 1_120_000},
+    ]
+    transcriber = FasterWhisperTranscriber(
+        "tiny",
+        device="cpu",
+        model_factory=Factory(model),
+        audio_loader=lambda _path: RecordingSamples(1_120_000),
+        speech_segmenter=lambda _samples: entries,
+    )
+
+    transcriber.transcribe(Path("audio.wav"))
+
+    _, options = model.calls[0]
+    # Merging any two 20 s utterances with its pause spans more than 30 s, so each is its
+    # own candidate window and gets one detection.
+    assert len(model.detected) == 3
+    assert options["clip_timestamps"] == [0.0, 20.0, 25.0, 45.0, 50.0, 70.0]
+
+
+class RegionModel(FakeModel):
+    """A fake whose language detection names the half of a 10 s clip it is asked about.
+
+    A clip spanning the 5 s boundary is reported uncertain, so the adapter bisects it
+    and asks each half again.
+    """
+
+    def __init__(self) -> None:
+        super().__init__([raw_segment(0.0, 1.0, " hi", (" hi", 0.0, 1.0))])
+        self.split_at = 80_000
+
+    def detect_language(self, *, audio: Any) -> tuple[str, float, list[tuple[str, float]]]:
+        self.detected.append(audio)
+        _tag, start, stop = audio
+        if start < self.split_at < stop:
+            return "ko", 0.6, [("ko", 0.6), ("en", 0.4)]
+        language = "ko" if stop <= self.split_at else "en"
+        return language, 0.95, [(language, 0.95)]
+
+
+def test_a_merged_candidate_spanning_a_language_change_is_split_at_its_pause() -> None:
+    model = RegionModel()
+    entries = [
+        {"start": 0, "end": 80_000},
+        {"start": 80_000, "end": 160_000},
+    ]
+    transcriber = FasterWhisperTranscriber(
+        "tiny",
+        device="cpu",
+        model_factory=Factory(model),
+        audio_loader=lambda _path: RecordingSamples(160_000),
+        speech_segmenter=lambda _samples: entries,
+    )
+
+    transcriber.transcribe(Path("audio.wav"))
+
+    _, options = model.calls[0]
+    # The two pause clips merge into one 10 s candidate; its detection is uncertain, so it
+    # is split at the pause at 5 s and each side is detected once more.
+    assert len(model.detected) == 3
+    assert options["clip_timestamps"] == [0.0, 5.0, 5.0, 10.0]
+
+
+def test_a_single_clip_with_an_uncertain_language_is_bisected_in_half() -> None:
+    model = RegionModel()
+    entries = [{"start": 0, "end": 160_000}]
+    transcriber = FasterWhisperTranscriber(
+        "tiny",
+        device="cpu",
+        model_factory=Factory(model),
+        audio_loader=lambda _path: RecordingSamples(160_000),
+        speech_segmenter=lambda _samples: entries,
+    )
+
+    transcriber.transcribe(Path("audio.wav"))
+
+    _, options = model.calls[0]
+    # No pause inside the 10 s clip, so the uncertain detection bisects it at 5 s.
+    assert options["clip_timestamps"] == [0.0, 5.0, 5.0, 10.0]
+
+
+class SameLanguageModel(FakeModel):
+    """A fake that names one language uncertainly over a whole span and confidently per piece.
+
+    Every detection returns `ko`; a span of `uncertain_ms` or more is reported at 0.5
+    confidence and a shorter one at 0.95, so a split whose pieces agree on the language
+    can be recognised as one window again.
+    """
+
+    def __init__(self, *, uncertain_ms: int) -> None:
+        super().__init__([raw_segment(0.0, 1.0, " hi", (" hi", 0.0, 1.0))])
+        self.uncertain_ms = uncertain_ms
+
+    def detect_language(self, *, audio: Any) -> tuple[str, float, list[tuple[str, float]]]:
+        self.detected.append(audio)
+        _tag, start, stop = audio
+        if (stop - start) * 1000 // 16_000 >= self.uncertain_ms:
+            return "ko", 0.5, [("ko", 0.5), ("en", 0.5)]
+        return "ko", 0.95, [("ko", 0.95)]
+
+
+def test_same_language_pieces_from_a_pause_split_merge_back_into_one_window() -> None:
+    model = SameLanguageModel(uncertain_ms=6_000)
+    entries = [
+        {"start": 0, "end": 64_000},
+        {"start": 80_000, "end": 128_000},
+    ]
+    transcriber = FasterWhisperTranscriber(
+        "tiny",
+        device="cpu",
+        model_factory=Factory(model),
+        audio_loader=lambda _path: RecordingSamples(128_000),
+        speech_segmenter=lambda _samples: entries,
+    )
+
+    transcriber.transcribe(Path("audio.wav"))
+
+    _, options = model.calls[0]
+    # The 8 s candidate is uncertain, so it splits at the 1 s pause into 0-4 s and
+    # 5-8 s; both pieces detect as ko at 0.95, so the merge restores the single
+    # candidate window instead of decoding the same language twice.
+    assert [audio[1:] for audio in model.detected] == [
+        (0, 128_000),
+        (0, 64_000),
+        (80_000, 128_000),
+    ]
+    assert len(model.calls) == 1
+    assert options["clip_timestamps"] == [0.0, 8.0]
+
+
+def test_same_language_halves_of_a_bisected_clip_merge_back_into_one_window() -> None:
+    model = SameLanguageModel(uncertain_ms=3_000)
+    entries = [{"start": 0, "end": 64_000}]
+    transcriber = FasterWhisperTranscriber(
+        "tiny",
+        device="cpu",
+        model_factory=Factory(model),
+        audio_loader=lambda _path: RecordingSamples(64_000),
+        speech_segmenter=lambda _samples: entries,
+    )
+
+    transcriber.transcribe(Path("audio.wav"))
+
+    _, options = model.calls[0]
+    # The 4 s clip has no pause to cut at, so the uncertain detection bisects it at 2 s;
+    # both halves detect as ko at 0.95 and merge back, so no cue edge is split at the
+    # artificial midpoint.
+    assert [audio[1:] for audio in model.detected] == [
+        (0, 64_000),
+        (0, 32_000),
+        (32_000, 64_000),
+    ]
+    assert len(model.calls) == 1
+    assert options["clip_timestamps"] == [0.0, 4.0]
+
+
+def test_an_uncertain_clip_shorter_than_the_split_minimum_is_decoded_as_detected() -> None:
+    model = FakeModel([], language="ko", confidence=0.5)
+    entries = [{"start": 0, "end": 32_000}]
+    transcriber = FasterWhisperTranscriber(
+        "tiny",
+        device="cpu",
+        model_factory=Factory(model),
+        audio_loader=lambda _path: RecordingSamples(32_000),
+        speech_segmenter=lambda _samples: entries,
+    )
+
+    transcriber.transcribe(Path("audio.wav"))
+
+    _, options = model.calls[0]
+    assert options["clip_timestamps"] == [0.0, 2.0]
+
+
+def test_silent_audio_yields_no_segment_and_no_decode_call() -> None:
+    model = FakeModel([raw_segment(0.0, 1.0, " hi", (" hi", 0.0, 1.0))])
+    transcriber, _, _ = detecting_transcriber(model, samples=RecordingSamples(160_000), entries=())
+
+    assert transcriber.transcribe(Path("audio.wav")) == []
+    # No speech clip exists, so the decoder is never asked and nothing can be fabricated.
+    assert model.calls == []
 
 
 def test_speech_runs_convert_the_vad_sample_entries_to_audio_milliseconds() -> None:
@@ -329,11 +566,15 @@ def test_a_model_name_reports_downloading_loading_and_recognizing_phases_in_orde
     monkeypatch.setattr("subsmith.models.fetch_whisper", fetch)
     phases: list[str] = []
     samples: list[tuple[int, int]] = []
-    transcriber = FasterWhisperTranscriber("tiny", device="cpu")
+    transcriber = FasterWhisperTranscriber(
+        "tiny",
+        device="cpu",
+        audio_loader=fake_audio,
+        speech_segmenter=whole_clip,
+    )
 
     recognized = transcriber.transcribe(
         Path("audio.wav"),
-        language="en",
         on_progress=lambda current, total: samples.append((current, total)),
         on_phase=phases.append,
     )
@@ -359,13 +600,17 @@ def test_a_local_model_directory_reports_only_loading_and_recognizing() -> None:
 
 def test_pass_two_on_a_loaded_model_reports_only_recognizing() -> None:
     model = FakeModel([raw_segment(0.5, 1.5, " hello", (" hello", 0.5, 1.4))])
-    transcriber = FasterWhisperTranscriber("tiny", device="cpu", model_factory=Factory(model))
+    transcriber = FasterWhisperTranscriber(
+        "tiny",
+        device="cpu",
+        model_factory=Factory(model),
+        audio_loader=fake_audio,
+        speech_segmenter=whole_clip,
+    )
     phases: list[str] = []
 
-    transcriber.transcribe(Path("audio.wav"), language="en", on_phase=phases.append)
-    transcriber.transcribe(
-        Path("audio.wav"), language="en", pass_index=PASS_TWO, on_phase=phases.append
-    )
+    transcriber.transcribe(Path("audio.wav"), on_phase=phases.append)
+    transcriber.transcribe(Path("audio.wav"), pass_index=PASS_TWO, on_phase=phases.append)
 
     assert phases == ["loading", "recognizing", "recognizing"]
 
@@ -401,8 +646,13 @@ def test_a_local_model_directory_is_opened_without_fetching_weights(
 
     monkeypatch.setattr("subsmith.pipeline.transcribe._model_class", lambda: factory)
     monkeypatch.setattr("subsmith.models.fetch_whisper", refuse_download)
-    transcriber = FasterWhisperTranscriber(str(model_dir), device="cpu")
+    transcriber = FasterWhisperTranscriber(
+        str(model_dir),
+        device="cpu",
+        audio_loader=fake_audio,
+        speech_segmenter=whole_clip,
+    )
 
-    transcriber.transcribe(Path("audio.wav"), language="en")
+    transcriber.transcribe(Path("audio.wav"))
 
     assert factory.created[0][0] == str(model_dir)

@@ -103,7 +103,6 @@ location = "same_dir"
 target_languages = ["en"]
 
 [watch]
-source_lang = "ko"
 include = []
 exclude = ["**/.*", "**/*.sample*", "**/Subs/**"]
 events = "auto"
@@ -250,7 +249,9 @@ class BurnedInSettings(_Strict):
 
 
 class WatchSettings(_Strict):
-    source_lang: Tag = Field(default=Tag("ko"))
+    # Accepted from a v0.2.0 file and ignored: every spoken line's language is detected
+    # automatically, so a watch run has no source language.
+    source_lang: Tag | None = None
     include: list[str] = Field(default_factory=list)
     exclude: list[str] = Field(default_factory=lambda: list(DEFAULT_EXCLUDES))
     events: Literal["auto", "scan"] = "auto"
@@ -262,7 +263,9 @@ class WatchSettings(_Strict):
 
     @field_validator("source_lang")
     @classmethod
-    def _source_is_shipped(cls, value: Tag) -> Tag:
+    def _source_is_shipped(cls, value: Tag | None) -> Tag | None:
+        if value is None:
+            return None
         _profile_or_refusal(value, note="watch uses one shipped source language tag")
         return value
 
@@ -335,6 +338,11 @@ class Settings(BaseSettings):
 def settings_warnings(settings: Settings) -> tuple[str, ...]:
     """Accepted combinations worth one warning; the settings are still written as asked."""
     warnings: list[str] = []
+    if settings.watch.source_lang is not None:
+        warnings.append(
+            "watch.source_lang is ignored: the language of every spoken line is detected"
+            " automatically, so a watch run needs no source language"
+        )
     if settings.output.name == "jellyfin" and settings.output.location == "subs_folder":
         warnings.append(
             'output.name = "jellyfin" with output.location = "subs_folder": Jellyfin\'s'

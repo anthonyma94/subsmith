@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -91,18 +91,26 @@ class OnscreenStage:
     """What one job reads the picture through: the engine, its OCR and its frames.
 
     `off` needs neither an engine nor a frame source, because it reads nothing; `local`
-    refuses one that is missing at construction rather than at the first frame.
+    refuses one that is missing at construction rather than at the first frame. `ocr_for`
+    builds the engine once the routed speech names the profile the picture is read for,
+    because the source language is detected after recognition and model choice depends on
+    it; `ocr` is the engine a caller already built for a known profile.
     """
 
     engine: EngineName = EngineName.LOCAL
     ocr: OcrEngine | None = None
     frames: FrameSource | None = None
+    ocr_for: Callable[[LanguageProfile], OcrEngine] | None = None
 
     def __post_init__(self) -> None:
         engine = resolve_engine(self.engine)
         object.__setattr__(self, "engine", engine)
-        if engine != EngineName.OFF and (self.ocr is None or self.frames is None):
-            raise OnscreenError(f"engine {engine!r} needs an OcrEngine and a FrameSource")
+        if engine != EngineName.OFF and (
+            self.frames is None or (self.ocr is None and self.ocr_for is None)
+        ):
+            raise OnscreenError(
+                f"engine {engine!r} needs an OcrEngine or an ocr_for factory and a FrameSource"
+            )
 
 
 @dataclass(frozen=True, slots=True)

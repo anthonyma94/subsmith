@@ -124,14 +124,14 @@ def lock_path(state_dir: Path, root: Path) -> Path:
 
 
 def fingerprint(
-    settings: Settings, source: LanguageProfile, targets: Sequence[LanguageProfile]
+    settings: Settings, source: LanguageProfile | None, targets: Sequence[LanguageProfile]
 ) -> str:
     """The settings fingerprint: a change re-opens every skipped entry of a root."""
     payload = {
         "targets": [str(target.tag) for target in targets],
         "name": settings.output.name,
         "location": settings.output.location,
-        "source": str(source.tag),
+        "source": "" if source is None else str(source.tag),
         "burned_in": settings.watch.burned_in.model_dump(mode="json"),
     }
     encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False).encode(encoding="utf-8")

@@ -244,6 +244,7 @@ def write_fixture(work: Path) -> tuple[Path, Path]:
                 "end_ms": 1000,
                 "text": SEGMENT_TEXT,
                 "words": [{"text": SEGMENT_TEXT, "start_ms": 0, "end_ms": 1000}],
+                "language": "ko",
                 "pass_index": 1,
                 "speaker": None,
             }
@@ -257,7 +258,6 @@ def write_fixture(work: Path) -> tuple[Path, Path]:
     job = {
         "input_path": str(video),
         "job_dir": str(job_dir),
-        "source_lang": "ko",
         "target_lang": "en",
         "context": "",
         "model": "tiny",

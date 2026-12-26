@@ -220,6 +220,21 @@ class LanguagePair:
         return self.source.tag != self.target.tag
 
 
+def require_profile_fragments(profile: LanguageProfile) -> None:
+    """Refuse a shipped profile that lacks a prompt fragment either role needs.
+
+    Every shipped language can be a source and a target, so both fragments are required
+    at load; the error names the tag and each field it lacks.
+    """
+    missing = [
+        f"{profile.tag} has no prompt.{field}"
+        for field in ("source_rules", "target_rules")
+        if not getattr(profile.prompt, field).strip()
+    ]
+    if missing:
+        raise ProfileError("; ".join(missing))
+
+
 def require_role_fragments(pair: LanguagePair) -> None:
     """Refuse a pair whose role fragment is blank, when that role composes a prompt.
 
@@ -255,5 +270,6 @@ __all__ = [
     "OnscreenOcr",
     "ProfileError",
     "PromptRules",
+    "require_profile_fragments",
     "require_role_fragments",
 ]

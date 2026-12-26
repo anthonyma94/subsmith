@@ -584,6 +584,35 @@ def test_ending_the_prelude_line_puts_the_next_writer_on_a_fresh_terminal_line()
     assert rendered.endswith("installed rec.onnx\n")
 
 
+def test_a_notice_breaks_the_live_progress_line_and_the_next_sample_redraws_below_it() -> None:
+    """PR-005: a notice printed during a step starts on its own line, not on the step line."""
+    clock = FakeClock()
+    progress = Progress(one_target_plan(onscreen=True), clock=clock)
+    out = io.StringIO()
+    view = ProgressView(
+        progress,
+        human_stream=out,
+        clock=clock,
+        terminal=True,
+        terminal_interval_s=0.0,
+        ticker=False,
+    )
+    view.start()
+    clock.advance(1.0)
+    view.update("onscreen", 5, 10)
+    view.notice("subsmith-cli: reading on-screen text: installed rec.onnx")
+    clock.advance(1.0)
+    view.update("onscreen", 8, 10)
+    view.close()
+
+    rendered = out.getvalue()
+    assert "\nsubsmith-cli: reading on-screen text: installed rec.onnx\n" in rendered
+    assert "installed rec.onnx\n\rsubsmith-cli: 6/9 reading on-screen text:" in rendered
+    # The notice is never glued to the open step line it interrupted.
+    assert "6/9 reading on-screen text: 50% estimating 1s\n" in rendered
+    assert "50% estimating 1ssubsmith-cli" not in rendered
+
+
 def test_the_quiet_view_emits_nothing() -> None:
     clock = FakeClock()
     progress = Progress(one_target_plan(), clock=clock)
@@ -699,7 +728,7 @@ def test_help_with_a_verb_prints_that_verbs_own_help_and_an_unknown_verb_exits_t
     run_help = capsys.readouterr()
     assert code == 0, run_help.err
     assert "usage: subsmith-cli run" in run_help.out
-    assert "--source" in run_help.out
+    assert "--source" not in run_help.out
 
     code = main(["help", "settings", "init"])
     init_help = capsys.readouterr()

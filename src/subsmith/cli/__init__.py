@@ -3,7 +3,7 @@
 `run` turns a video or a job description into deliverables, `watch` keeps a directory
 tree subtitled in the background, `settings` writes, validates and prints the settings
 file, and `models` installs the weights a run needs. `languages` lists
-the source-target pairs this build can run, `probe` reads a video's streams and skip verdict
+the shipped languages this build can run, `probe` reads a video's streams and skip verdict
 without a job, `inspect` reports a job directory's artifacts and QA fields, and `status`
 answers whether the watch loop is fresh. `--home <dir>` moves config, data and state under
 one directory, which is the container layout. `--verbose` widens the log to debug detail
@@ -35,7 +35,13 @@ from subsmith.model_lock import Fetcher
 from subsmith.onscreen.run import OnscreenStage
 from subsmith.paths import AppPaths, PathError, app_paths, configure_model_cache
 from subsmith.pipeline.ingest import Runner
-from subsmith.pipeline.protocols import LanguageDetector, TermNominator, Transcriber, Translator
+from subsmith.pipeline.protocols import (
+    LanguageDetector,
+    LanguageLabeller,
+    TermNominator,
+    Transcriber,
+    Translator,
+)
 
 TranslatorFactory = Callable[[LanguageProfile], Translator]
 
@@ -155,6 +161,7 @@ def _dispatch(
     onscreen: OnscreenStage | None,
     fetcher: Fetcher | None,
     registry: LanguageRegistry,
+    labeller: LanguageLabeller | None,
     detector: LanguageDetector | None,
 ) -> int:
     """Route one verb to its module. The caller has already checked the verb name."""
@@ -203,6 +210,7 @@ def _dispatch(
             runner=runner,
             onscreen=onscreen,
             registry=registry,
+            labeller=labeller,
             detector=detector,
         )
     if verb == "watch":
@@ -230,6 +238,7 @@ def _help(
     onscreen: OnscreenStage | None,
     fetcher: Fetcher | None,
     registry: LanguageRegistry,
+    labeller: LanguageLabeller | None,
     detector: LanguageDetector | None,
 ) -> int:
     """Print the top-level page, or hand `help <verb> [subverb]` to that verb's parser."""
@@ -265,6 +274,7 @@ def _help(
             onscreen=onscreen,
             fetcher=fetcher,
             registry=registry,
+            labeller=labeller,
             detector=detector,
         )
     except SystemExit as exit_request:
@@ -284,6 +294,7 @@ def main(
     environ: Mapping[str, str] | None = None,
     fetcher: Fetcher | None = None,
     registry: LanguageRegistry = REGISTRY,
+    labeller: LanguageLabeller | None = None,
     detector: LanguageDetector | None = None,
 ) -> int:
     """Run one verb. The seams exist so each verb's wiring is testable without its world."""
@@ -312,6 +323,7 @@ def main(
             onscreen=onscreen,
             fetcher=fetcher,
             registry=registry,
+            labeller=labeller,
             detector=detector,
         )
     verb = arguments[0] if arguments else None
@@ -338,6 +350,7 @@ def main(
         onscreen=onscreen,
         fetcher=fetcher,
         registry=registry,
+        labeller=labeller,
         detector=detector,
     )
 

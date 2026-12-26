@@ -77,7 +77,6 @@ def test_the_default_deliverables_are_the_stem_tag_srt_and_ass_with_the_tag_lowe
 
     result = run_targets(
         job,
-        source=pair.source,
         targets=[regional],
         transcriber=FakeTranscriber(),
         translator_for=lambda target: FakeTranslator(),

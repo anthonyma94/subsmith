@@ -31,7 +31,7 @@ from subsmith.languages.tags import Tag
 from subsmith.onscreen import OnscreenStage
 from subsmith.pipeline.ingest import CommandResult
 from subsmith.pipeline.types import EngineName
-from tests.fakes import FakeMediaRunner, FakeTranscriber, FakeTranslator
+from tests.fakes import FakeLabeller, FakeMediaRunner, FakeTranscriber, FakeTranslator
 
 SETTINGS = """\
 [translate]
@@ -105,7 +105,9 @@ def german_profile() -> LanguageProfile:
     return LanguageProfile(
         tag=Tag("de"),
         name="German",
-        prompt=PromptRules(target_rules="Write German subtitles plainly."),
+        prompt=PromptRules(
+            source_rules="Keep German names as spoken.", target_rules="Write German plainly."
+        ),
         cue=CUE_DEFAULTS,
         codes=Codes(whisper="de"),
         script=LATIN,
@@ -183,6 +185,7 @@ def run_a_job(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> tuple[Path,
         transcriber=FakeTranscriber(),
         runner=FakeMediaRunner(),
         translator_for=lambda target: FakeTranslator(),
+        labeller=FakeLabeller(),
         onscreen=OnscreenStage(engine=EngineName.OFF),
     )
     err = capsys.readouterr().err
@@ -399,36 +402,27 @@ def test_status_json_emits_one_object_per_root(
     assert roots["/media/movies"]["age_s"] >= 29
 
 
-# --- languages: runnable pairs and target-role refusals ----------------------------------
+# --- languages: the shipped languages and tag refusals ----------------------------------
 
 
-def test_languages_lists_the_runnable_pairs_including_source_only_japanese(
+def test_languages_lists_the_shipped_languages_with_their_names(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     code, out, err = invoke(["languages"], capsys)
 
     assert code == 0, err
-    assert "ko -> en" in out
-    assert "ko -> ko" in out
-    assert "en -> en" in out
-    assert "ja -> en" in out
-    assert "ja -> ja" in out
-    assert "en -> ko" not in out
-    assert "ja -> ko" not in out
-    assert "en -> ja" not in out
+    assert "en  English" in out
+    assert "ja  Japanese" in out
+    assert "ko  Korean" in out
+    assert "->" not in out
 
 
-def test_languages_filters_to_one_usable_target(capsys: pytest.CaptureFixture[str]) -> None:
-    registry = LanguageRegistry.from_profiles(
-        [REGISTRY.profile("ko"), REGISTRY.profile("en"), german_profile()]
-    )
-
-    code, out, err = invoke(["languages", "en"], capsys, registry=registry)
+def test_languages_filters_to_one_shipped_language(capsys: pytest.CaptureFixture[str]) -> None:
+    code, out, err = invoke(["languages", "en"], capsys)
 
     assert code == 0, err
-    assert "ko -> en" in out
-    assert "en -> en" in out
-    assert "ko -> de" not in out
+    assert "en  English" in out
+    assert "ko  Korean" not in out
 
 
 def test_languages_refuses_an_unknown_target_naming_the_tag(
@@ -440,14 +434,17 @@ def test_languages_refuses_an_unknown_target_naming_the_tag(
     assert "zz" in err
 
 
-def test_languages_json_emits_one_object_per_pair(capsys: pytest.CaptureFixture[str]) -> None:
+def test_languages_json_emits_one_object_per_shipped_language(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     code, out, err = invoke(["languages", "--json"], capsys)
 
     assert code == 0, err
     lines = [line for line in out.splitlines() if line.strip()]
     assert lines
-    pairs = [json.loads(line) for line in lines]
-    assert {"source": "ko", "target": "en"} in pairs
+    languages = [json.loads(line) for line in lines]
+    assert {"tag": "en", "name": "English"} in languages
+    assert {"tag": "ko", "name": "Korean"} in languages
 
 
 # --- CLI import path: no Qt toolkit loaded -----------------------------------------------
@@ -510,7 +507,7 @@ def test_no_qt_import_appears_on_the_cli_import_path(tmp_path: Path) -> None:
     assert completed.stdout.strip() == "ok"
 
 
-def test_probe_refuses_an_unknown_or_source_only_target_with_exit_two(
+def test_probe_refuses_an_unknown_target_and_accepts_every_shipped_language(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     home = write_home(tmp_path)
@@ -529,9 +526,7 @@ def test_probe_refuses_an_unknown_or_source_only_target_with_exit_two(
         capsys,
         runner=FakeMediaRunner(),
     )
-    assert code == 2
-    assert "ko" in err
-    assert "target_rules" in err
+    assert code == 0, err
 
 
 def test_probe_exits_one_for_a_missing_file_or_input_with_no_audio(
@@ -580,6 +575,7 @@ def run_two_target_job(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> tu
         transcriber=FakeTranscriber(),
         runner=FakeMediaRunner(),
         translator_for=lambda target: FakeTranslator(),
+        labeller=FakeLabeller(),
         onscreen=OnscreenStage(engine=EngineName.OFF),
         registry=registry,
     )
@@ -604,7 +600,7 @@ def test_inspect_reports_each_target_of_a_multi_target_job(
     assert "en/qa.cue_count:" in out
 
 
-def test_watch_refuses_a_profile_that_cannot_be_the_source_naming_the_flag(
+def test_watch_accepts_a_configured_target_without_a_source_language(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     home = write_home(tmp_path)
@@ -621,9 +617,43 @@ def test_watch_refuses_a_profile_that_cannot_be_the_source_naming_the_flag(
 
     code, _, err = invoke(["--home", str(home), "watch", "--once", "--source", "en"], capsys)
 
-    assert code == 2
-    assert "en" in err
-    assert "source_rules" in err
+    assert code == 0, err
+
+
+def test_a_legacy_watch_source_language_reaches_the_loop_as_no_source(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PR-004: watch.source_lang is ignored, so the burned-in check has no source profile."""
+    home = write_home(tmp_path)
+    media = tmp_path / "media"
+    media.mkdir()
+    path = home / "config" / "settings.toml"
+    text = path.read_text(encoding="utf-8")
+    path.write_text(
+        text.replace(
+            "[watch]\n",
+            f'[watch]\nsource_lang = "ko"\ninclude = ["{media.as_posix()}"]\n',
+        ),
+        encoding="utf-8",
+    )
+    built: dict[str, object] = {}
+
+    class RecordingLoop:
+        def __init__(self, **kwargs: object) -> None:
+            built.update(kwargs)
+
+        def run(self, *, max_iterations: int | None = None) -> int:
+            assert max_iterations == 1
+            return 0
+
+    monkeypatch.setattr("subsmith.cli.watch.WatchLoop", RecordingLoop)
+
+    code, _, err = invoke(["--home", str(home), "watch", "--once"], capsys)
+
+    assert code == 0, err
+    assert built["source"] is None
 
 
 def test_the_cli_startup_installs_tqdm_thread_lock_without_a_multiprocessing_lock(

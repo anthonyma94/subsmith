@@ -229,7 +229,14 @@ JOB: dict[str, object] = {
 
 
 def test_job_config_names_the_missing_field() -> None:
-    for field in ("input_path", "job_dir", "source_lang", "target_lang"):
+    for field in ("input_path", "job_dir", "target_lang"):
         data = {key: value for key, value in JOB.items() if key != field}
         with pytest.raises(FieldError, match=field):
             JobConfig.from_dict(data)
+
+
+def test_a_v0_2_job_file_carrying_source_lang_still_loads_and_is_not_written_back() -> None:
+    job = JobConfig.from_dict(JOB)
+
+    assert job.source_lang == "ko"
+    assert "source_lang" not in job.to_dict()

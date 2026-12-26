@@ -27,7 +27,7 @@ verbs:
   watch [path]...       subtitle new videos under watch.include as they arrive
   settings <command>    write, check or show settings.toml (init, check, show)
   models <command>      install or inspect model weights (dir, status, install)
-  languages [target]    list the runnable source-target pairs
+  languages [tag]       list the shipped subtitle languages
   probe <video>         print a video's streams and the skip verdict, without a job
   inspect <job-dir>     check a job directory's artifacts and print its QA fields
   status                report whether every watched root reconciled recently
@@ -41,7 +41,7 @@ global flags (before the verb):
   --help, -h            print this page and exit
 
 examples:
-  subsmith-cli run --source ko --target en /media/drama/episode.mkv
+  subsmith-cli run --target en /media/drama/episode.mkv
   subsmith-cli run --job job.json --overwrite
   subsmith-cli settings init
   subsmith-cli models install --lang ko

@@ -1,11 +1,11 @@
 """`subsmith-cli watch`: run the directory watcher loop over the configured includes.
 
 `watch.include` holds absolute globs; each path given on the command line is appended for
-this run and never written back. The source language is `watch.source_lang` and the
-targets are `output.target_languages`; `--source` overrides the source for this run,
-`--force` processes a file the skip rule would skip, and `--once` reconciles one pass and
-exits. The loop owns SIGINT and SIGTERM itself, so as PID 1 it exits 0 after the running
-child ends.
+this run and never written back. The targets are `output.target_languages`, and every
+spoken line's language is detected automatically, so a watch run needs no source language;
+`--source` is accepted without changing anything for one release, `--force` processes a
+file the skip rule would skip, and `--once` reconciles one pass and exits. The loop owns
+SIGINT and SIGTERM itself, so as PID 1 it exits 0 after the running child ends.
 """
 
 from __future__ import annotations
@@ -15,8 +15,7 @@ import sys
 from collections.abc import Mapping, Sequence
 
 from subsmith.cli import log
-from subsmith.languages import LanguagePair, LanguageRegistry, ProfileError
-from subsmith.languages.profile import require_role_fragments
+from subsmith.languages import LanguageRegistry, ProfileError
 from subsmith.languages.profiles import REGISTRY
 from subsmith.paths import AppPaths
 from subsmith.watch.loop import ChildVerbosity, WatchLoop
@@ -34,7 +33,8 @@ def _parser() -> argparse.ArgumentParser:
         nargs="*",
         help="absolute globs appended to watch.include for this run",
     )
-    parser.add_argument("--source", help="source language tag (defaults to watch.source_lang)")
+    # Accepted without changing output for one release so v0.2.0 commands keep working.
+    parser.add_argument("--source", help=argparse.SUPPRESS)
     parser.add_argument(
         "--force",
         action="store_true",
@@ -62,10 +62,10 @@ def main(
         return int(exit_request.code or 0)
 
     def run_loop(run: WatchRun) -> int:
-        source = registry.profile(options.source or str(run.settings.watch.source_lang))
+        # `watch.source_lang` is accepted from a v0.2.0 file and ignored: every spoken
+        # line's language is detected automatically, so the loop runs with no source
+        # language and the burned-in check reports burned_in_ambiguous.
         targets = [registry.profile(str(tag)) for tag in run.settings.output.target_languages]
-        for target in targets:
-            require_role_fragments(LanguagePair(source=source, target=target))
         verbosity: ChildVerbosity = (
             "verbose" if log.is_verbose() else "quiet" if log.is_quiet() else "info"
         )
@@ -73,7 +73,7 @@ def main(
             settings=run.settings,
             include=run.include,
             paths=paths,
-            source=source,
+            source=None,
             targets=targets,
             force=options.force,
             logger_severity=log.onnx_severity(),

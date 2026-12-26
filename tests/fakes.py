@@ -16,6 +16,7 @@ from typing import Any, Literal
 
 from subsmith.pipeline.glossary import NominatedTerm, NominatorError
 from subsmith.pipeline.interpretation import SpeechRun
+from subsmith.pipeline.labelling import LabellingError
 from subsmith.pipeline.protocols import (
     PHASE_DOWNLOADING,
     PHASE_LOADING,
@@ -28,7 +29,8 @@ from subsmith.pipeline.protocols import (
 from subsmith.pipeline.types import PASS_ONE, PASS_TWO, PASSES, FieldError, Segment, Word
 
 # A three-segment Korean transcript with hand-checked word times. Segment ends sit a few
-# tens of milliseconds past the last word, which is what a recognizer returns.
+# tens of milliseconds past the last word, which is what a recognizer returns. Each line
+# carries the language label routing reads.
 GOLDEN_SEGMENTS: tuple[Segment, ...] = (
     Segment(
         id=1,
@@ -41,6 +43,7 @@ GOLDEN_SEGMENTS: tuple[Segment, ...] = (
             Word(text="일찍", start_ms=1960, end_ms=2240),
             Word(text="왔네요", start_ms=2300, end_ms=2740),
         ),
+        language="ko",
     ),
     Segment(
         id=2,
@@ -53,6 +56,7 @@ GOLDEN_SEGMENTS: tuple[Segment, ...] = (
             Word(text="있어서", start_ms=3820, end_ms=4280),
             Word(text="그래요", start_ms=4400, end_ms=4860),
         ),
+        language="ko",
     ),
     Segment(
         id=3,
@@ -65,6 +69,7 @@ GOLDEN_SEGMENTS: tuple[Segment, ...] = (
             Word(text="안", start_ms=7920, end_ms=8060),
             Word(text="와서요", start_ms=8140, end_ms=8600),
         ),
+        language="ko",
     ),
 )
 
@@ -97,13 +102,15 @@ NON_STRING_VALUE = 42
 
 @dataclass(frozen=True, slots=True)
 class TranscribeCall:
-    """One recorded `FakeTranscriber.transcribe` call."""
+    """One recorded `FakeTranscriber.transcribe` call.
+
+    The call carries no language and no spans: recognition decodes the whole audio in
+    multilingual mode and labels every line afterwards.
+    """
 
     audio_path: Path
-    language: str
     hotwords: tuple[str, ...]
     pass_index: int
-    spans: tuple[SpeechRun, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,6 +146,37 @@ class FakeLanguageDetector:
             if detection.run == run:
                 return detection.language
         raise FieldError(f"the fake detector was asked about an unlisted run {run!r}")
+
+
+class FakeLabeller:
+    """Answers one canned label per line, with the job's context recorded; can fail.
+
+    The reply is a raw mapping, so a test can hand back a bad label, a missing id or an
+    extra one and prove the pipeline validates or falls back rather than trusting it.
+    """
+
+    def __init__(
+        self,
+        labels: Mapping[int, str] | None = None,
+        *,
+        error: str | None = None,
+    ) -> None:
+        self.labels = None if labels is None else dict(labels)
+        self.error = error
+        self.calls: list[dict[str, object]] = []
+
+    def label(
+        self,
+        segments: Sequence[Segment],
+        *,
+        context: str = "",
+    ) -> Mapping[int, str]:
+        self.calls.append({"segments": tuple(segments), "context": context})
+        if self.error is not None:
+            raise LabellingError(self.error)
+        if self.labels is not None:
+            return self.labels
+        return {segment.id: segment.language or "other" for segment in segments}
 
 
 class FakeTranscriber:
@@ -181,45 +219,25 @@ class FakeTranscriber:
         self,
         audio_path: Path,
         *,
-        language: str,
         hotwords: Sequence[str] = (),
         pass_index: int = PASS_ONE,
-        spans: Sequence[SpeechRun] | None = None,
         on_progress: ProgressCallback | None = None,
         on_phase: PhaseCallback | None = None,
     ) -> list[Segment]:
         if pass_index not in PASSES:
             raise FieldError(f"pass_index must be one of {PASSES}, got {pass_index!r}")
-        if not isinstance(language, str) or not language.strip():
-            raise FieldError("fake transcriber needs a language")
         self.calls.append(
             TranscribeCall(
                 audio_path=Path(audio_path),
-                language=language,
                 hotwords=tuple(hotwords),
                 pass_index=pass_index,
-                spans=None if spans is None else tuple(spans),
             )
         )
         if pass_index == PASS_TWO and self._segments_pass_two is not None:
             source = self._segments_pass_two
         else:
             source = self._segments
-        if spans is None:
-            segments = [replace(segment, pass_index=pass_index) for segment in source]
-        else:
-            chosen = tuple(
-                segment
-                for segment in source
-                if any(
-                    segment.start_ms < span.end_ms and segment.end_ms > span.start_ms
-                    for span in spans
-                )
-            )
-            segments = [
-                replace(segment, id=index, pass_index=pass_index)
-                for index, segment in enumerate(chosen, start=1)
-            ]
+        segments = [replace(segment, pass_index=pass_index) for segment in source]
         if on_phase is not None and self._report_phases:
             if not self._loaded:
                 on_phase(PHASE_DOWNLOADING)
@@ -290,28 +308,22 @@ class RecordingTranscriber:
         self,
         audio_path: Path,
         *,
-        language: str,
         hotwords: Sequence[str] = (),
         pass_index: int = PASS_ONE,
-        spans: Sequence[SpeechRun] | None = None,
         on_progress: ProgressCallback | None = None,
         on_phase: PhaseCallback | None = None,
     ) -> list[Segment]:
         self.calls.append(
             TranscribeCall(
                 audio_path=Path(audio_path),
-                language=language,
                 hotwords=tuple(hotwords),
                 pass_index=pass_index,
-                spans=None if spans is None else tuple(spans),
             )
         )
         return self.inner.transcribe(
             audio_path,
-            language=language,
             hotwords=hotwords,
             pass_index=pass_index,
-            spans=spans,
             on_progress=on_progress,
             on_phase=on_phase,
         )
