@@ -700,15 +700,18 @@ the previous v tag, whether on HEAD itself (a squash merge, or a rebase merge en
 release commit), anywhere on the merged side (a merge commit, including a release branch
 with follow-up commits or a merge of main into it) or on the history since the previous tag
 (a rebase landing whose release commit is not the tip). A v tag already at HEAD is looked
-past, so a re-run of the workflow reports the same release, and a release commit whose
-version was reverted before it was published is skipped. It checks the literal at HEAD
-against the version, prints `v<version>`, and creates no tag; it prints nothing when no
-release commit landed since the last tag. The release workflow builds the archives, then
-`scripts/publish_release.py` writes the release pin, commits it on a temporary branch,
-creates the `v<version>` tag and the GitHub release at that commit, checks the published
-download and the tag's flake as a user reaches them, and only then fast-forwards main to the
-pin commit. A failed check removes the release, the tag and the temporary branch and leaves
-main untouched.
+past elsewhere, so a re-run on the release commit reports the same release, but a pin commit
+that already carries its own release tag at HEAD is the end of a published release and
+reports nothing, so the push that fast-forwards main to the pin commit starts no second
+release pass; a pin commit without that tag still reports the release for a repair run. A
+release commit whose version was reverted before it was published is skipped. It checks the
+literal at HEAD against the version, prints `v<version>`, and creates no tag; it prints
+nothing when no release commit landed since the last tag. The release workflow builds the
+archives, then `scripts/publish_release.py` writes the release pin, commits it on a
+temporary branch, creates the `v<version>` tag and the GitHub release at that commit, checks
+the published download and the tag's flake as a user reaches them, and only then
+fast-forwards main to the pin commit. A failed check removes the release, the tag and the
+temporary branch and leaves main untouched.
 
 Where: `scripts/release.py`, `scripts/publish_release.py`, `.github/workflows/release.yml`
 
