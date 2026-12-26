@@ -334,6 +334,49 @@ def test_the_piped_view_prints_one_caption_line_per_finished_step_and_phase_chan
     assert "\r" not in out.getvalue()
 
 
+def test_a_piped_refresh_emits_one_line_and_json_event_per_elapsed_two_seconds() -> None:
+    """The background ticker's step is deterministic through `refresh` and a fake clock."""
+    clock = FakeClock()
+    progress = Progress(one_target_plan(), clock=clock)
+    out = io.StringIO()
+    events: list[dict[str, Any]] = []
+    view = ProgressView(
+        progress, human_stream=out, json_emit=events.append, clock=clock, ticker=False
+    )
+    view.start()
+    view.refresh()
+    assert out.getvalue() == ""
+    assert events == []
+
+    clock.advance(2.0)
+    view.refresh()
+    assert out.getvalue().splitlines() == [
+        "subsmith-cli: 1/8 checking video streams: estimating 2s"
+    ]
+    assert events[-1] == {
+        "event": "stage",
+        "stage": "probe",
+        "stage_id": "probe",
+        "pass": None,
+        "caption": "checking video streams",
+        "phase": None,
+        "status": "running",
+        "step": 1,
+        "total": 8,
+        "fraction": None,
+        "eta_ms": None,
+        "elapsed_ms": 2_000,
+    }
+    clock.advance(1.0)
+    view.refresh()
+    # Inside the 2 s pipe throttle: no second line or event.
+    assert len(events) == 1
+    clock.advance(1.0)
+    view.refresh()
+    assert len(events) == 2
+    assert events[-1]["elapsed_ms"] == 4_000
+
+
 def test_the_terminal_view_rewrites_one_line_with_carriage_returns() -> None:
     clock = FakeClock()
     progress = Progress(one_target_plan(), clock=clock)
@@ -521,6 +564,27 @@ def test_the_prelude_line_names_each_startup_phase_with_wheel_percent_and_eta() 
     prelude.close()
     assert all("preparing the run" not in step.caption for step in STEP_SPECS)
     assert len(build_plan([("en", True)], onscreen=False)) == 8
+
+
+def test_the_prelude_refresh_emits_a_throttled_elapsed_line() -> None:
+    """The prelude ticker's step through `refresh`: same throttle, fake clock."""
+    clock = FakeClock()
+    out = io.StringIO()
+    prelude = Prelude(human_stream=out, clock=clock, ticker=False)
+    prelude.start(PRELUDE_DEVICE)
+    prelude.refresh()
+    clock.advance(1.0)
+    prelude.refresh()
+    assert out.getvalue().splitlines() == [
+        "subsmith-cli: preparing the run: checking the device 0s"
+    ]
+    clock.advance(1.0)
+    prelude.refresh()
+    assert out.getvalue().splitlines() == [
+        "subsmith-cli: preparing the run: checking the device 0s",
+        "subsmith-cli: preparing the run: checking the device 2s",
+    ]
+    prelude.close()
 
 
 def test_the_first_byte_of_a_new_download_is_written_at_once() -> None:

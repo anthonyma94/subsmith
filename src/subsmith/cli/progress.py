@@ -570,11 +570,15 @@ class ProgressView:
             self._end_open_line()
             print(line, file=self._human, flush=True)
 
+    def refresh(self) -> None:
+        """Emit the throttled running line for the current step, as the ticker does."""
+        snapshot = self._progress.snapshot()
+        if snapshot is not None:
+            self._emit_running(snapshot)
+
     def _tick(self) -> None:
         while not self._stop.wait(self._tick_interval_s):
-            snapshot = self._progress.snapshot()
-            if snapshot is not None:
-                self._emit_running(snapshot)
+            self.refresh()
 
     def advance(self, stage: str) -> Snapshot | None:
         """Emit the finished line for `stage`; a finished step is never throttled.
@@ -799,9 +803,13 @@ class Prelude:
         """Stop the ticker and finish a half-written terminal line."""
         self.end_line()
 
+    def refresh(self) -> None:
+        """Emit the throttled startup line, as the ticker does."""
+        self._emit(force=False)
+
     def _tick(self) -> None:
         while not self._stop.wait(self._tick_interval_s):
-            self._emit(force=False)
+            self.refresh()
 
     def _emit(self, *, force: bool) -> None:
         if not self._enabled or not self._phase:
