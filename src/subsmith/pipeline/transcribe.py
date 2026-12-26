@@ -42,14 +42,16 @@ SAMPLE_RATE_HZ = 16_000
 DEFAULT_CPU_THREADS = 8
 BEAM_SIZE = 5
 
-# Voice-activity silence that ends one decode clip. faster-whisper's library default
-# (two seconds) merges a reply in one language into the speech run of an answer in
-# another, and the decoder then detects one language for both. Four hundred milliseconds
-# keeps each turn in its own clip without cutting inside a word.
+# Voice-activity silence that ends one voice-activity clip. faster-whisper's library
+# default (two seconds) merges a reply in one language into the speech run of an answer
+# in another, and the decoder then detects one language for both. Four hundred milliseconds
+# keeps each turn in its own clip without cutting inside a word; the clips are merged back
+# into candidate decode windows up to `DECODE_CLIP_MS` before any detection runs.
 DECODE_SILENCE_MS = 400
 
-# Longest decode clip handed to the model. The recogniser reads 30 s of audio at once,
-# so voice-activity segments are capped there and longer a run is split at its pauses.
+# Longest candidate decode window handed to the model. The recogniser reads 30 s of audio
+# at once and pads every window to that encoder input, so adjacent voice-activity clips
+# are packed up to this span and a longer run is split at its pauses.
 DECODE_CLIP_MS = 30_000
 
 # A clip whose detected language is at least this confident is decoded as one window.
@@ -63,8 +65,8 @@ LANGUAGE_SPLIT_CONFIDENCE = 0.9
 MIN_SPLIT_MS = 2400
 
 # faster-whisper's multilingual mode: detect a language for each decode window instead of
-# forcing one over the whole file. The adapter cuts one window per voice-activity pause
-# and per language switch, so each window is one language.
+# forcing one over the whole file. The adapter decodes one window per merged voice-activity
+# candidate and per language switch, so each window is one language.
 MULTILINGUAL = True
 
 _MILLI = 1000
@@ -148,6 +150,35 @@ def _vad_entries(
         )
     except Exception as error:
         raise TranscriptionError(f"voice activity detection failed: {error}") from error
+
+
+def _candidate_groups(
+    clips: Sequence[tuple[int, int]],
+    *,
+    limit_ms: int = DECODE_CLIP_MS,
+) -> list[list[tuple[int, int]]]:
+    """Group ordered voice-activity clips into candidate decode windows up to `limit_ms`.
+
+    Pauses mark where turns end, but one utterance is not one decode window: the encoder
+    reads 30 s at a time and every window pays one detection, so a clip per utterance
+    spends an encoder pass for every pause. Adjacent clips are packed while the merged span
+    (first clip start to last clip end) fits in `limit_ms`; a single clip longer than that
+    stays its own group. Each group is detected once as one candidate window, and only a
+    candidate whose language is uncertain is split, at its internal pauses before any
+    midpoint.
+    """
+    groups: list[list[tuple[int, int]]] = []
+    for start, end in clips:
+        if end <= start:
+            continue
+        if groups:
+            left = groups[-1][0][0]
+            right = max(groups[-1][-1][1], end)
+            if right - left <= limit_ms:
+                groups[-1].append((start, end))
+                continue
+        groups.append([(start, end)])
+    return groups
 
 
 class FasterWhisperTranscriber:
@@ -311,24 +342,42 @@ class FasterWhisperTranscriber:
         )
         return language.strip().lower(), confidence
 
-    def _language_clips(
-        self, model: Any, samples: Any, start_ms: int, end_ms: int
+    def _language_windows(
+        self,
+        model: Any,
+        samples: Any,
+        spans: Sequence[tuple[int, int]],
     ) -> list[tuple[int, int, str | None]]:
-        """Split one utterance where its language changes, by bisecting a mixed clip.
+        """Split one candidate decode window where its language changes.
 
-        A clip the detector names confidently is one decode window. A clip named below
-        `LANGUAGE_SPLIT_CONFIDENCE` is cut in half and each half is asked again, until
-        every piece names one language or is shorter than `MIN_SPLIT_MS`; adjacent
-        pieces of one language are merged back into one window.
+        A candidate the detector names confidently is one decode window. A candidate named
+        below `LANGUAGE_SPLIT_CONFIDENCE` is cut at the voice-activity pause nearest its
+        middle when it spans more than one clip, so a language change lands on a pause
+        instead of inside a word, and a single clip that is still uncertain is bisected in
+        half; recursively until every piece names one language or is shorter than
+        `MIN_SPLIT_MS`. Adjacent pieces of one language are merged back into one window.
         """
+        start_ms = spans[0][0]
+        end_ms = max(span[1] for span in spans)
         language, confidence = self._detect_clip_language(model, samples, start_ms, end_ms)
         if confidence >= LANGUAGE_SPLIT_CONFIDENCE or end_ms - start_ms < MIN_SPLIT_MS:
             return [(start_ms, end_ms, language)]
-        middle = start_ms + (end_ms - start_ms) // 2
-        pieces = [
-            *self._language_clips(model, samples, start_ms, middle),
-            *self._language_clips(model, samples, middle, end_ms),
-        ]
+        if len(spans) > 1:
+            middle = start_ms + (end_ms - start_ms) // 2
+            cut = min(
+                range(1, len(spans)),
+                key=lambda index: (abs(spans[index][0] - middle), index),
+            )
+            pieces = [
+                *self._language_windows(model, samples, spans[:cut]),
+                *self._language_windows(model, samples, spans[cut:]),
+            ]
+        else:
+            middle = start_ms + (end_ms - start_ms) // 2
+            pieces = [
+                *self._language_windows(model, samples, [(start_ms, middle)]),
+                *self._language_windows(model, samples, [(middle, end_ms)]),
+            ]
         merged: list[tuple[int, int, str | None]] = []
         for piece in pieces:
             if merged and merged[-1][2] == piece[2]:
@@ -376,11 +425,13 @@ class FasterWhisperTranscriber:
         """Recognize `audio_path` once, returning word-timed segments in time order.
 
         No language is forced on the file: the decoder runs in multilingual mode over
-        clips cut at voice-activity pauses and at language changes the detector finds
-        inside an utterance, so every decode window is one language and detects it
-        itself. That keeps a file whose speech switches language inside one speech run
-        from coming back with both turns in one language, and keeps the detected language
-        of a mixed window from flipping between model loads. The line's language label
+        candidate windows merged from voice-activity clips up to `DECODE_CLIP_MS` and split
+        at language changes the detector finds inside a candidate, so every decode window
+        is one language and detects it itself. That keeps a file whose speech switches
+        language inside one speech run from coming back with both turns in one language,
+        and keeps the detected language of a mixed window from flipping between model
+        loads, while paying one detection and one decode window per 30 s of speech rather
+        than one per utterance. The line's language label
         used for routing arrives from the labelling stage afterwards, not from the
         recogniser. The recognizer's own segment text is kept when present; a segment
         whose text is blank falls back to its words rather than being dropped, because
@@ -396,10 +447,10 @@ class FasterWhisperTranscriber:
         if on_phase is not None:
             on_phase(PHASE_RECOGNIZING)
         clips: list[tuple[int, int]] = []
-        for start_ms, end_ms in self._clip_entries(samples):
+        for spans in _candidate_groups(self._clip_entries(samples)):
             clips.extend(
                 (left, right)
-                for left, right, _language in self._language_clips(model, samples, start_ms, end_ms)
+                for left, right, _language in self._language_windows(model, samples, spans)
             )
         if not clips:
             return []
@@ -415,8 +466,8 @@ class FasterWhisperTranscriber:
             # Off for the raw pass: a repeated line feeds itself back into the next window.
             "condition_on_previous_text": False,
             "hotwords": ", ".join(terms) if terms else None,
-            # Voice-activity detection already cut the clips above, so the decoder reads
-            # exactly those spans instead of running its own filter again.
+            # Voice-activity detection already cut and merged the windows above, so the
+            # decoder reads exactly those spans instead of running its own filter again.
             "clip_timestamps": clip_timestamps,
             "vad_filter": False,
         }

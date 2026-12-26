@@ -2,8 +2,8 @@
 
 The adapter owns four decisions a real run depends on: which device it resolves to, how
 a recognizer's float seconds become the word times every cue edge comes from, where each
-decode clip starts and ends (voice-activity pauses and language switches), and what it
-asks the model for (multilingual detection per clip, beam, word timestamps, hotwords).
+decode window starts and ends (merged voice-activity clips and language switches), and what
+it asks the model for (multilingual detection per window, beam, word timestamps, hotwords).
 
 No test here imports faster-whisper or loads weights: `model_factory` stands in for
 `WhisperModel`, `audio_loader` for the decoded samples and `speech_segmenter` for the
@@ -280,7 +280,7 @@ def detecting_transcriber(
     return transcriber, loaded, segmented
 
 
-def test_a_pause_between_turns_becomes_separate_decode_clips() -> None:
+def test_voice_activity_clips_within_the_window_cap_merge_into_one_decode_window() -> None:
     model = FakeModel([])
     entries = [
         {"start": 0, "end": 16_000},
@@ -299,8 +299,34 @@ def test_a_pause_between_turns_becomes_separate_decode_clips() -> None:
     _, options = model.calls[0]
     assert options["multilingual"] is True
     assert "language" not in options
-    # Each voice-activity utterance is its own decode window, in clip order.
-    assert options["clip_timestamps"] == [0.0, 1.0, 2.0, 4.0]
+    # The two pause-separated utterances fit in one 30 s candidate window, so they pay
+    # one detection and one decode window instead of a 30 s-padded encoder pass each.
+    assert len(model.detected) == 1
+    assert options["clip_timestamps"] == [0.0, 4.0]
+
+
+def test_candidate_windows_break_at_the_decode_clip_cap() -> None:
+    model = FakeModel([])
+    entries = [
+        {"start": 0, "end": 320_000},
+        {"start": 400_000, "end": 720_000},
+        {"start": 800_000, "end": 1_120_000},
+    ]
+    transcriber = FasterWhisperTranscriber(
+        "tiny",
+        device="cpu",
+        model_factory=Factory(model),
+        audio_loader=lambda _path: RecordingSamples(1_120_000),
+        speech_segmenter=lambda _samples: entries,
+    )
+
+    transcriber.transcribe(Path("audio.wav"))
+
+    _, options = model.calls[0]
+    # Merging any two 20 s utterances with its pause spans more than 30 s, so each is its
+    # own candidate window and gets one detection.
+    assert len(model.detected) == 3
+    assert options["clip_timestamps"] == [0.0, 20.0, 25.0, 45.0, 50.0, 70.0]
 
 
 class RegionModel(FakeModel):
@@ -323,7 +349,30 @@ class RegionModel(FakeModel):
         return language, 0.95, [(language, 0.95)]
 
 
-def test_a_clip_whose_language_is_uncertain_is_split_where_the_language_changes() -> None:
+def test_a_merged_candidate_spanning_a_language_change_is_split_at_its_pause() -> None:
+    model = RegionModel()
+    entries = [
+        {"start": 0, "end": 80_000},
+        {"start": 80_000, "end": 160_000},
+    ]
+    transcriber = FasterWhisperTranscriber(
+        "tiny",
+        device="cpu",
+        model_factory=Factory(model),
+        audio_loader=lambda _path: RecordingSamples(160_000),
+        speech_segmenter=lambda _samples: entries,
+    )
+
+    transcriber.transcribe(Path("audio.wav"))
+
+    _, options = model.calls[0]
+    # The two pause clips merge into one 10 s candidate; its detection is uncertain, so it
+    # is split at the pause at 5 s and each side is detected once more.
+    assert len(model.detected) == 3
+    assert options["clip_timestamps"] == [0.0, 5.0, 5.0, 10.0]
+
+
+def test_a_single_clip_with_an_uncertain_language_is_bisected_in_half() -> None:
     model = RegionModel()
     entries = [{"start": 0, "end": 160_000}]
     transcriber = FasterWhisperTranscriber(
@@ -337,7 +386,7 @@ def test_a_clip_whose_language_is_uncertain_is_split_where_the_language_changes(
     transcriber.transcribe(Path("audio.wav"))
 
     _, options = model.calls[0]
-    # One mixed 10 s utterance becomes a Korean window and an English window at 5 s.
+    # No pause inside the 10 s clip, so the uncertain detection bisects it at 5 s.
     assert options["clip_timestamps"] == [0.0, 5.0, 5.0, 10.0]
 
 

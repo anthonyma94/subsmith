@@ -387,9 +387,10 @@ a shipped profile is kept and translated, and an unsupported label is dropped wi
 target lines are kept as spoken (`same_language`). A file whose speech has no shipped
 profile is refused with exit 1 naming the labels detected and writes no subtitle file.
 Recognition decodes with faster-whisper's multilingual mode, one language per decode
-window, where a window is a voice-activity utterance cut at its pauses and split at any
-language change the detector finds inside it; labelling reads the transcript text and
-the local speech-run detector is the fallback.
+window: voice-activity clips cut at its pauses are merged into a candidate window up to 30 s
+long, each candidate is detected once, and a candidate detected under 0.9 confidence is
+split at any language change the detector finds inside it; labelling reads the transcript
+text and the local speech-run detector is the fallback.
 
 Where: `src/subsmith/pipeline/interpretation.py` (`route_lines`, `Routing`),
 `src/subsmith/pipeline/labelling.py`, `src/subsmith/pipeline/transcribe.py`
@@ -553,8 +554,8 @@ text the glossary is nominated from; a job whose kept lines all already read in 
 makes no nomination, so only rows already in `glossary.tsv` bias pass two. Pass two runs
 with the glossary as hotwords. Where the passes agree the text is kept, and where they
 disagree pass two's spelling wins with the segment id recorded in `pass_disagreements`. A
-difference in segment count leaves no honest pairing, so pass one is kept whole and nothing
-is recorded for the mismatch: `pass_disagreements` stays empty.
+difference in segment count or in line spans leaves no honest pairing, so pass one is kept
+whole and nothing is recorded for the mismatch: `pass_disagreements` stays empty.
 
 Where: `src/subsmith/pipeline/run.py` (`merge_passes`), `src/subsmith/pipeline/types.py`
 
