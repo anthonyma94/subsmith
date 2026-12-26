@@ -16,8 +16,10 @@ under every landing shape a merge produces and prints v<version>, its tag, or no
 no release landed; it creates no tag. A release commit whose version was reverted before it
 was published is abandoned and skipped. The release workflow uses the printed tag, builds
 the archives, creates that tag on the commit recording the archive's sha256, publishes the
-release there and then moves main to the commit. `--dry-run` previews the classification and
-writes nothing. `--notes <tag>` prints the markdown notes for the range ending at that tag.
+release there and then moves main to the commit, which ends the release: a main resting on
+its own tagged pin commit prints nothing, so that push starts no second pass. `--dry-run`
+previews the classification and writes nothing. `--notes <tag>` prints the markdown notes for
+the range ending at that tag.
 """
 
 import argparse
@@ -46,7 +48,7 @@ SUBJECT_RE = re.compile(
 FOOTER_LINE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9 -]*: \S.*$")
 REVERT_TARGET_RE = re.compile(r"This reverts commit (?P<sha>[0-9a-f]{4,40})\.")
 RELEASE_SUBJECT_RE = re.compile(r"^chore\(release\): (?P<version>\S+?)(?: \(#\d+\))?$")
-PIN_SUBJECT_RE = re.compile(r"^build\(packaging\): pin the v\S+ release archive$")
+PIN_SUBJECT_RE = re.compile(r"^build\(packaging\): pin the (?P<tag>v\S+) release archive$")
 
 SECTION_FOR_TYPE = {
     "feat": "Features",
@@ -726,13 +728,22 @@ def _release_version(root: Path, head: str) -> str | None:
     commit is not the tip, and a release whose tag step was missed picked up on the next push
     to main. A tag at HEAD is looked past when the scan range is chosen, so a second
     `--release-tag` (a workflow re-run, or a local tag origin lacks) still finds the release
-    commit that landed with it. A release commit whose version no longer matches the literal
-    at HEAD is an abandoned landing (a reverted release) and is skipped.
+    commit that landed with it. A pin commit that already carries its own release tag at HEAD
+    is the end of a published release, not a release to publish again, so it reports nothing;
+    a pin commit without that tag still scans past any other tag so a re-run repairs the
+    release. A release commit whose version no longer matches the literal at HEAD is an
+    abandoned landing (a reverted release) and is skipped.
     """
     subject = _git(root, ["log", "-1", "--format=%s", head]).stdout.strip()
     match = RELEASE_SUBJECT_RE.match(subject)
     if match is not None:
         return match.group("version")
+    pinned = PIN_SUBJECT_RE.match(subject)
+    if (
+        pinned is not None
+        and rev_parse(root, f"refs/tags/{pinned.group('tag')}^{{commit}}") == head
+    ):
+        return None
     prev = None
     for tag in merged_tags(root, head):
         if rev_parse(root, f"refs/tags/{tag}^{{commit}}") != head:

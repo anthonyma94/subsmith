@@ -852,6 +852,59 @@ def test_release_tag_reports_the_release_after_a_pin_commit_and_tag_landed(
     assert snapshot(repo) == before
 
 
+def test_release_tag_prints_nothing_when_main_rests_on_its_tagged_pin_commit(
+    tmp_path: Path,
+) -> None:
+    """The push that fast-forwards main to the published pin commit must detect nothing."""
+    repo = init_repo(tmp_path, "0.0.0")
+    commit(repo, "feat(cli): add a status verb")
+    push_main(repo)
+    _squash_land(repo, "chore(release): 0.1.0 (#67)", "0.1.0")
+    pin = commit_file(
+        repo,
+        "packaging/release-archive.json",
+        '{"version": "0.1.0"}\n',
+        "build(packaging): pin the v0.1.0 release archive",
+    )
+    push_main(repo)
+    git(repo.path, "tag", "v0.1.0", pin, env=repo.env)
+    git(repo.path, "push", "-q", "origin", "refs/tags/v0.1.0", env=repo.env)
+    before = snapshot(repo)
+
+    result = run_release(repo, "--release-tag")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == ""
+    assert rev(repo, "refs/tags/v0.1.0") == pin
+    assert snapshot(repo) == before
+
+
+def test_release_tag_reports_the_release_when_the_pin_commit_lacks_its_tag(
+    tmp_path: Path,
+) -> None:
+    """A pin commit without its tag is a release a re-run must still find and repair."""
+    repo = init_repo(tmp_path, "0.0.0")
+    commit(repo, "feat(cli): add a status verb")
+    push_main(repo)
+    _squash_land(repo, "chore(release): 0.1.0 (#67)", "0.1.0")
+    pin = commit_file(
+        repo,
+        "packaging/release-archive.json",
+        '{"version": "0.1.0"}\n',
+        "build(packaging): pin the v0.1.0 release archive",
+    )
+    push_main(repo)
+    before = snapshot(repo)
+
+    result = run_release(repo, "--release-tag")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "v0.1.0"
+    assert remote_ref(repo, "refs/tags/v0.1.0") is None
+    assert rev(repo, "HEAD") == pin
+    assert snapshot(repo) == before
+
+
 def test_release_tag_leaves_a_tag_at_an_earlier_commit_alone(tmp_path: Path) -> None:
     repo = init_repo(tmp_path, "0.0.0")
     earlier = rev(repo, "HEAD")
