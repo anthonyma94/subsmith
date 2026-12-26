@@ -35,6 +35,9 @@ HEAVY_CALLS = {
     ("time", "perf_counter_ns"),
     ("time", "time"),
     ("time", "time_ns"),
+    ("datetime", "now"),
+    ("datetime", "utcnow"),
+    ("datetime", "today"),
 }
 CONFIG_PATHS = (
     ".github/workflows",
@@ -82,14 +85,49 @@ def normalized_body(function: ast.FunctionDef) -> str:
     return hashlib.sha256(ast.dump(module, include_attributes=False).encode()).hexdigest()
 
 
-def heavy_calls(function: ast.FunctionDef) -> list[str]:
+def imported_names(tree: ast.Module) -> dict[str, str]:
+    """The dotted path each name a test module imports or from-imports stands for."""
+    names: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname:
+                    names[alias.asname] = alias.name
+                else:
+                    root = alias.name.split(".", 1)[0]
+                    names[root] = root
+        elif isinstance(node, ast.ImportFrom) and node.module is not None:
+            for alias in node.names:
+                if alias.name != "*":
+                    names[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+    return names
+
+
+def qualified_call(node: ast.Call, aliases: dict[str, str]) -> str | None:
+    """The dotted callable a test invokes, resolving imports and their aliases."""
+    parts: list[str] = []
+    func: ast.expr = node.func
+    while isinstance(func, ast.Attribute):
+        parts.append(func.attr)
+        func = func.value
+    if not isinstance(func, ast.Name):
+        return None
+    base = aliases.get(func.id, func.id)
+    return ".".join([base, *reversed(parts)])
+
+
+def heavy_calls(function: ast.FunctionDef, aliases: dict[str, str]) -> list[str]:
     """Direct subprocess, sleep or wall-clock calls in a test body."""
     calls: set[str] = set()
     for node in ast.walk(function):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            owner = node.func.value
-            if isinstance(owner, ast.Name) and (owner.id, node.func.attr) in HEAVY_CALLS:
-                calls.add(f"{owner.id}.{node.func.attr}")
+        if not isinstance(node, ast.Call):
+            continue
+        name = qualified_call(node, aliases)
+        if name is None:
+            continue
+        for module, attribute in HEAVY_CALLS:
+            if name == f"{module}.{attribute}" or name.endswith(f".{module}.{attribute}"):
+                calls.add(f"{module}.{attribute}")
     return sorted(calls)
 
 
@@ -119,6 +157,7 @@ def locate() -> tuple[
     for path in sorted(TESTS.rglob("test_*.py")):
         relative = path.relative_to(ROOT).as_posix()
         tree = ast.parse(path.read_text(encoding="utf-8"))
+        aliases = imported_names(tree)
         for node in ast.walk(tree):
             if not isinstance(node, ast.FunctionDef) or not node.name.startswith("test_"):
                 continue
@@ -135,7 +174,7 @@ def locate() -> tuple[
                 counts["fast"] += 1
             if "gpu" in markers:
                 counts["gpu"] += 1
-            calls = heavy_calls(node)
+            calls = heavy_calls(node, aliases)
             if calls and "slow" not in markers and "integration" not in markers:
                 heavy_fast.append(f"{location} ({', '.join(calls)})")
             if reads_config_reference(node):
