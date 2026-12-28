@@ -100,9 +100,18 @@ from subsmith.pipeline.protocols import (
 )
 from subsmith.pipeline.qa import write_qa
 from subsmith.pipeline.repair import MeaningPicker, Repairer, RepairOutcome, repair_flagged
+from subsmith.pipeline.rescue import (
+    FIX_RESCUED,
+    ListenAndTranslate,
+    RescueModel,
+    RescueTools,
+    rescuable,
+    rescue_lines,
+)
 from subsmith.pipeline.srt import write_srt
 from subsmith.pipeline.transcribe import (
     FasterWhisperLanguageAuditor,
+    FasterWhisperListener,
     FasterWhisperRepairer,
     FasterWhisperTranscriber,
 )
@@ -281,6 +290,7 @@ class _Head:
     flagged: tuple[LineFlag, ...] = ()
     repairs: tuple[RepairOutcome, ...] = ()
     audit: tuple[AuditFlag, ...] = ()
+    listener: Any | None = None
 
 
 def _overlaps(first: Segment, second: Segment) -> int:
@@ -869,6 +879,9 @@ def _head(
         flagged=tuple(flagged),
         repairs=tuple(repairs),
         audit=tuple(audit_flags),
+        listener=FasterWhisperListener(transcriber)
+        if isinstance(transcriber, FasterWhisperTranscriber)
+        else None,
     )
 
 
@@ -885,9 +898,11 @@ def _tail(
     work_dir: Path,
     deliverables: Deliverables,
     reviewer: OutputReviewer | None = None,
+    rescue_model: RescueModel | None = None,
+    rescue_tools: RescueTools | None = None,
     on_progress: ProgressSink | None = None,
 ) -> RunResult:
-    """Translate, audit, fit and write one target, into its own working directory."""
+    """Translate, audit, rescue, fit and write one target, into its own working directory."""
     report = _reporter(on_stage)
     target_tag = str(target.tag)
     try:
@@ -1022,6 +1037,42 @@ def _tail(
             audit_flags = list(mark_fixed(audit_flags, line_id, FIX_TRANSLATED))
         if any(flag.fix for flag in audit_flags):
             write_translated(work_dir / TRANSLATED_FILENAME, translation)
+
+    # The rescue tool: a bounded orchestrator loop over the lines the audit flagged and
+    # left unfixed, with the audio (listen) and the translator (translate) as its two
+    # tools. It runs after the automatic re-translation and before fit, so an accepted
+    # text is what fit and write produce; a line the loop gives up on, or one whose
+    # model or tool fails, keeps the text the audit left and its flag unfixed.
+    if rescue_model is not None:
+        tools: RescueTools | None = rescue_tools
+        if tools is None and head.listener is not None and translator is not None:
+            tools = ListenAndTranslate(
+                head.listener,
+                translator,
+                target_lang=target_tag,
+                context=job.context,
+                glossary=head.glossary.pairs,
+            )
+        pending = rescuable(audit_flags)
+        if tools is not None and pending:
+            accepted, outcomes = rescue_lines(
+                kept, translation.translations, pending, tools=tools, model=rescue_model
+            )
+            if accepted:
+                for line_id, text in accepted.items():
+                    entries[line_id] = TranslationEntry(
+                        text=text, chunk=0, attempt=FALLBACK_ATTEMPT
+                    )
+                    audit_flags = list(mark_fixed(audit_flags, line_id, FIX_RESCUED))
+                translation = TranslationResult(
+                    source_lang=translation.source_lang,
+                    target_lang=translation.target_lang,
+                    entries=dict(entries),
+                    chunks=translation.chunks,
+                    calls=translation.calls + sum(outcome.steps for outcome in outcomes),
+                    fingerprint=translation.fingerprint,
+                )
+                write_translated(work_dir / TRANSLATED_FILENAME, translation)
 
     policy = CuePolicy(**cue.model_dump())
     fit_glossary = head.glossary.targets if to_translate else ()
@@ -1185,6 +1236,8 @@ def run_targets(
     picker: MeaningPicker | None = None,
     language_auditor: LanguageAuditor | None = None,
     reviewer: OutputReviewer | None = None,
+    rescue_model: RescueModel | None = None,
+    rescue_tools: RescueTools | None = None,
     language_tag_for: Callable[[str], str | None] | None = None,
     on_progress: ProgressSink | None = None,
 ) -> RunSet:
@@ -1269,6 +1322,8 @@ def run_targets(
                     work_dir=job.job_dir / tag if shared else job.job_dir,
                     deliverables=deliverables or Deliverables(job.input_path.parent),
                     reviewer=reviewer,
+                    rescue_model=rescue_model,
+                    rescue_tools=rescue_tools,
                     on_progress=on_progress,
                 )
                 results.append(result)
@@ -1312,6 +1367,8 @@ def run_job(
     picker: MeaningPicker | None = None,
     language_auditor: LanguageAuditor | None = None,
     reviewer: OutputReviewer | None = None,
+    rescue_model: RescueModel | None = None,
+    rescue_tools: RescueTools | None = None,
     language_tag_for: Callable[[str], str | None] | None = None,
     on_progress: ProgressSink | None = None,
 ) -> RunResult:
@@ -1378,6 +1435,8 @@ def run_job(
                 work_dir=job.job_dir,
                 deliverables=Deliverables(job.input_path.parent, ("srt",)),
                 reviewer=reviewer,
+                rescue_model=rescue_model,
+                rescue_tools=rescue_tools,
                 on_progress=on_progress,
             )
     except JobLockedError as error:

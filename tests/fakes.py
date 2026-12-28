@@ -355,6 +355,53 @@ class FakeReviewer:
         return self.flags
 
 
+class FakeRescueModel:
+    """Plays a fixed list of actions per call, or gives up when the list runs dry."""
+
+    def __init__(self, actions: Sequence[Any] = ()) -> None:
+        self.actions = list(actions)
+        self.requests: list[Any] = []
+
+    def act(self, request: Any) -> Any:
+        from subsmith.pipeline.rescue import RescueAction
+
+        self.requests.append(request)
+        if not self.actions:
+            return RescueAction(kind="give_up")
+        return self.actions.pop(0)
+
+
+class FakeRescueTools:
+    """Records listen and translate asks and answers from canned maps."""
+
+    def __init__(
+        self,
+        heard: Mapping[str, str] | None = None,
+        translated: Mapping[str, str] | None = None,
+        *,
+        fail_listen: bool = False,
+        fail_translate: bool = False,
+    ) -> None:
+        self.heard = dict(heard or {})
+        self.translated = dict(translated or {})
+        self.fail_listen = fail_listen
+        self.fail_translate = fail_translate
+        self.listened: list[tuple[int, str]] = []
+        self.translated_calls: list[tuple[int, str]] = []
+
+    def listen(self, segment: Any, *, language: str = "") -> str | None:
+        self.listened.append((segment.id, language))
+        if self.fail_listen:
+            raise RuntimeError("audio gone")
+        return self.heard.get(language or segment.language or "")
+
+    def translate(self, segment: Any, text: str) -> str | None:
+        self.translated_calls.append((segment.id, text))
+        if self.fail_translate:
+            raise RuntimeError("gateway gone")
+        return self.translated.get(text)
+
+
 class FakeLanguageAuditor:
     """Answers a `LanguageFinding` per segment id, or None, and records each ask."""
 

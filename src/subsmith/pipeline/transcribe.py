@@ -553,6 +553,50 @@ class FasterWhisperLanguageAuditor:
         return min(values) if values else float("-inf")
 
 
+class FasterWhisperListener:
+    """Re-decodes one line's own audio on demand, for the rescue tool's `listen` action.
+
+    Reads the same samples the transcriber already decoded; the language is the one the
+    action asked for, or the line's label when none was named, or a detection over the
+    span when the label is missing. Returns the decoded text, or None on no speech.
+    """
+
+    def __init__(self, transcriber: FasterWhisperTranscriber) -> None:
+        self._transcriber = transcriber
+
+    def listen(self, segment: Any, *, language: str = "") -> str | None:
+        transcriber = self._transcriber
+        samples = transcriber._samples
+        model = transcriber._model
+        if samples is None or model is None:
+            return None
+        start = round(segment.start_ms * SAMPLE_RATE_HZ / _MILLI)
+        stop = round(segment.end_ms * SAMPLE_RATE_HZ / _MILLI)
+        if stop <= start:
+            return None
+        key = (language or "").strip().lower() or (segment.language or "").strip().lower()
+        if not key:
+            key, _confidence = transcriber._detect_clip_language(
+                model, samples, segment.start_ms, segment.end_ms
+            )
+        if not key:
+            return None
+        options: dict[str, Any] = {
+            "language": key,
+            "temperature": [TRANSCRIBE_TEMPERATURE],
+            "beam_size": BEAM_SIZE,
+            "word_timestamps": True,
+            "condition_on_previous_text": False,
+            "vad_filter": False,
+        }
+        try:
+            raws, _info = model.transcribe(samples[start:stop], **options)
+            text = " ".join((getattr(raw, "text", "") or "").strip() for raw in raws).strip()
+        except Exception:
+            return None
+        return text or None
+
+
 class FasterWhisperTranscriber:
     """A `Transcriber` over faster-whisper, with the model loaded on first use."""
 
@@ -961,6 +1005,7 @@ __all__ = [
     "TRANSCRIBE_TEMPERATURE",
     "VAD_CHUNK_MS",
     "FasterWhisperLanguageAuditor",
+    "FasterWhisperListener",
     "FasterWhisperRepairer",
     "FasterWhisperTranscriber",
     "TranscriptionError",

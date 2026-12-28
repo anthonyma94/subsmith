@@ -74,6 +74,7 @@ from subsmith.pipeline.openai_client import (
     OpenAILineLocalizer,
     OpenAIMeaningPicker,
     OpenAIOutputReviewer,
+    OpenAIRescueModel,
     OpenAITermNominator,
     OpenAITranslator,
     chat_client_from_settings,
@@ -363,6 +364,22 @@ class _LazyReviewer:
         except FieldError:
             return ()
         return OpenAIOutputReviewer(client=client).review(lines, context=context)
+
+
+class _LazyRescueModel:
+    """The gateway rescue orchestrator over the slot, building its client when asked."""
+
+    def __init__(self, slot: _ClientSlot) -> None:
+        self._slot = slot
+
+    def act(self, request: Any) -> Any:
+        from subsmith.pipeline.rescue import RescueAction
+
+        try:
+            client = self._slot.get()
+        except FieldError:
+            return RescueAction(kind="give_up")
+        return OpenAIRescueModel(client=client).act(request)
 
 
 class _LazyNominator:
@@ -688,6 +705,7 @@ def _execute(
     localizer: LineLocalizer | None = None,
     picker: Any = None,
     reviewer: Any = None,
+    rescue_model: Any = None,
 ) -> bool:
     """Resolve the targets, wire the stages and run one job into its deliverables.
 
@@ -766,6 +784,8 @@ def _execute(
         picker = _LazyPicker(slot if slot is not None else _ClientSlot(settings))
     if reviewer is None:
         reviewer = _LazyReviewer(slot if slot is not None else _ClientSlot(settings))
+    if rescue_model is None:
+        rescue_model = _LazyRescueModel(slot if slot is not None else _ClientSlot(settings))
     if fallback_line is not None:
         print(fallback_line, file=sys.stderr)
     # A line's language is unknown until it is labelled, so the plan names a translate
@@ -806,6 +826,7 @@ def _execute(
             localizer=localizer,
             picker=picker,
             reviewer=reviewer,
+            rescue_model=rescue_model,
             language_tag_for=registry.tag_for_whisper,
             on_progress=_progress_printer(view),
         )
@@ -842,6 +863,7 @@ def main(
     localizer: LineLocalizer | None = None,
     picker: Any = None,
     reviewer: Any = None,
+    rescue_model: Any = None,
     clock: Callable[[], float] = time.monotonic,
 ) -> int:
     """Run `run` and return the exit code the lane maps.
@@ -877,6 +899,7 @@ def main(
                 localizer=localizer,
                 picker=picker,
                 reviewer=reviewer,
+                rescue_model=rescue_model,
             )
     except KeyboardInterrupt:
         return _interrupted()
@@ -926,6 +949,7 @@ def _run(
     localizer: LineLocalizer | None = None,
     picker: Any = None,
     reviewer: Any = None,
+    rescue_model: Any = None,
 ) -> bool:
     """Run every named job and report whether at least one video was processed."""
     if options.job is not None and options.videos:
@@ -992,6 +1016,7 @@ def _run(
             localizer=localizer,
             picker=picker,
             reviewer=reviewer,
+            rescue_model=rescue_model,
         )
         warned_cpu_fallback = warned_cpu_fallback or printed_warning
         # The last target checkpoint ran inside the pipeline, after that target's wrote

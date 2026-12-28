@@ -39,6 +39,13 @@ from subsmith.pipeline.localization import (
 )
 from subsmith.pipeline.prompt import compose_prompt
 from subsmith.pipeline.protocols import TranslationRequest
+from subsmith.pipeline.rescue import (
+    ACTIONS,
+    RescueAction,
+    RescueRejected,
+    RescueRequest,
+    RescueUnavailable,
+)
 from subsmith.pipeline.translate import ProviderRefusal, RequestFailed, ResponseRejected
 from subsmith.pipeline.types import FieldError, Segment
 from subsmith.settings import TranslateSettings
@@ -692,6 +699,98 @@ class OpenAIOutputReviewer:
         raise AssertionError("the retry loop returns or raises")
 
 
+# The rescue orchestrator: one action per step for one line the audit flagged and could
+# not fix. The closed action set keeps it to the two tools and one way to finish.
+RESCUE_TEMPLATE = """\
+You are repairing one subtitle line of a video. The automatic checks flagged it as wrong
+and their re-translation did not fix it. Each step you choose one action, and the tool's
+result comes back as an observation before your next choice.
+
+Actions:
+- {"action": "listen", "language": "<language code>"} re-decodes the line's own audio in
+  that language and returns the spoken text. Use the line's own language unless the
+  transcript looks like it was read in the wrong language.
+- {"action": "translate", "text": "<source-language text>"} translates one candidate text
+  for this line into the target language and returns the subtitle text.
+- {"action": "accept", "text": "<final subtitle text>"} finishes the line: that exact text
+  becomes the subtitle. Accept only a text you have seen an observation for, or a direct
+  correction of the current subtitle.
+- {"action": "give_up"} finishes the line unchanged. Use it when no action can help.
+
+Answer with one JSON object and nothing else, for example:
+{"action": "listen", "language": "ja"}
+The observations are ordered as they happened; "no speech" means that decode found no
+speech in the line's span.
+"""
+
+
+RESCUE_CORRECTION_TEMPLATE = """
+
+## Correction
+Your previous answer was rejected: {error}
+Answer again with one JSON object of the shape above.
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class OpenAIRescueModel:
+    """`RescueModel` over an OpenAI-compatible endpoint, one action per call."""
+
+    client: ChatClient
+
+    def act(self, request: RescueRequest) -> RescueAction:
+        system = RESCUE_TEMPLATE
+        payload = json.dumps(request.to_dict(), ensure_ascii=False)
+        system_with_correction = system
+        for attempt in (1, 2):
+            try:
+                content = _complete(
+                    self.client,
+                    (
+                        {"role": "system", "content": system_with_correction},
+                        {"role": "user", "content": payload},
+                    ),
+                    call="rescue",
+                )
+            except RequestFailed as error:
+                raise RescueUnavailable(str(error)) from error
+            try:
+                return _parse_rescue_action(_parse(content))
+            except (ResponseRejected, RescueRejected) as error:
+                if attempt == 2:
+                    raise RescueRejected(str(error)) from error
+                system_with_correction = system + RESCUE_CORRECTION_TEMPLATE.format(error=error)
+        raise AssertionError("the retry loop returns or raises")
+
+
+def _parse_rescue_action(answer: Mapping[str, object]) -> RescueAction:
+    """One rescue action from the model's JSON object, refusing anything outside the set."""
+    if not isinstance(answer, Mapping):
+        raise RescueRejected("the rescue answer is not a JSON object")
+    allowed = {"action", "language", "text"}
+    unknown = sorted(set(answer) - allowed)
+    if unknown:
+        raise RescueRejected(f"the rescue answer has unknown field(s): {', '.join(unknown)}")
+    kind = answer.get("action")
+    if not isinstance(kind, str) or kind not in ACTIONS:
+        raise RescueRejected(f"action must be one of {', '.join(ACTIONS)}, got {kind!r}")
+    language = answer.get("language", "")
+    text = answer.get("text", "")
+    if language is None:
+        language = ""
+    if text is None:
+        text = ""
+    if not isinstance(language, str) or not isinstance(text, str):
+        raise RescueRejected("language and text must be strings")
+    if kind != "listen" and language.strip():
+        raise RescueRejected("language is only allowed on a listen action")
+    if kind in ("translate", "accept") and not text.strip():
+        raise RescueRejected(f"a {kind} action needs a non-blank text")
+    if kind in ("listen", "give_up") and text.strip():
+        raise RescueRejected("text is only allowed on a translate or accept action")
+    return RescueAction(kind=kind, language=language.strip().lower(), text=text)
+
+
 def _parse_nominated(content: str) -> tuple[NominatedTerm, ...]:
     try:
         answer = json.loads(content)
@@ -762,12 +861,15 @@ __all__ = [
     "OUTPUT_REVIEW_TEMPLATE",
     "REFUSAL_MARKERS",
     "REFUSAL_STATUSES",
+    "RESCUE_CORRECTION_TEMPLATE",
+    "RESCUE_TEMPLATE",
     "ChatClient",
     "OpenAIChatClient",
     "OpenAILanguageLabeller",
     "OpenAILineLocalizer",
     "OpenAIMeaningPicker",
     "OpenAIOutputReviewer",
+    "OpenAIRescueModel",
     "OpenAITermNominator",
     "OpenAITranslator",
     "chat_client_from_settings",

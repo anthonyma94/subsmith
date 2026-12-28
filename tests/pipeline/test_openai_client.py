@@ -704,3 +704,80 @@ def test_a_reviewer_transport_failure_is_audit_unavailable_and_empty_input_makes
     quiet = ScriptedChatClient([json_reply({})])
     assert OpenAIOutputReviewer(client=quiet).review(()) == ()
     assert quiet.calls == []
+
+
+# --- the rescue orchestrator: one validated action per call -----------------------------
+
+
+def rescue_request() -> Any:
+    from subsmith.pipeline.rescue import RescueRequest
+
+    return RescueRequest(
+        line_id=2,
+        language="ko",
+        source="무슨 일 있어서 그래요?",
+        subtitle="What happened?",
+        reason="it says the wrong thing",
+        steps_left=3,
+        observations=(("listen", "무슨 일이 있어요?"),),
+    )
+
+
+def test_the_rescue_model_reads_an_action_and_sends_the_request_state() -> None:
+    from subsmith.pipeline.openai_client import OpenAIRescueModel
+
+    client = ScriptedChatClient(['{"action": "listen", "language": "ko"}'])
+    model = OpenAIRescueModel(client=client)
+
+    action = model.act(rescue_request())
+
+    assert (action.kind, action.language, action.text) == ("listen", "ko", "")
+    payload = json.loads(client.user_payloads[0])
+    assert payload["id"] == 2
+    assert payload["reason"] == "it says the wrong thing"
+    assert payload["subtitle"] == "What happened?"
+    assert payload["steps_left"] == 3
+    assert payload["observations"] == ["listen: 무슨 일이 있어요?"]
+
+
+def test_the_rescue_model_retries_once_on_a_bad_action_and_rejects_a_second_bad_one() -> None:
+    from subsmith.pipeline.openai_client import OpenAIRescueModel
+    from subsmith.pipeline.rescue import RescueRejected
+
+    good = '{"action": "accept", "text": "Is something wrong?"}'
+    bad = '{"action": "invent_line"}'
+    client = ScriptedChatClient([bad, good])
+    action = OpenAIRescueModel(client=client).act(rescue_request())
+
+    assert (action.kind, action.text) == ("accept", "Is something wrong?")
+    assert len(client.calls) == 2
+    assert "Correction" in client.system_prompts[1]
+
+    with pytest.raises(RescueRejected):
+        OpenAIRescueModel(client=ScriptedChatClient([bad, bad])).act(rescue_request())
+
+
+def test_rescue_actions_with_fields_outside_the_shape_are_rejected() -> None:
+    from subsmith.pipeline.openai_client import OpenAIRescueModel
+    from subsmith.pipeline.rescue import RescueRejected
+
+    bad_answers = (
+        '{"action": "give_up", "language": "ko"}',
+        '{"action": "listen", "text": "words"}',
+        '{"action": "translate"}',
+        '{"action": "accept", "text": "   "}',
+        '{"action": "give_up", "note": "extra"}',
+        '["give_up"]',
+    )
+    for answer in bad_answers:
+        with pytest.raises(RescueRejected):
+            OpenAIRescueModel(client=ScriptedChatClient([answer, answer])).act(rescue_request())
+
+
+def test_a_rescue_model_transport_failure_is_unavailable() -> None:
+    from subsmith.pipeline.openai_client import OpenAIRescueModel
+    from subsmith.pipeline.rescue import RescueUnavailable
+
+    model = OpenAIRescueModel(client=ScriptedChatClient([RequestFailed("gateway down")]))
+    with pytest.raises(RescueUnavailable, match="gateway down"):
+        model.act(rescue_request())

@@ -50,6 +50,7 @@ from tests.fakes import (
     FakeLocalizer,
     FakeMediaRunner,
     FakeNominator,
+    FakeRescueModel,
     FakeReviewer,
     FakeTranscriber,
     FakeTranslator,
@@ -250,6 +251,7 @@ def run_cli(
     kwargs.setdefault("labeller", FakeLabeller())
     kwargs.setdefault("localizer", FakeLocalizer())
     kwargs.setdefault("reviewer", FakeReviewer())
+    kwargs.setdefault("rescue_model", FakeRescueModel())
     kwargs.setdefault("onscreen", OnscreenStage(engine=EngineName.OFF))
     code = main(["--home", str(home), "run", *arguments], **kwargs)  # type: ignore[arg-type]
     captured = capsys.readouterr()
@@ -279,6 +281,7 @@ def run_cli_clocked(
     kwargs.setdefault("translator_for", lambda target: FakeTranslator())
     kwargs.setdefault("localizer", FakeLocalizer())
     kwargs.setdefault("reviewer", FakeReviewer())
+    kwargs.setdefault("rescue_model", FakeRescueModel())
     kwargs.setdefault("onscreen", OnscreenStage(engine=EngineName.OFF))
     code = subsmith.cli.run.main(
         arguments,

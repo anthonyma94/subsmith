@@ -22,6 +22,7 @@ from subsmith.pipeline.audit import LANGUAGE_MARGIN, LanguageFinding
 from subsmith.pipeline.interpretation import SpeechRun
 from subsmith.pipeline.transcribe import (
     FasterWhisperLanguageAuditor,
+    FasterWhisperListener,
     FasterWhisperTranscriber,
     TranscriptionError,
     resolve_device,
@@ -774,3 +775,55 @@ def test_a_candidate_whose_text_is_not_in_its_own_script_is_not_a_finding() -> N
     )
 
     assert auditor.better(segment) is None
+
+
+def test_the_listener_decodes_the_lines_own_span_in_the_asked_or_label_language() -> None:
+    class EchoModel(FakeModel):
+        def __init__(self, text: str) -> None:
+            super().__init__([])
+            self.text = text
+            self.asked: list[dict[str, Any]] = []
+
+        def transcribe(self, audio: Any, **options: Any) -> tuple[Any, Any]:
+            self.asked.append(options)
+            raw = raw_segment(0.0, 1.0, self.text, (self.text, 0.0, 1.0))
+            return iter([raw]), SimpleNamespace(duration=30.0, language="en")
+
+    model = EchoModel(" こんにちは")
+    samples = RecordingSamples(160_000)
+    transcriber = FasterWhisperTranscriber(
+        "tiny",
+        device="cpu",
+        model_factory=Factory(model),
+        audio_loader=lambda _path: samples,
+        speech_segmenter=lambda _samples: [{"start": 0, "end": 160_000}],
+    )
+    transcriber.transcribe(Path("audio.wav"))
+    model.asked.clear()
+    samples.slices.clear()
+    listener = FasterWhisperListener(transcriber)
+    segment = Segment(
+        id=1,
+        start_ms=1_000,
+        end_ms=2_000,
+        text="안녕",
+        words=(Word(text="안녕", start_ms=1_000, end_ms=2_000),),
+        language="ko",
+    )
+
+    assert listener.listen(segment, language="ja") == "こんにちは"
+    assert model.asked[-1]["language"] == "ja"
+    assert samples.slices[-1] == (16_000, 32_000)
+    assert listener.listen(segment) == "こんにちは"
+    assert model.asked[-1]["language"] == "ko"
+
+    quiet = EchoModel("   ")
+    quiet_transcriber = FasterWhisperTranscriber(
+        "tiny",
+        device="cpu",
+        model_factory=Factory(quiet),
+        audio_loader=lambda _path: RecordingSamples(160_000),
+        speech_segmenter=lambda _samples: [{"start": 0, "end": 160_000}],
+    )
+    quiet_transcriber.transcribe(Path("audio.wav"))
+    assert FasterWhisperListener(quiet_transcriber).listen(segment) is None

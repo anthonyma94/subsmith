@@ -517,6 +517,65 @@ def translate_segments(
     )
 
 
+def _ask_line(
+    segment: Segment,
+    text: str,
+    translator: Translator,
+    *,
+    target_lang: str,
+    feedback: str,
+    context: str,
+    glossary: Sequence[tuple[str, str]],
+    previous_lines: Sequence[str],
+) -> str | None:
+    """Ask the translator for one line's `text`; the answer, or None when blank or failed."""
+    unit = TranslationUnit(
+        id=segment.id,
+        text=text,
+        language=(segment.language or "").strip().lower(),
+    )
+    request = TranslationRequest(
+        units=(unit,),
+        source_lang=unit.language or source_lang_header((segment,)),
+        target_lang=target_lang,
+        context=context,
+        glossary=_chunk_glossary(Chunk(index=0, units=(unit,), language=unit.language), glossary),
+        previous_lines=tuple(previous_lines),
+        feedback=feedback,
+    )
+    calls = _Calls()
+    texts, _attempts, _error = _ask_chunk(
+        Chunk(index=0, units=(unit,), language=unit.language), request, translator, calls
+    )
+    answer = texts.get(segment.id)
+    if answer is None or not answer.strip():
+        return None
+    return answer
+
+
+def translate_text(
+    segment: Segment,
+    text: str,
+    translator: Translator,
+    *,
+    target_lang: str,
+    context: str = "",
+    glossary: Sequence[tuple[str, str]] = (),
+    previous_lines: Sequence[str] = (),
+) -> str | None:
+    """Translate one free-text candidate for `segment` into the target language."""
+    return _ask_line(
+        segment,
+        text,
+        translator,
+        target_lang=target_lang,
+        feedback="",
+        context=context,
+        glossary=glossary,
+        previous_lines=previous_lines,
+    )
+
+
 def retranslate_line(
     segment: Segment,
     translator: Translator,
@@ -534,26 +593,17 @@ def retranslate_line(
     differs from `current`; a failed call, a rejected answer or the same text again returns
     None, and the caller keeps what it had.
     """
-    unit = TranslationUnit(
-        id=segment.id,
-        text=segment.text,
-        language=(segment.language or "").strip().lower(),
-    )
-    request = TranslationRequest(
-        units=(unit,),
-        source_lang=unit.language or source_lang_header((segment,)),
+    text = _ask_line(
+        segment,
+        segment.text,
+        translator,
         target_lang=target_lang,
-        context=context,
-        glossary=_chunk_glossary(Chunk(index=0, units=(unit,), language=unit.language), glossary),
-        previous_lines=tuple(previous_lines),
         feedback=feedback,
+        context=context,
+        glossary=glossary,
+        previous_lines=previous_lines,
     )
-    calls = _Calls()
-    texts, _attempts, _error = _ask_chunk(
-        Chunk(index=0, units=(unit,), language=unit.language), request, translator, calls
-    )
-    text = texts.get(segment.id)
-    if text is None or not text.strip() or text.strip() == current.strip():
+    if text is None or text.strip() == current.strip():
         return None
     return text
 
@@ -709,6 +759,7 @@ __all__ = [
     "retranslate_line",
     "source_lang_header",
     "translate_segments",
+    "translate_text",
     "translation_fingerprint",
     "validate_translation",
     "write_translated",

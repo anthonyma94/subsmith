@@ -58,6 +58,8 @@ from tests.fakes import (
     FakeLocalizer,
     FakeMediaRunner,
     FakeNominator,
+    FakeRescueModel,
+    FakeRescueTools,
     FakeReviewer,
     FakeTranscriber,
     FakeTranslator,
@@ -718,6 +720,63 @@ def test_a_reviewer_flag_the_translator_answers_the_same_way_stays_unfixed_and_r
         reviewer=FakeReviewer({2: "still wrong"}),
     )
 
+    assert read_json(result.qa_path)["audit"] == [
+        {"id": 2, "kind": "meaning", "reason": "still wrong", "fix": ""}
+    ]
+    assert result.srt_path is not None
+    assert "Is something going on?" in result.srt_path.read_text(encoding="utf-8")
+
+
+def test_the_rescue_model_can_accept_a_new_text_for_a_line_the_audit_left_unfixed(
+    source: Path, tmp_path: Path
+) -> None:
+    from subsmith.pipeline.rescue import RescueAction
+
+    job = make_job(source, tmp_path)
+    result = run_job(
+        job,
+        transcriber=FakeTranscriber(),
+        translator=FakeTranslator(dict(GOLDEN_TRANSLATIONS)),
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+        reviewer=FakeReviewer({2: "still wrong"}),
+        rescue_model=FakeRescueModel(
+            [
+                RescueAction(kind="listen", language="ko"),
+                RescueAction(kind="translate", text=GOLDEN_SEGMENTS[1].text),
+                RescueAction(kind="accept", text="Is something bothering you?"),
+            ]
+        ),
+        rescue_tools=FakeRescueTools(
+            heard={GOLDEN_SEGMENTS[1].text: GOLDEN_SEGMENTS[1].text},
+            translated={GOLDEN_SEGMENTS[1].text: "Is something bothering you?"},
+        ),
+    )
+
+    assert read_json(result.qa_path)["audit"] == [
+        {"id": 2, "kind": "meaning", "reason": "still wrong", "fix": "rescued"}
+    ]
+    assert result.srt_path is not None
+    assert "Is something bothering you?" in result.srt_path.read_text(encoding="utf-8")
+
+
+def test_the_rescue_model_that_gives_up_leaves_the_flag_unfixed(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path)
+    rescue_model = FakeRescueModel()
+    result = run_job(
+        job,
+        transcriber=FakeTranscriber(),
+        translator=FakeTranslator(dict(GOLDEN_TRANSLATIONS)),
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+        reviewer=FakeReviewer({2: "still wrong"}),
+        rescue_model=rescue_model,
+        rescue_tools=FakeRescueTools(),
+    )
+
+    assert len(rescue_model.requests) == 1
     assert read_json(result.qa_path)["audit"] == [
         {"id": 2, "kind": "meaning", "reason": "still wrong", "fix": ""}
     ]
