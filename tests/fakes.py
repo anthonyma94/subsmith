@@ -292,21 +292,23 @@ class FakeNominator:
 
 
 class FakeLocalizer:
-    """Answers canned flags (a flag object per id), or an error, and records each check."""
+    """Answers canned flags (a flag object per id), or an error, and records each check.
+
+    `flags` is answered on every call. With `script`, each call takes the next entry and
+    a call past the end answers clean.
+    """
 
     def __init__(
         self,
         flags: Mapping[int, Any] | Sequence[Any] | None = None,
         *,
         error: Exception | None = None,
+        script: Sequence[Any] | None = None,
     ) -> None:
-        if isinstance(flags, Mapping):
-            self.flags = tuple(
-                value if not isinstance(value, str) else LineFlag(line_id=key, reason=value)
-                for key, value in flags.items()
-            )
-        else:
-            self.flags = tuple(flags or ())
+        self.flags = _review_flags(flags)
+        self.script: list[tuple[Any, ...]] | None = (
+            None if script is None else [_review_flags(entry) for entry in script]
+        )
         self.error = error
         self.calls: list[dict[str, object]] = []
 
@@ -326,7 +328,11 @@ class FakeLocalizer:
         )
         if self.error is not None:
             raise self.error
-        return self.flags
+        if self.script is None:
+            return self.flags
+        if not self.script:
+            return ()
+        return self.script.pop(0)
 
 
 class FakeReviewer:

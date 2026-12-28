@@ -19,6 +19,10 @@ from typing import Protocol
 from subsmith.pipeline.localization import LineFlag
 from subsmith.pipeline.types import Segment, Word
 
+# A repair is offered to the picker and sent back to the localizer; a line still flagged
+# after this many tries stays flagged as an unfixed meaning defect for the rescue tool.
+REPAIR_RETRY_LIMIT = 3
+
 
 @dataclass(frozen=True, slots=True)
 class RepairCandidate:
@@ -144,6 +148,7 @@ def words_within(words: Sequence[Word], start_ms: int, end_ms: int) -> tuple[Wor
 
 
 __all__ = [
+    "REPAIR_RETRY_LIMIT",
     "MeaningPicker",
     "RepairCandidate",
     "RepairOutcome",

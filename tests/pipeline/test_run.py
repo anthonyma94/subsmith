@@ -1898,3 +1898,165 @@ def test_run_targets_forwards_transcribe_phases_with_their_pass_and_marks_their_
     # Every recognition sample carries the phase that was announced before it.
     samples = [item for item in seen if item.stage == "transcribe" and item.total > 0]
     assert samples and {item.phase for item in samples} == {"recognizing"}
+
+
+# --- a repaired line goes back to the localizer -----------------------------------------
+
+REPAIR_SEG = GOLDEN_SEGMENTS[1]
+
+
+def repair_candidates(text: str = "무슨 일 있어요?") -> tuple[Any, ...]:
+    from subsmith.pipeline.repair import RepairCandidate
+
+    original = RepairCandidate(
+        text=REPAIR_SEG.text,
+        language="ko",
+        start_ms=REPAIR_SEG.start_ms,
+        end_ms=REPAIR_SEG.end_ms,
+        words=REPAIR_SEG.words,
+        origin="original",
+    )
+    return (
+        original,
+        RepairCandidate(
+            text=text,
+            language="ko",
+            start_ms=REPAIR_SEG.start_ms,
+            end_ms=REPAIR_SEG.end_ms,
+            words=REPAIR_SEG.words,
+            origin="back",
+        ),
+    )
+
+
+class RecordingRepairer:
+    def __init__(self, candidates: Any) -> None:
+        self._candidates = candidates
+        self.calls: list[dict[str, Any]] = []
+
+    def candidates(self, segment: Any, *, hotwords: Any = (), flag: Any = None) -> Any:
+        self.calls.append({"segment": segment, "hotwords": tuple(hotwords), "flag": flag})
+        return self._candidates
+
+
+class RecordingPicker:
+    def __init__(self, choice: int) -> None:
+        self.choice = choice
+        self.calls: list[dict[str, Any]] = []
+
+    def pick(self, segment: Any, candidates: Any, *, context: str = "", hotwords: Any = ()) -> Any:
+        self.calls.append({"segment": segment, "candidates": tuple(candidates)})
+        return self.choice
+
+
+def test_a_repaired_line_goes_back_to_the_localizer_and_is_accepted_when_cleared(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path)
+    localizer = FakeLocalizer(script=[{2: "mis-heard name"}, None])
+    repairer = RecordingRepairer(repair_candidates())
+    picker = RecordingPicker(1)
+
+    result = run_job(
+        job,
+        transcriber=FakeTranscriber(),
+        translator=FakeTranslator(),
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+        localizer=localizer,
+        picker=picker,
+        repairer=repairer,
+    )
+
+    assert len(localizer.calls) == 2
+    recheck_segments = localizer.calls[1]["segments"]
+    assert isinstance(recheck_segments, tuple)
+    assert [segment.id for segment in recheck_segments] == [2]
+    assert [segment.text for segment in recheck_segments] == ["무슨 일 있어요?"]
+    assert len(repairer.calls) == 1
+    assert len(picker.calls) == 1
+    qa = read_json(result.qa_path)
+    assert qa["flagged"] == [
+        {"id": 2, "reason": "mis-heard name", "term": "", "rendering": "", "repair": "back"}
+    ]
+    assert "audit" not in qa
+    assert result.srt_path is not None
+    assert "무슨 일 있어요?" in result.srt_path.read_text(encoding="utf-8")
+
+
+def test_a_repair_the_localizer_keeps_flagging_is_retried_three_times_then_offered_to_rescue(
+    source: Path, tmp_path: Path
+) -> None:
+    from subsmith.pipeline.rescue import RescueAction
+
+    job = make_job(source, tmp_path)
+    localizer = FakeLocalizer(
+        script=[{2: "wrong"}, {2: "still wrong 1"}, {2: "still wrong 2"}, {2: "still wrong 3"}]
+    )
+    repairer = RecordingRepairer(repair_candidates())
+    picker = RecordingPicker(1)
+    rescue_model = FakeRescueModel([RescueAction(kind="accept", text="Rescued wording.")])
+
+    result = run_job(
+        job,
+        transcriber=FakeTranscriber(),
+        translator=FakeTranslator(),
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+        localizer=localizer,
+        picker=picker,
+        repairer=repairer,
+        rescue_model=rescue_model,
+        rescue_tools=FakeRescueTools(),
+    )
+
+    assert len(localizer.calls) == 4
+    assert len(repairer.calls) == 3
+    assert len(picker.calls) == 3
+    assert len(rescue_model.requests) == 1
+    assert rescue_model.requests[0].reason == "still wrong 3"
+    qa = read_json(result.qa_path)
+    assert qa["flagged"] == [
+        {"id": 2, "reason": "wrong", "term": "", "rendering": "", "repair": "back"}
+    ]
+    assert qa["audit"] == [
+        {"id": 2, "kind": "meaning", "reason": "still wrong 3", "fix": "rescued"}
+    ]
+    assert result.srt_path is not None
+    assert "Rescued wording." in result.srt_path.read_text(encoding="utf-8")
+
+
+def test_a_localizer_flag_the_repair_never_changes_is_offered_to_rescue(
+    source: Path, tmp_path: Path
+) -> None:
+    from subsmith.pipeline.rescue import RescueAction
+
+    job = make_job(source, tmp_path)
+    localizer = FakeLocalizer(script=[{2: "mis-heard name"}])
+    repairer = RecordingRepairer(repair_candidates())
+    rescue_model = FakeRescueModel([RescueAction(kind="accept", text="Rescued wording.")])
+
+    result = run_job(
+        job,
+        transcriber=FakeTranscriber(),
+        translator=FakeTranslator(),
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+        localizer=localizer,
+        picker=None,
+        repairer=repairer,
+        rescue_model=rescue_model,
+        rescue_tools=FakeRescueTools(),
+    )
+
+    assert len(localizer.calls) == 1
+    assert len(repairer.calls) == 1
+    qa = read_json(result.qa_path)
+    assert qa["flagged"] == [
+        {"id": 2, "reason": "mis-heard name", "term": "", "rendering": "", "repair": ""}
+    ]
+    assert qa["audit"] == [
+        {"id": 2, "kind": "meaning", "reason": "mis-heard name", "fix": "rescued"}
+    ]
+    assert result.srt_path is not None
+    assert "Rescued wording." in result.srt_path.read_text(encoding="utf-8")

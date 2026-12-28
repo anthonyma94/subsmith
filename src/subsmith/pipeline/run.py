@@ -42,6 +42,7 @@ from subsmith.onscreen.run import OnscreenResult, OnscreenStage, resolve_engine,
 from subsmith.paths import JobLock, JobLockedError
 from subsmith.pipeline.ass import write_ass
 from subsmith.pipeline.audit import (
+    AUDIT_MEANING,
     AUDIT_RETRY_LIMIT,
     FIX_TRANSLATED,
     AuditFlag,
@@ -101,7 +102,13 @@ from subsmith.pipeline.protocols import (
     Translator,
 )
 from subsmith.pipeline.qa import write_qa
-from subsmith.pipeline.repair import MeaningPicker, Repairer, RepairOutcome, repair_flagged
+from subsmith.pipeline.repair import (
+    REPAIR_RETRY_LIMIT,
+    MeaningPicker,
+    Repairer,
+    RepairOutcome,
+    repair_flagged,
+)
 from subsmith.pipeline.rescue import (
     FIX_RESCUED,
     ListenAndTranslate,
@@ -609,6 +616,7 @@ def _head(
     detector: LanguageDetector | None = None,
     localizer: LineLocalizer | None = None,
     picker: MeaningPicker | None = None,
+    repairer: Repairer | None = None,
     language_auditor: LanguageAuditor | None = None,
     language_tag_for: Callable[[str], str | None] | None = None,
     on_progress: ProgressSink | None = None,
@@ -770,10 +778,15 @@ def _head(
     assert routing is not None
 
     # The localization check and the repair of its flagged lines run here, on the kept
-    # recognised lines, before translation: a repaired line is what gets translated.
-    repairer: Repairer | None = None
-    if isinstance(transcriber, FasterWhisperTranscriber):
-        repairer = FasterWhisperRepairer(transcriber)
+    # recognised lines, before translation: a repaired line is what gets translated. A
+    # repaired line goes back to the localizer: a repair is accepted only when the
+    # localizer no longer flags that line, up to REPAIR_RETRY_LIMIT tries, each retry
+    # carrying the new reason. A line still flagged after the last try keeps its latest
+    # candidate and becomes an unfixed meaning flag, which is what the rescue tool gets.
+    audit_flags: list[AuditFlag] = []
+    repairer_engine: Repairer | None = repairer
+    if repairer_engine is None and isinstance(transcriber, FasterWhisperTranscriber):
+        repairer_engine = FasterWhisperRepairer(transcriber)
     flagged: list[LineFlag] = []
     repairs: list[RepairOutcome] = []
     if localizer is not None and routing.kept:
@@ -781,26 +794,52 @@ def _head(
             flagged = list(localizer.check(routing.kept, context=job.context))
         except LocalizationError:
             flagged = []
-    if flagged and repairer is not None:
+    if flagged and repairer_engine is not None:
         repaired_kept = list(routing.kept)
         by_id = {segment.id: index for index, segment in enumerate(repaired_kept)}
         for flag in flagged:
             index = by_id.get(flag.line_id)
             if index is None:
                 continue
-            segment = repaired_kept[index]
-            hotwords = glossary.hotwords_for_window(segment.start_ms, segment.end_ms, routing.kept)
-            new_segment, outcome = repair_flagged(
-                segment,
-                flag=flag,
-                repairer=repairer,
-                picker=picker,
-                context=job.context,
-                hotwords=hotwords,
-            )
-            if outcome is not None:
-                repaired_kept[index] = new_segment
-                repairs.append(outcome)
+            base = repaired_kept[index]
+            hotwords = glossary.hotwords_for_window(base.start_ms, base.end_ms, routing.kept)
+            current_flag = flag
+            latest: Segment | None = None
+            latest_outcome: RepairOutcome | None = None
+            accepted = False
+            for _attempt in range(REPAIR_RETRY_LIMIT):
+                new_segment, outcome = repair_flagged(
+                    base,
+                    flag=current_flag,
+                    repairer=repairer_engine,
+                    picker=picker,
+                    context=job.context,
+                    hotwords=hotwords,
+                )
+                if outcome is None:
+                    break
+                latest = new_segment
+                latest_outcome = outcome
+                if localizer is None:
+                    accepted = True
+                    break
+                try:
+                    recheck = localizer.check([new_segment], context=job.context)
+                except LocalizationError:
+                    accepted = True
+                    break
+                still = [item for item in recheck if item.line_id == flag.line_id]
+                if not still:
+                    accepted = True
+                    break
+                current_flag = still[0]
+            if latest is not None and latest_outcome is not None:
+                repaired_kept[index] = latest
+                repairs.append(latest_outcome)
+                if not accepted:
+                    audit_flags.append(AuditFlag(flag.line_id, AUDIT_MEANING, current_flag.reason))
+            else:
+                audit_flags.append(AuditFlag(flag.line_id, AUDIT_MEANING, flag.reason))
         if repairs:
             segments = tuple(repaired_kept)
             routing = _route(job, segments, targets=targets, shipped=shipped)
@@ -825,7 +864,6 @@ def _head(
         )
         if candidates:
             language_auditor = FasterWhisperLanguageAuditor(transcriber, candidates)
-    audit_flags: list[AuditFlag] = []
     if language_auditor is not None and routing.kept:
         language_flags, replacements = audit_language(routing.kept, language_auditor)
         audit_flags.extend(language_flags)
@@ -1273,6 +1311,7 @@ def run_targets(
     detector: LanguageDetector | None = None,
     localizer: LineLocalizer | None = None,
     picker: MeaningPicker | None = None,
+    repairer: Repairer | None = None,
     language_auditor: LanguageAuditor | None = None,
     reviewer: OutputReviewer | None = None,
     rescue_model: RescueModel | None = None,
@@ -1331,6 +1370,7 @@ def run_targets(
                 detector=detector,
                 localizer=localizer,
                 picker=picker,
+                repairer=repairer,
                 language_auditor=language_auditor,
                 language_tag_for=language_tag_for,
                 on_progress=on_progress,
@@ -1404,6 +1444,7 @@ def run_job(
     detector: LanguageDetector | None = None,
     localizer: LineLocalizer | None = None,
     picker: MeaningPicker | None = None,
+    repairer: Repairer | None = None,
     language_auditor: LanguageAuditor | None = None,
     reviewer: OutputReviewer | None = None,
     rescue_model: RescueModel | None = None,
@@ -1452,6 +1493,7 @@ def run_job(
                 detector=detector,
                 localizer=localizer,
                 picker=picker,
+                repairer=repairer,
                 language_auditor=language_auditor,
                 language_tag_for=language_tag_for,
                 on_progress=on_progress,
