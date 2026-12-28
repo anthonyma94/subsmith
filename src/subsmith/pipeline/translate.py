@@ -95,7 +95,7 @@ class ProviderRefusal(TranslationError):
 
 @dataclass(frozen=True, slots=True)
 class Chunk:
-    """A slice of segments in one source language, ids preserved in input order."""
+    """A slice of up to 20 lines in transcript order; its units may mix source languages."""
 
     index: int
     units: tuple[TranslationUnit, ...]

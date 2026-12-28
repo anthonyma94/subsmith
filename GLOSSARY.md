@@ -355,12 +355,15 @@ Where: `src/subsmith/pipeline/glossary.py`
 ## glossary audit
 
 The check that a term the glossary fixed a rendering for still appears that way in the
-finished cues of a target whose tag differs from the kept lines' labels; a target matching
-every kept line is not audited, because no translation prompt carried the rendering. Its
-warnings land in `qa.json`, so a drifted name is a reported number and not a silent change.
+finished cues of a target with at least one line to translate, which is a kept line whose
+label names a shipped profile and differs from the target. A target whose kept lines all
+already read in its own language, or name no shipped profile, has nothing to translate, so
+the audit is handed no glossary rows and reports nothing, because no translation prompt
+took a rendering. Its warnings land in `qa.json`, so a drifted name is a reported number
+and not a silent change.
 
 Where: `src/subsmith/pipeline/output.py` (`glossary_audit`),
-`src/subsmith/pipeline/glossary.py`
+`src/subsmith/pipeline/glossary.py`, `src/subsmith/pipeline/run.py` (`_tail`)
 
 ## help
 
@@ -494,8 +497,8 @@ Where: `src/subsmith/cli/languages.py` (`shipped_languages`, `main`)
 
 ## localization check
 
-One gateway call per job, right after the recognition passes and before routing and
-translation, over the recognised lines: each line's text, language label and the job
+One gateway call per job, right after the recognition passes and routing and before
+translation, over the kept recognised lines: each line's text, language label and the job
 context. It flags only clear errors (a name the context contradicts, a mis-hearing, text
 that is not a sentence in its language) as `LineFlag` values, optionally with the wrong
 word's `term` and its target `rendering`. The validator refuses an unknown id, a duplicate,
@@ -517,8 +520,10 @@ at temperature 0, with the glossary and the flag's term and rendering as hotword
 meaning picker chooses among the original and the candidate decodes by meaning against the
 context, never by fluency. A line with no picker, no differing candidate, or no repairer
 keeps its recognised text. A repaired line goes back to the localization check, up to three
-tries with the latest reason; only a check that no longer flags the line accepts the
-replacement, and the line keeps the winning text and its words clamped to its own span. A
+tries with the latest reason; the replacement is accepted when the check no longer flags
+the line, when no localizer is wired, or when the recheck raises a localization error
+(fail-open, so a checker outage never discards a repair the run already made), and the
+line keeps the winning text and its words clamped to its own span. A
 line still flagged after the last try, or a flag the repair never changed, becomes an
 unfixed `meaning` audit flag for the rescue helper.
 
@@ -1100,18 +1105,22 @@ Where: `src/subsmith/pipeline/timing.py` (`timed`, `write`, `ENV_VAR`)
 
 ## translate
 
-The stage that turns segments into translated text without ever trusting a whole answer;
-every chunk carries one source language (the label of the consecutive lines in it) and one
-target, and the prompt is composed from that line's source profile and the target profile. A
-target whose tag equals a kept line's label writes the recognised text for that line as
-spoken and calls nothing for it. Answers are keyed by segment id and nothing in the request
-or
+The stage that turns segments into translated text without ever trusting a whole answer.
+A chunk holds up to twenty consecutive lines in transcript order and may mix source
+languages: each line is tagged with its own language label, the chunk's language names its
+distinct labels sorted and joined with `+`, and the prompt is composed from the target
+profile and every source profile in the chunk, with one profile's rules for a
+single-language chunk and a `## Source languages` block plus the tagged-line rule for
+several. A kept line whose label equals the target's tag, or names no shipped profile, is
+written as spoken and calls nothing for it. Answers are keyed by segment id and nothing in
+the request or
 the answer carries a time, and a partly believable payload is rejected wholesale.
 `translated.json` is rewritten atomically after every chunk, and a kill leaves a partial
 file that `load_translated` rejects: the next run translates again from the first chunk,
 while earlier stages resume from their artifacts.
 
-Where: `src/subsmith/pipeline/translate.py`
+Where: `src/subsmith/pipeline/translate.py`, `src/subsmith/pipeline/prompt.py`
+(`compose_prompt`)
 
 ## translated.json
 
