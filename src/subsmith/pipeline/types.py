@@ -670,6 +670,7 @@ class JobConfig:
     context: str = ""
     model: str = "large-v3"
     device: str = "auto"
+    onscreen_device: str = "auto"
     overwrite: bool = False
     # Accepted from an older job file and never required or written. The pipeline does
     # not read it: every line's language is labelled from its text.
@@ -680,6 +681,7 @@ class JobConfig:
         "context",
         "model",
         "device",
+        "onscreen_device",
         "overwrite",
         "source_lang",
     )
@@ -699,6 +701,10 @@ class JobConfig:
         _code(self.model, "job.model")
         if self.device not in DEVICES:
             raise FieldError(f"job.device must be one of {DEVICES}, got {self.device!r}")
+        if self.onscreen_device not in DEVICES:
+            raise FieldError(
+                f"job.onscreen_device must be one of {DEVICES}, got {self.onscreen_device!r}"
+            )
         if not isinstance(self.overwrite, bool):
             raise FieldError(f"job.overwrite must be a bool, got {type(self.overwrite).__name__}")
 
@@ -710,6 +716,7 @@ class JobConfig:
             "context": self.context,
             "model": self.model,
             "device": self.device,
+            "onscreen_device": self.onscreen_device,
             "overwrite": self.overwrite,
         }
 
@@ -730,6 +737,7 @@ class JobConfig:
             context=data.get("context", ""),
             model=data.get("model", "large-v3"),
             device=data.get("device", "auto"),
+            onscreen_device=data.get("onscreen_device", "auto"),
             overwrite=data.get("overwrite", False),
             source_lang=data.get("source_lang"),
         )

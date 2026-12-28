@@ -240,3 +240,20 @@ def test_a_v0_2_job_file_carrying_source_lang_still_loads_and_is_not_written_bac
 
     assert job.source_lang == "ko"
     assert "source_lang" not in job.to_dict()
+
+
+def test_job_config_carries_the_onscreen_device_beside_the_transcribe_device() -> None:
+    """OGC29.1: job.json carries the on-screen device beside the transcription device."""
+    default = JobConfig.from_dict(JOB)
+    assert default.onscreen_device == "auto"
+
+    job = JobConfig.from_dict({**JOB, "onscreen_device": "cuda"})
+    payload = job.to_dict()
+
+    assert job.onscreen_device == "cuda"
+    assert payload["onscreen_device"] == "cuda"
+    assert payload["device"] == "auto"
+    assert JobConfig.from_dict(payload).onscreen_device == "cuda"
+
+    with pytest.raises(FieldError, match="onscreen_device"):
+        JobConfig.from_dict({**JOB, "onscreen_device": "metal"})

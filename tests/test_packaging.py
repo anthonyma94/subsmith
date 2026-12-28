@@ -446,6 +446,8 @@ def test_wheel_metadata_version_follows_the_package_literal(tmp_path: Path) -> N
         metadata = wheel.read(names[0]).decode("utf-8")
     versions = [line for line in metadata.splitlines() if line.startswith("Version: ")]
     assert versions == [f"Version: {probe}"], metadata
+    requirements = [line for line in metadata.splitlines() if line.startswith("Requires-Dist: ")]
+    assert not any("onnxruntime-gpu" in line for line in requirements), metadata
 
 
 def test_release_archive_pin_writes_version_tag_url_and_sri_hash(tmp_path: Path) -> None:

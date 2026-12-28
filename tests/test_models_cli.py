@@ -14,7 +14,7 @@ from urllib.error import URLError
 
 import pytest
 
-from subsmith import models_cli
+from subsmith import cuda_runtime, models_cli
 from subsmith.cli import main
 from subsmith.models import ModelError
 from subsmith.paths import app_paths
@@ -61,6 +61,16 @@ class FakeHub:
 def place(directory: Path, name: str, data: bytes) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     (directory / name).write_bytes(data)
+
+
+@pytest.fixture(autouse=True)
+def cardless_machine(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every models CLI test plans for a card-less machine unless it pins the card itself.
+
+    The fixtures in this module place the mobile files, so the host card must not pick the
+    server variant (PR-010); `tests/conftest.py` refuses the un-stubbed host probe.
+    """
+    monkeypatch.setattr(cuda_runtime, "nvidia_card_present", lambda: False)
 
 
 def test_models_dir_prints_the_directory_the_app_reads(
@@ -256,6 +266,114 @@ def test_models_install_refuses_cleanly_for_missing_lock_unreachable_resolver_or
     assert code == 1
     assert "cannot write" in captured.err
     assert "Traceback" not in captured.err
+
+
+def test_models_install_default_picks_the_server_build_on_an_nvidia_card(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """PR-007: the default install serves the server build a GPU auto run asks for."""
+    rows = (
+        ("ppocrv5_mobile_det", "mobile", "det", "det_mobile.onnx"),
+        ("ppocrv5_server_det", "server", "det", "det_server.onnx"),
+        ("english_mobile", "mobile", "rec", "english_mobile.onnx"),
+        ("english_mobile", "mobile", "rec-config", "english_mobile.yml"),
+        ("multilingual_server", "server", "rec", "multilingual_server.onnx"),
+        ("multilingual_server", "server", "rec-config", "multilingual_server.yml"),
+    )
+    parts = ["# a staged lock"]
+    for model, variant, role, name in rows:
+        data = payload(model, role)
+        path = tmp_path / "payload" / name
+        place(path.parent, name, data)
+        parts.append(
+            "\n[[file]]\n"
+            f'model = "{model}"\n'
+            f'variant = "{variant}"\n'
+            f'role = "{role}"\n'
+            f'filename = "{name}"\n'
+            f'sha256 = "{sha(data)}"\n'
+            f"size = {len(data)}\n"
+            f'url = "{path.as_uri()}"'
+        )
+    lock = tmp_path / "models.lock"
+    lock.write_text("\n".join(parts) + "\n", encoding="utf-8")
+    # The default CPU onnxruntime package lists no accelerator; the card is what decides.
+    monkeypatch.setattr(models_cli, "prefer_server", lambda: False)
+    monkeypatch.setattr(cuda_runtime, "nvidia_card_present", lambda: True)
+
+    models = tmp_path / "models"
+    code = main(
+        [
+            "models",
+            "install",
+            "--lock",
+            str(lock),
+            "--lang",
+            "en",
+            "--models-dir",
+            str(models),
+        ]
+    )
+
+    captured = capsys.readouterr()
+    assert code == 0, captured.err
+    assert f"en: {models} (server)" in captured.out
+    assert sorted(path.name for path in models.iterdir()) == [
+        "det_server.onnx",
+        "multilingual_server.onnx",
+        "multilingual_server.yml",
+    ]
+
+    mobile_models = tmp_path / "mobile-models"
+    code = main(
+        [
+            "models",
+            "install",
+            "--lock",
+            str(lock),
+            "--lang",
+            "en",
+            "--mobile",
+            "--models-dir",
+            str(mobile_models),
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == 0, captured.err
+    assert f"en: {mobile_models} (mobile)" in captured.out
+    assert sorted(path.name for path in mobile_models.iterdir()) == [
+        "det_mobile.onnx",
+        "english_mobile.onnx",
+        "english_mobile.yml",
+    ]
+
+
+def test_models_install_and_status_default_choice_reaches_the_guarded_card_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR-010: the default suite's guard intercepts the card probe the default path consults."""
+
+    def refuse() -> bool:
+        raise AssertionError("the default suite must not probe the host for an NVIDIA card")
+
+    monkeypatch.setattr(cuda_runtime, "nvidia_card_present", refuse)
+    models = tmp_path / "models"
+    for argv in (
+        ["models", "status", "--lang", "ko", "--models-dir", str(models)],
+        [
+            "models",
+            "install",
+            "--lang",
+            "ko",
+            "--lock",
+            str(tmp_path / "models.lock"),
+            "--models-dir",
+            str(models),
+        ],
+    ):
+        with pytest.raises(AssertionError, match="must not probe the host"):
+            main(argv)
+    assert not models.exists()
 
 
 def test_models_status_verifies_the_bytes_against_the_lock(

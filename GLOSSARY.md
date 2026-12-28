@@ -140,26 +140,42 @@ Where: `src/subsmith/pipeline/ingest.py`, `src/subsmith/pipeline/run.py`,
 ## CUDA runtime
 
 The pinned NVIDIA CUDA 12 libraries a GPU run needs: cuBLAS (including cuBLASLt) and
-cuDNN 9. `transcribe.device` decides when they are fetched from PyPI and verified against
-`cuda.lock`, unpacked as shared libraries under `<data>/runtime/cuda12/<platform>`, and
-preloaded with global symbol visibility before CTranslate2 loads a model. `cpu` never
-fetches them, `auto` fetches only with an NVIDIA card present and the libraries missing,
-and an explicit `cuda` requests the GPU path. The warning for an `auto` fallback names the
-missing library when provisioning failed, and the driver when the card is present but
-CTranslate2 still sees no device.
+cuDNN 9, plus the helper wheels ONNX Runtime's CUDA provider needs (the CUDA runtime,
+cuRAND, cuFFT, NVRTC and nvJitLink) and the verified `onnxruntime-gpu` wheel for the
+on-screen reader. `transcribe.device` and `onscreen.device` decide when they are fetched
+from PyPI and verified against `cuda.lock`: transcription uses the cuBLAS and cuDNN wheels,
+the on-screen GPU path adds the helper wheels in the same `<data>/runtime/cuda12/<platform>`
+directory and extracts `onnxruntime-gpu` under
+`<data>/runtime/onnxruntime-gpu/<platform>`, then places that package first on the import
+path for that run only. An `auto` run whose provider probe lists no CUDA after that
+provisioning takes the package back off the import path and evicts its modules so the
+installed CPU package is imported. Every shared library is preloaded with global symbol
+visibility before CTranslate2 loads a model or an OCR session opens. `cpu` never fetches any of them,
+`auto` fetches only with an NVIDIA card present, and an explicit `cuda` requests the GPU
+path. The warning for an `auto` fallback names the cause it knows: the missing card, the
+missing library when provisioning failed, the driver when the card is present but the
+runtime could not use it, or a CUDA session that did not register the provider.
+An explicit `cuda` without usable CUDA refuses before a frame is read and writes no
+deliverable.
 
 Where: `src/subsmith/cuda_runtime.py` (`prepare_cuda_runtime`, `preload_runtime`,
-`install_cuda_runtime`), `src/subsmith/cli/run.py` (`_build_transcriber`),
+`install_cuda_runtime`, `install_ocr_libraries`, `install_onnx_gpu_runtime`,
+`provision_ocr_runtime`, `activate_onnx_gpu`, `deactivate_onnx_gpu`),
+`src/subsmith/onscreen/device.py` (`plan_ocr_device`), `src/subsmith/cli/run.py`
+(`_build_transcriber`, `build_onscreen`),
 `src/subsmith/models_cli.py` (`_install_cuda`)
 
 ## cuda.lock
 
-The pin file for the two CUDA runtime wheels, one wheel row per package and platform
-with its filename, URL, size and sha256. Every downloaded wheel and the libraries
-extracted from it are verified before CTranslate2 opens them, and the compiler, Python
-and interface inside the wheel are never executed.
+The pin file for every wheel a GPU run fetches, one row per package and platform with its
+filename, URL, size and sha256: `[[wheel]]` rows for the CUDA 12 cuBLAS and cuDNN 9 wheels,
+`[[ocr-wheel]]` rows for the CUDA 12 helper wheels ONNX Runtime needs, and
+`[[onnx-runtime]]` rows for the `onnxruntime-gpu` wheel. Every downloaded wheel and the
+libraries extracted from it are verified before they load, and the compiler, Python and
+interface inside the wheel are never executed.
 
-Where: `cuda.lock`, `src/subsmith/cuda_runtime.py` (`load_cuda_lock`)
+Where: `cuda.lock`, `src/subsmith/cuda_runtime.py` (`load_cuda_lock`, `load_ocr_wheels`,
+`load_onnx_gpu_wheels`)
 
 ## cue
 
@@ -226,15 +242,21 @@ Where: `models.toml`, `src/subsmith/model_lock.py`, `src/subsmith/models.py`
 
 ## device
 
-Where recognition runs: `auto`, `cpu` or `cuda`. `auto` resolves to `cuda` when the machine
-has a CUDA device CTranslate2 can see, otherwise to `cpu`; an explicit device is kept as
-asked, and a driver fault counts as zero devices. A GPU-selected run provisions the CUDA
-runtime before CTranslate2 loads a model, while `cpu` never downloads it. A run whose
-`auto` resolves to `cpu` prints one warning naming the CPU fallback, with the missing
-library or the driver when one of them explains the fallback.
+Where recognition runs: `auto`, `cpu` or `cuda`. Transcription's `transcribe.device` takes
+the three values and `auto` resolves to `cuda` when the machine has a CUDA device
+CTranslate2 can see, otherwise to `cpu`; an explicit device is kept as asked, and a driver
+fault counts as zero devices. On-screen reading's `onscreen.device` takes the same values
+and defaults to `auto`: `cpu` opens the CPU provider only and fetches nothing, `auto`
+resolves to `cuda` when an NVIDIA card is present, the shared CUDA 12 runtime and the GPU
+ONNX Runtime wheel provision, and ONNX Runtime lists the CUDA provider, otherwise to `cpu`
+with one warning naming the cause, and an explicit `cuda` with no usable CUDA refuses before
+a frame is read naming the missing library or driver. A GPU-selected run provisions the CUDA
+runtime before CTranslate2 loads a model or an OCR session opens, while `cpu` never
+downloads it. `job.json` carries both as `device` and `onscreen_device`.
 
 Where: `src/subsmith/pipeline/transcribe.py` (`resolve_device`),
-`src/subsmith/cli/run.py` (`_execute`, `_cpu_fallback_line`),
+`src/subsmith/onscreen/device.py` (`plan_ocr_device`, `ocr_fallback_warning`),
+`src/subsmith/cli/run.py` (`_execute`, `_cpu_fallback_line`, `build_onscreen`),
 `src/subsmith/cuda_runtime.py` (`prepare_cuda_runtime`)
 
 ## dialogue caption
@@ -284,10 +306,13 @@ Where: `src/subsmith/cli/progress.py` (`ProgressView`, `event_payload`, `spec_fo
 
 The backend that actually ran the on-screen models: `cpu` or `cuda` for the local ONNX
 engine, reported as `provider` on the stage's QA block. The job merges that block into
-`qa.json`, so a run states the provider it used.
+`qa.json`, so a run states the provider it used. It is `cuda` only when both the detection
+and recognition sessions registered the CUDA provider; a `cpu` device asks for the CPU
+provider only, an `auto` run that cannot register CUDA falls back to the CPU and warns once,
+and an explicit `cuda` request that cannot register CUDA refuses instead.
 
 Where: `src/subsmith/onscreen/engine.py` (`OcrEngine`), `src/subsmith/onscreen/run.py`
-(`OnscreenQa`)
+(`OnscreenQa`), `src/subsmith/onscreen/onnx_engine.py` (`OnnxOcrEngine`)
 
 ## fit
 
@@ -440,7 +465,8 @@ Where: `src/subsmith/paths.py` (`JobLock`, `JOB_ID`), `src/subsmith/pipeline/run
 ## job.json
 
 The job description a run reads with `run --job <file>`. The input path, job directory and
-target language are required; `context`, `model`, `device` and `overwrite` are optional.
+target language are required; `context`, `model`, `device`, `onscreen_device` and
+`overwrite` are optional.
 There is no required source language: a v0.2.0 file that still carries `source_lang`
 loads, the value is ignored, and it is not written back into the snapshot. A relative input
 path or job directory resolves against the directory holding the file, never the process
@@ -1119,9 +1145,15 @@ Where: `src/subsmith/pipeline/cues.py`, `src/subsmith/pipeline/output.py`
 The size class of an on-screen model, `mobile` or `server`. The variant comes from the repo
 name and the file set comes from the role: a recogniser installs an ONNX file with its YAML
 config, a detector installs the ONNX file only. The recogniser's crop cap follows the
-variant, because a server model is dynamic to a larger input.
+variant, because a server model is dynamic to a larger input. `models install` and `models
+status` take the server variant by default when an accelerator ONNX Runtime provider or an
+NVIDIA card is present and the language has one, the mobile variant otherwise, and
+`--server` or `--mobile` overrides that; a run resolves the same way from its
+`onscreen.device` plan, and a message that names a missing server recogniser names the
+`--server` install command.
 
-Where: `models.toml`, `src/subsmith/model_lock.py`, `src/subsmith/models.py`
+Where: `models.toml`, `src/subsmith/model_lock.py`, `src/subsmith/models.py`,
+`src/subsmith/models_cli.py`
 
 ## verbosity
 

@@ -38,6 +38,8 @@ from subsmith.languages.script import LATIN
 from subsmith.languages.tags import Tag
 from subsmith.models import ModelFiles, ModelInstall, ModelSpec
 from subsmith.onscreen import OnscreenStage
+from subsmith.onscreen.device import OcrDevicePlan
+from subsmith.onscreen.onnx_engine import CPU_PROVIDER, CUDA_PROVIDER, OcrDeviceError
 from subsmith.paths import JOB_ID, JobLock, app_paths
 from subsmith.pipeline.glossary import NominatedTerm
 from subsmith.pipeline.interpretation import SpeechRun
@@ -90,6 +92,7 @@ def write_home(
     engine: str = "off",
     name: str = "plex",
     location: str = "same_dir",
+    onscreen_device: str = "auto",
 ) -> Path:
     """A `--home` layout with a complete settings file; job directories go under its data."""
     home = tmp_path / "home"
@@ -100,6 +103,10 @@ def write_home(
         text = text.replace('format = "both"', f'format = "{format}"')
     if engine != "off":
         text = text.replace('engine = "off"', f'engine = "{engine}"')
+    if onscreen_device != "auto":
+        text = text.replace(
+            "[onscreen]\nengine =", f'[onscreen]\ndevice = "{onscreen_device}"\nengine ='
+        )
     if name != "plex":
         text = text.replace('name = "plex"', f'name = "{name}"')
     if location != "same_dir":
@@ -237,6 +244,29 @@ def frozen_progress(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(subsmith.cli.run, "Prelude", prelude)
     monkeypatch.setattr(subsmith.cli.run, "Progress", progress)
     monkeypatch.setattr(subsmith.cli.run, "ProgressView", view)
+
+
+@pytest.fixture(autouse=True)
+def no_card_device_plan(monkeypatch: pytest.MonkeyPatch) -> None:
+    """PR-009: a local-engine run here plans its on-screen device as a card-less host does.
+
+    `build_onscreen` calls `plan_ocr_device` when the settings file says `engine = "local"`,
+    and the real planner probes the host card and, where one is present, downloads the CUDA
+    runtime and ONNX Runtime wheels into the test's fresh tmp home. The default suite must
+    neither read the host's hardware nor reach the network, so every test in this module
+    plans against a host with no card, and provisioning or the runtime probe refuse. The
+    device-rule tests override this fixture through `patch_device_plan`.
+    """
+
+    def refuses() -> Any:
+        raise AssertionError("the default suite must not provision or probe ONNX Runtime")
+
+    patch_device_plan(
+        monkeypatch,
+        card_present=lambda: False,
+        provision=refuses,
+        runtime_providers=refuses,
+    )
 
 
 def run_cli(
@@ -1490,6 +1520,407 @@ def test_the_onscreen_stage_reads_the_detected_source_language_not_the_target(
     assert pairs == [("ko", "ko")]
     assert languages == ["ko"]
     assert "reading on-screen text" in stages_of(out)
+
+
+# --- OGC29: the on-screen device rule through the CLI ---------------------------------
+
+
+def patch_device_plan(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    card_present: Callable[[], Any],
+    provision: Callable[[], Any],
+    runtime_providers: Callable[[], Any],
+) -> None:
+    """Run the real device planner with the card, provisioning and runtime seams replaced."""
+    from subsmith.onscreen import device as device_module
+
+    real = device_module.plan_ocr_device
+
+    def planning(requested: str, paths: Any, **kwargs: Any) -> OcrDevicePlan:
+        return real(
+            requested,
+            paths,
+            card_present=card_present,
+            provision=provision,
+            runtime_providers=runtime_providers,
+            **kwargs,
+        )
+
+    monkeypatch.setattr(subsmith.cli.run, "plan_ocr_device", planning)
+
+
+def test_an_auto_onscreen_run_with_a_gpu_provisions_first_records_cuda_and_does_not_warn(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OGC29.2 / OGC29.5: provisioning and preload precede the OCR session; qa says cuda."""
+    home = write_home(tmp_path, engine="local")
+    video = write_video(tmp_path)
+    install = model_install(tmp_path)
+    events: list[str] = []
+    requested_server: list[object] = []
+    requested_device: list[object] = []
+    patch_device_plan(
+        monkeypatch,
+        card_present=lambda: True,
+        provision=lambda: events.append("provision"),
+        runtime_providers=lambda: (CPU_PROVIDER, CUDA_PROVIDER),
+    )
+
+    def resolving(pair: object, **kwargs: object) -> ModelInstall:
+        requested_server.append(kwargs.get("server"))
+        return install
+
+    def building(language: str, **kwargs: object) -> FakeEngine:
+        events.append("session")
+        requested_device.append(kwargs.get("device"))
+        return FakeEngine(provider="cuda")
+
+    monkeypatch.setattr(subsmith.cli.run, "resolve_for_pair", resolving)
+    monkeypatch.setattr(subsmith.cli.run.OnnxOcrEngine, "for_language", staticmethod(building))
+    monkeypatch.setattr(subsmith.cli.run, "FfmpegFrameSource", lambda path: FakeFrameSource())
+
+    code, out, err = run_cli(home, [str(video), "--source", "ko"], capsys, onscreen=None)
+
+    assert code == 0, err
+    assert events == ["provision", "session"]
+    assert requested_device == ["auto"]
+    assert requested_server == [True]
+    job_dir = next(path for path in (home / "data" / "jobs").iterdir() if path.is_dir())
+    report = json.loads((job_dir / "qa.json").read_text(encoding="utf-8"))
+    assert report["onscreen"]["provider"] == "cuda"
+    assert "on-screen text on the CPU" not in out + err
+
+
+def test_an_auto_onscreen_run_without_a_card_warns_once_and_reads_on_the_cpu(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OGC29.2: no card falls back to the CPU with one warning naming the cause."""
+    home = write_home(tmp_path, engine="local")
+    video = write_video(tmp_path)
+    install = model_install(tmp_path)
+    requested_server: list[object] = []
+    requested_device: list[object] = []
+
+    def refuses() -> Any:
+        raise AssertionError("no card must not provision or probe ONNX Runtime")
+
+    patch_device_plan(
+        monkeypatch,
+        card_present=lambda: False,
+        provision=refuses,
+        runtime_providers=refuses,
+    )
+
+    def resolving(pair: object, **kwargs: object) -> ModelInstall:
+        requested_server.append(kwargs.get("server"))
+        return install
+
+    def building(language: str, **kwargs: object) -> FakeEngine:
+        requested_device.append(kwargs.get("device"))
+        return FakeEngine(provider="cpu")
+
+    monkeypatch.setattr(subsmith.cli.run, "resolve_for_pair", resolving)
+    monkeypatch.setattr(subsmith.cli.run.OnnxOcrEngine, "for_language", staticmethod(building))
+    monkeypatch.setattr(subsmith.cli.run, "FfmpegFrameSource", lambda path: FakeFrameSource())
+
+    code, out, err = run_cli(home, [str(video), "--source", "ko"], capsys, onscreen=None)
+
+    assert code == 0, err
+    warnings = [line for line in (out + err).splitlines() if "on-screen text on the CPU" in line]
+    assert warnings == [
+        "subsmith-cli: warning: no usable CUDA runtime (no NVIDIA card was found); "
+        "reading on-screen text on the CPU"
+    ]
+    assert requested_server == [False]
+    assert requested_device == ["cpu"]
+    job_dir = next(path for path in (home / "data" / "jobs").iterdir() if path.is_dir())
+    report = json.loads((job_dir / "qa.json").read_text(encoding="utf-8"))
+    assert report["onscreen"]["provider"] == "cpu"
+    assert not (home / "data" / "runtime").exists()
+
+
+def test_an_auto_onscreen_run_whose_cuda_session_raises_warns_with_the_cause_and_runs_cpu(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OGC29.2 / OGC29.6: a CUDA session that raises continues on the CPU with one warned
+    cause and rebuilds the engine over the mobile recogniser, never the server files."""
+    home = write_home(tmp_path, engine="local")
+    video = write_video(tmp_path)
+    mobile = model_install(tmp_path)
+    server = ModelInstall(
+        replace(mobile.files, rec=replace(mobile.files.rec, variant="server")),
+    )
+    patch_device_plan(
+        monkeypatch,
+        card_present=lambda: True,
+        provision=lambda: None,
+        runtime_providers=lambda: (CPU_PROVIDER, CUDA_PROVIDER),
+    )
+    requests: list[tuple[object, str]] = []
+    devices: list[object] = []
+    variants: list[str] = []
+
+    def resolving(pair: object, **kwargs: object) -> ModelInstall:
+        requests.append((kwargs.get("server"), "server" if kwargs.get("server") else "mobile"))
+        return server if kwargs.get("server") else mobile
+
+    cause = "a CUDA session could not be opened: CUDA execution provider is not loadable"
+
+    class FallbackEngine:
+        def __init__(self, provider: str, fallback_reason: str | None) -> None:
+            self.provider = provider
+            self.fallback_reason = fallback_reason
+
+        def read(self, frame: object) -> tuple[()]:
+            return ()
+
+    def building(language: str, **kwargs: object) -> FallbackEngine:
+        devices.append(kwargs.get("device"))
+        files = kwargs.get("files")
+        variants.append(files.rec.variant)  # type: ignore[attr-defined]
+        first = len(devices) == 1
+        return FallbackEngine("cpu", cause if first else None)
+
+    monkeypatch.setattr(subsmith.cli.run, "resolve_for_pair", resolving)
+    monkeypatch.setattr(subsmith.cli.run.OnnxOcrEngine, "for_language", staticmethod(building))
+    monkeypatch.setattr(subsmith.cli.run, "FfmpegFrameSource", lambda path: FakeFrameSource())
+
+    code, out, err = run_cli(home, [str(video), "--source", "ko"], capsys, onscreen=None)
+
+    assert code == 0, err
+    warnings = [line for line in (out + err).splitlines() if "on-screen text on the CPU" in line]
+    assert warnings == [
+        "subsmith-cli: warning: no usable CUDA runtime "
+        f"({cause}); reading on-screen text on the CPU"
+    ]
+    assert requests == [(True, "server"), (False, "mobile")]
+    assert devices == ["auto", "cpu"]
+    assert variants == ["server", "mobile"]
+    job_dir = next(path for path in (home / "data" / "jobs").iterdir() if path.is_dir())
+    report = json.loads((job_dir / "qa.json").read_text(encoding="utf-8"))
+    assert report["onscreen"]["provider"] == "cpu"
+
+
+def test_a_multi_video_auto_run_warns_once_when_the_onscreen_engine_falls_back(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR-003 / OGC29.2: two videos in one no-card auto invocation print the warning once."""
+    home = write_home(tmp_path, engine="local")
+    first = write_video(tmp_path, "first.mkv")
+    second = write_video(tmp_path, "second.mkv")
+    install = model_install(tmp_path)
+
+    def refuses() -> Any:
+        raise AssertionError("no card must not provision or probe ONNX Runtime")
+
+    patch_device_plan(
+        monkeypatch,
+        card_present=lambda: False,
+        provision=refuses,
+        runtime_providers=refuses,
+    )
+    monkeypatch.setattr(subsmith.cli.run, "resolve_for_pair", lambda pair, **kw: install)
+    monkeypatch.setattr(
+        subsmith.cli.run.OnnxOcrEngine,
+        "for_language",
+        staticmethod(lambda *args, **kwargs: FakeEngine(provider="cpu")),
+    )
+    monkeypatch.setattr(subsmith.cli.run, "FfmpegFrameSource", lambda path: FakeFrameSource())
+
+    code, out, err = run_cli(
+        home, [str(first), str(second), "--source", "ko"], capsys, onscreen=None
+    )
+
+    assert code == 0, err
+    warnings = [line for line in (out + err).splitlines() if "on-screen text on the CPU" in line]
+    assert warnings == [
+        "subsmith-cli: warning: no usable CUDA runtime (no NVIDIA card was found); "
+        "reading on-screen text on the CPU"
+    ]
+    assert (first.parent / "first.en.srt").is_file()
+    assert (first.parent / "second.en.srt").is_file()
+
+
+def test_the_onscreen_cpu_device_fetches_nothing_and_builds_the_mobile_recogniser(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OGC29.3 / OGC29.6: cpu on a GPU machine probes nothing, warns nothing, uses mobile."""
+    home = write_home(tmp_path, engine="local", onscreen_device="cpu")
+    video = write_video(tmp_path)
+    install = model_install(tmp_path)
+    requested_server: list[object] = []
+    requested_device: list[object] = []
+
+    def refuses() -> Any:
+        raise AssertionError("cpu must not probe the card, provision or ask the runtime")
+
+    patch_device_plan(
+        monkeypatch,
+        card_present=refuses,
+        provision=refuses,
+        runtime_providers=refuses,
+    )
+
+    def resolving(pair: object, **kwargs: object) -> ModelInstall:
+        requested_server.append(kwargs.get("server"))
+        return install
+
+    def building(language: str, **kwargs: object) -> FakeEngine:
+        requested_device.append(kwargs.get("device"))
+        return FakeEngine(provider="cpu")
+
+    monkeypatch.setattr(subsmith.cli.run, "resolve_for_pair", resolving)
+    monkeypatch.setattr(subsmith.cli.run.OnnxOcrEngine, "for_language", staticmethod(building))
+    monkeypatch.setattr(subsmith.cli.run, "FfmpegFrameSource", lambda path: FakeFrameSource())
+
+    code, out, err = run_cli(home, [str(video), "--source", "ko"], capsys, onscreen=None)
+
+    assert code == 0, err
+    assert requested_server == [False]
+    assert requested_device == ["cpu"]
+    assert "on-screen text on the CPU" not in out + err
+    assert not (home / "data" / "runtime").exists()
+    job_dir = next(path for path in (home / "data" / "jobs").iterdir() if path.is_dir())
+    report = json.loads((job_dir / "qa.json").read_text(encoding="utf-8"))
+    assert report["onscreen"]["provider"] == "cpu"
+
+
+def test_explicit_cuda_without_cuda_refuses_before_a_frame_and_writes_no_deliverable(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OGC29.4: explicit cuda with no usable CUDA refuses before reading a frame."""
+    home = write_home(tmp_path, engine="local", onscreen_device="cuda")
+    video = write_video(tmp_path)
+
+    def refuses_provision() -> Any:
+        raise AssertionError("a machine with no card must refuse before provisioning")
+
+    patch_device_plan(
+        monkeypatch,
+        card_present=lambda: False,
+        provision=refuses_provision,
+        runtime_providers=lambda: (CUDA_PROVIDER,),
+    )
+
+    def no_frame_source(path: object) -> Any:
+        raise AssertionError("no frame source may be built before the refusal")
+
+    monkeypatch.setattr(subsmith.cli.run, "FfmpegFrameSource", no_frame_source)
+
+    code, _out, err = run_cli(home, [str(video), "--source", "ko"], capsys, onscreen=None)
+
+    assert code == 2
+    assert "no NVIDIA card or CUDA driver was found" in err
+    assert not (video.parent / "input.en.srt").exists()
+    assert not (video.parent / "input.en.ass").exists()
+    assert list((home / "data").rglob("qa.json")) == []
+
+
+def test_an_explicit_cuda_onscreen_session_refusal_names_the_driver_and_writes_no_deliverable(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OGC29.4: a CUDA session that cannot open refuses with no deliverable written."""
+    home = write_home(tmp_path, engine="local", onscreen_device="cuda")
+    video = write_video(tmp_path)
+    install = model_install(tmp_path)
+    patch_device_plan(
+        monkeypatch,
+        card_present=lambda: True,
+        provision=lambda: None,
+        runtime_providers=lambda: (CPU_PROVIDER, CUDA_PROVIDER),
+    )
+    monkeypatch.setattr(subsmith.cli.run, "resolve_for_pair", lambda pair, **kw: install)
+
+    def refusing(language: str, **kwargs: object) -> Any:
+        raise OcrDeviceError(
+            "cannot use the CUDA on-screen device: the NVIDIA driver reports no usable device"
+        )
+
+    monkeypatch.setattr(subsmith.cli.run.OnnxOcrEngine, "for_language", staticmethod(refusing))
+    monkeypatch.setattr(subsmith.cli.run, "FfmpegFrameSource", lambda path: FakeFrameSource())
+
+    code, _out, err = run_cli(home, [str(video), "--source", "ko"], capsys, onscreen=None)
+
+    assert code == 2
+    assert "NVIDIA driver" in err
+    assert not (video.parent / "input.en.srt").exists()
+    assert not (video.parent / "input.en.ass").exists()
+    assert list((home / "data").rglob("qa.json")) == []
+
+
+@pytest.mark.parametrize(
+    ("plan", "expected_server", "expected_device"),
+    [
+        pytest.param(OcrDevicePlan("auto", "cuda", provisioned=True), True, "auto", id="gpu"),
+        pytest.param(
+            OcrDevicePlan("cuda", "cuda", provisioned=True), True, "cuda", id="explicit-cuda"
+        ),
+        pytest.param(
+            OcrDevicePlan("auto", "cpu", fallback_reason="no NVIDIA card was found"),
+            False,
+            "cpu",
+            id="auto-fallback",
+        ),
+        pytest.param(OcrDevicePlan("cpu", "cpu"), False, "cpu", id="cpu"),
+    ],
+)
+def test_the_onscreen_recogniser_build_and_engine_device_follow_the_resolved_device(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    plan: OcrDevicePlan,
+    expected_server: bool,
+    expected_device: str,
+) -> None:
+    """OGC29.6: server build and auto engine only for a GPU run; mobile and cpu otherwise."""
+    import io
+
+    install = model_install(tmp_path)
+    monkeypatch.setattr(subsmith.cli.run, "plan_ocr_device", lambda requested, paths, **kw: plan)
+    servers: list[object] = []
+    devices: list[object] = []
+
+    def resolving(pair: object, **kwargs: object) -> ModelInstall:
+        servers.append(kwargs.get("server"))
+        return install
+
+    def building(language: str, **kwargs: object) -> FakeEngine:
+        devices.append(kwargs.get("device"))
+        return FakeEngine(provider="cuda" if expected_server else "cpu")
+
+    monkeypatch.setattr(subsmith.cli.run, "resolve_for_pair", resolving)
+    monkeypatch.setattr(subsmith.cli.run.OnnxOcrEngine, "for_language", staticmethod(building))
+    monkeypatch.setattr(subsmith.cli.run, "FfmpegFrameSource", lambda path: FakeFrameSource())
+    job = JobConfig(
+        input_path=tmp_path / "clip.mkv",
+        job_dir=tmp_path / "job",
+        target_lang="en",
+        onscreen_device=plan.requested,
+    )
+    stage = subsmith.cli.run.build_onscreen(
+        job, app_paths(home=str(tmp_path / "home")), stream=io.StringIO()
+    )
+    assert stage.ocr_for is not None
+    stage.ocr_for(REGISTRY.profile("en"))
+
+    assert servers == [expected_server]
+    assert devices == [expected_device]
+
+
+def test_the_job_snapshot_records_the_onscreen_device_beside_the_transcribe_device(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """OGC29.1: job.json carries onscreen.device beside the transcription device."""
+    home = write_home(tmp_path, engine="off", onscreen_device="cpu")
+    video = write_video(tmp_path)
+
+    code, _out, err = run_cli(home, [str(video), "--source", "ko"], capsys)
+
+    assert code == 0, err
+    job_dir = next(path for path in (home / "data" / "jobs").iterdir() if path.is_dir())
+    snapshot = json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
+    assert snapshot["device"] == "cpu"
+    assert snapshot["onscreen_device"] == "cpu"
 
 
 def test_the_job_snapshot_records_the_resolved_job(
