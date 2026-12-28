@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from subsmith.languages.profile import LanguageProfile
+from subsmith.pipeline import timing
 from subsmith.pipeline.audit import AuditRejected, AuditUnavailable
 from subsmith.pipeline.glossary import MAX_TERMS, GlossaryError, NominatedTerm, NominatorError
 from subsmith.pipeline.labelling import (
@@ -205,7 +206,8 @@ def _complete(
 ) -> str:
     """One chat request, naming the kind of call on a refusal the client classified."""
     try:
-        return client.complete(messages, response_format=JSON_OBJECT)
+        with timing.timed(f"gateway_{call}"):
+            return client.complete(messages, response_format=JSON_OBJECT)
     except ProviderRefusal as refusal:
         raise ProviderRefusal(str(refusal), call=call) from refusal
 

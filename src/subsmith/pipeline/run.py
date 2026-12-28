@@ -40,6 +40,7 @@ from subsmith.languages.profiles import REGISTRY
 from subsmith.languages.script import LATIN
 from subsmith.onscreen.run import OnscreenResult, OnscreenStage, resolve_engine, run_onscreen
 from subsmith.paths import JobLock, JobLockedError
+from subsmith.pipeline import timing
 from subsmith.pipeline.ass import write_ass
 from subsmith.pipeline.audit import (
     AUDIT_MEANING,
@@ -677,14 +678,15 @@ def _head(
                 resumed = True
     if not resumed:
         first_progress, first_phase = _transcribe_callbacks(on_progress, PASS_ONE)
-        first_pass = tuple(
-            transcriber.transcribe(
-                ingested.audio.path,
-                pass_index=PASS_ONE,
-                on_progress=first_progress,
-                on_phase=first_phase,
+        with timing.timed("whisper_pass1"):
+            first_pass = tuple(
+                transcriber.transcribe(
+                    ingested.audio.path,
+                    pass_index=PASS_ONE,
+                    on_progress=first_progress,
+                    on_phase=first_phase,
+                )
             )
-        )
         if not first_pass:
             raise EmptyTranscriptError(
                 f"no speech was recognized in {job.input_path}; the file is silent or carries"
@@ -725,7 +727,8 @@ def _head(
         nominated: Sequence[NominatedTerm] = ()
         if nominator is not None and _needs_translation(first_routing.kept, targets, shipped):
             try:
-                nominated = tuple(nominator.nominate(translatable, context=job.context))
+                with timing.timed("glossary_nominate"):
+                    nominated = tuple(nominator.nominate(translatable, context=job.context))
             except NominatorError as error:
                 warnings.append(str(error))
         glossary_warning = "; ".join(warnings)
@@ -747,16 +750,17 @@ def _head(
         def _window_hotwords(start_ms: int, end_ms: int) -> tuple[str, ...]:
             return glossary.hotwords_for_window(start_ms, end_ms, labelled_first)
 
-        second_pass = tuple(
-            transcriber.transcribe(
-                ingested.audio.path,
-                hotwords=hotwords,
-                window_hotwords=_window_hotwords,
-                pass_index=PASS_TWO,
-                on_progress=second_progress,
-                on_phase=second_phase,
+        with timing.timed("whisper_pass2"):
+            second_pass = tuple(
+                transcriber.transcribe(
+                    ingested.audio.path,
+                    hotwords=hotwords,
+                    window_hotwords=_window_hotwords,
+                    pass_index=PASS_TWO,
+                    on_progress=second_progress,
+                    on_phase=second_phase,
+                )
             )
-        )
         segments, disagreements = merge_passes(
             labelled_first, second_pass, hotwords=glossary.hotwords
         )
@@ -791,7 +795,8 @@ def _head(
     repairs: list[RepairOutcome] = []
     if localizer is not None and routing.kept:
         try:
-            flagged = list(localizer.check(routing.kept, context=job.context))
+            with timing.timed("localizer_check"):
+                flagged = list(localizer.check(routing.kept, context=job.context))
         except LocalizationError:
             flagged = []
     if flagged and repairer_engine is not None:
@@ -808,14 +813,15 @@ def _head(
             latest_outcome: RepairOutcome | None = None
             accepted = False
             for _attempt in range(REPAIR_RETRY_LIMIT):
-                new_segment, outcome = repair_flagged(
-                    base,
-                    flag=current_flag,
-                    repairer=repairer_engine,
-                    picker=picker,
-                    context=job.context,
-                    hotwords=hotwords,
-                )
+                with timing.timed("repair_attempt"):
+                    new_segment, outcome = repair_flagged(
+                        base,
+                        flag=current_flag,
+                        repairer=repairer_engine,
+                        picker=picker,
+                        context=job.context,
+                        hotwords=hotwords,
+                    )
                 if outcome is None:
                     break
                 latest = new_segment
@@ -824,7 +830,8 @@ def _head(
                     accepted = True
                     break
                 try:
-                    recheck = localizer.check([new_segment], context=job.context)
+                    with timing.timed("localizer_recheck"):
+                        recheck = localizer.check([new_segment], context=job.context)
                 except LocalizationError:
                     accepted = True
                     break
@@ -865,7 +872,8 @@ def _head(
         if candidates:
             language_auditor = FasterWhisperLanguageAuditor(transcriber, candidates)
     if language_auditor is not None and routing.kept:
-        language_flags, replacements = audit_language(routing.kept, language_auditor)
+        with timing.timed("audit_language"):
+            language_flags, replacements = audit_language(routing.kept, language_auditor)
         audit_flags.extend(language_flags)
         if replacements:
             replaced = {segment.id: segment for segment in replacements}
@@ -891,16 +899,17 @@ def _head(
         ocr = onscreen.ocr
         if ocr is None and onscreen.ocr_for is not None and onscreen.engine != EngineName.OFF:
             ocr = onscreen.ocr_for(reference)
-        onscreen_result = run_onscreen(
-            ingested.probe,
-            routing.kept,
-            job_dir,
-            profile=reference,
-            engine=onscreen.engine,
-            ocr=ocr,
-            frames=onscreen.frames,
-            on_progress=_progress_callback(on_progress, "onscreen"),
-        )
+        with timing.timed("onscreen"):
+            onscreen_result = run_onscreen(
+                ingested.probe,
+                routing.kept,
+                job_dir,
+                profile=reference,
+                engine=onscreen.engine,
+                ocr=ocr,
+                frames=onscreen.frames,
+                on_progress=_progress_callback(on_progress, "onscreen"),
+            )
         report("onscreen")
 
     return _Head(
@@ -986,15 +995,16 @@ def _tail(
         )
         if loaded_translation is None:
             reuse = False
-            translated = translate_segments(
-                to_translate,
-                translator,
-                target_lang=target_tag,
-                output_path=work_dir / TRANSLATED_FILENAME,
-                context=job.context,
-                glossary=head.glossary.pairs,
-                on_progress=_progress_callback(on_progress, "translate", target_tag),
-            )
+            with timing.timed("translate_chunks"):
+                translated = translate_segments(
+                    to_translate,
+                    translator,
+                    target_lang=target_tag,
+                    output_path=work_dir / TRANSLATED_FILENAME,
+                    context=job.context,
+                    glossary=head.glossary.pairs,
+                    on_progress=_progress_callback(on_progress, "translate", target_tag),
+                )
             report("translate")
             entries.update(translated.entries)
             translation = TranslationResult(
@@ -1034,12 +1044,13 @@ def _tail(
     text_flags: tuple[AuditFlag, ...] = ()
     retranslate: tuple[tuple[int, str], ...] = ()
     if to_translate:
-        text_flags, retranslate = audit_text(
-            to_translate,
-            translation.translations,
-            reviewer=reviewer,
-            context=job.context,
-        )
+        with timing.timed("audit_text"):
+            text_flags, retranslate = audit_text(
+                to_translate,
+                translation.translations,
+                reviewer=reviewer,
+                context=job.context,
+            )
     audit_flags.extend(text_flags)
     changed_text = False
     if retranslate and translator is not None:
@@ -1062,16 +1073,17 @@ def _tail(
             # AUDIT_RETRY_LIMIT tries; a line still flagged afterwards is left unfixed so
             # the rescue tool is offered it.
             for _attempt in range(AUDIT_RETRY_LIMIT):
-                replacement = retranslate_line(
-                    segment,
-                    translator,
-                    target_lang=target_tag,
-                    current=current,
-                    feedback=feedback,
-                    context=job.context,
-                    glossary=head.glossary.pairs,
-                    previous_lines=previous,
-                )
+                with timing.timed("retranslate_line"):
+                    replacement = retranslate_line(
+                        segment,
+                        translator,
+                        target_lang=target_tag,
+                        current=current,
+                        feedback=feedback,
+                        context=job.context,
+                        glossary=head.glossary.pairs,
+                        previous_lines=previous,
+                    )
                 if replacement is None:
                     break
                 current = replacement
@@ -1091,17 +1103,18 @@ def _tail(
                     fixed = True
                     break
                 try:
-                    recheck = reviewer.review(
-                        [
-                            OutputLine(
-                                line_id=line_id,
-                                language=(segment.language or "").strip().lower(),
-                                source=segment.text,
-                                text=replacement,
-                            )
-                        ],
-                        context=job.context,
-                    )
+                    with timing.timed("audit_recheck"):
+                        recheck = reviewer.review(
+                            [
+                                OutputLine(
+                                    line_id=line_id,
+                                    language=(segment.language or "").strip().lower(),
+                                    source=segment.text,
+                                    text=replacement,
+                                )
+                            ],
+                            context=job.context,
+                        )
                 except Exception:
                     fixed = True
                     break
@@ -1132,9 +1145,10 @@ def _tail(
             )
         pending = rescuable(audit_flags)
         if tools is not None and pending:
-            accepted, outcomes = rescue_lines(
-                kept, translation.translations, pending, tools=tools, model=rescue_model
-            )
+            with timing.timed("rescue_loop"):
+                accepted, outcomes = rescue_lines(
+                    kept, translation.translations, pending, tools=tools, model=rescue_model
+                )
             if accepted:
                 for line_id, text in accepted.items():
                     entries[line_id] = TranslationEntry(
@@ -1162,13 +1176,14 @@ def _tail(
     fitted: FitResult | None = load_cues(work_dir, fingerprint=fingerprint) if reuse else None
     ran_fit = fitted is None
     if fitted is None:
-        fitted = fit_cues(
-            kept,
-            translation.translations,
-            policy,
-            condenser=condenser,
-            glossary=fit_glossary,
-        )
+        with timing.timed("fit"):
+            fitted = fit_cues(
+                kept,
+                translation.translations,
+                policy,
+                condenser=condenser,
+                glossary=fit_glossary,
+            )
     # The fit artifact is committed before its completion event: a caller's stage
     # callback may stop the run on a pending interrupt, and the finished cues must
     # survive that stop for the next run to resume from.
@@ -1352,6 +1367,7 @@ def run_targets(
         )
     profile_map = _profiles(profiles, target_list)
     job.job_dir.mkdir(parents=True, exist_ok=True)
+    timing.reset()
     try:
         with JobLock(job.job_dir):
             head = _head(
@@ -1410,6 +1426,7 @@ def run_targets(
                     on_target(result)
                 if checkpoint is not None:
                     checkpoint()
+            timing.write(job.job_dir)
             return RunSet(
                 job=head.job,
                 probe=head.probe,
@@ -1475,6 +1492,7 @@ def run_job(
     profile_map.setdefault(str(reference.tag), reference)
     resolved_cue = resolved_target.cue if cue is None else cue
     job.job_dir.mkdir(parents=True, exist_ok=True)
+    timing.reset()
     try:
         with JobLock(job.job_dir):
             head = _head(
@@ -1504,7 +1522,7 @@ def run_job(
                 targets=(str(resolved_target.tag),),
                 shipped=head.shipped,
             )
-            return _tail(
+            result = _tail(
                 head,
                 job=job,
                 routing=routing,
@@ -1520,6 +1538,8 @@ def run_job(
                 rescue_tools=rescue_tools,
                 on_progress=on_progress,
             )
+            timing.write(job.job_dir)
+            return result
     except JobLockedError as error:
         raise JobHeldError(str(error)) from error
 

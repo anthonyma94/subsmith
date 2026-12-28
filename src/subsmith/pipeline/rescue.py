@@ -16,6 +16,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from subsmith.pipeline import timing
 from subsmith.pipeline.audit import (
     AUDIT_MEANING,
     AUDIT_UNCOVERED,
@@ -207,14 +208,16 @@ def rescue_lines(
                 observations=tuple(observations),
             )
             try:
-                action = model.act(request)
+                with timing.timed("rescue_model_act"):
+                    action = model.act(request)
             except Exception:
                 break
             if action.kind == ACTION_GIVE_UP:
                 break
             if action.kind == ACTION_LISTEN:
                 try:
-                    heard = tools.listen(segment, language=action.language or "")
+                    with timing.timed("rescue_listen"):
+                        heard = tools.listen(segment, language=action.language or "")
                 except Exception:
                     heard = None
                 observations.append((ACTION_LISTEN, heard.strip() if heard else "no speech"))
@@ -222,7 +225,8 @@ def rescue_lines(
             if action.kind == ACTION_TRANSLATE:
                 candidate = action.text.strip() or current
                 try:
-                    translated = tools.translate(segment, candidate)
+                    with timing.timed("rescue_translate"):
+                        translated = tools.translate(segment, candidate)
                 except Exception:
                     translated = None
                 observations.append(

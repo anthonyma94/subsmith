@@ -20,6 +20,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
+from subsmith.pipeline import timing
 from subsmith.pipeline.interpretation import DETECTION_WINDOW_MS, SpeechRun
 from subsmith.pipeline.protocols import (
     PHASE_DOWNLOADING,
@@ -401,7 +402,8 @@ class FasterWhisperRepairer:
             }
             if hint:
                 options["hotwords"] = hint
-            raw_segments, _info = model.transcribe(samples[start:stop], **options)
+            with timing.timed("repair_decode"):
+                raw_segments, _info = model.transcribe(samples[start:stop], **options)
             pieces = []
             for raw in raw_segments:
                 built = transcriber._segment(raw, pass_index=segment.pass_index, id=0, offset_ms=ws)
@@ -527,7 +529,8 @@ class FasterWhisperLanguageAuditor:
             "vad_filter": False,
         }
         try:
-            raws, _info = model.transcribe(piece, **options)
+            with timing.timed("audit_decode"):
+                raws, _info = model.transcribe(piece, **options)
             raws = list(raws)
         except Exception:
             return None
@@ -863,7 +866,8 @@ class FasterWhisperTranscriber:
             else:
                 window_terms = terms
             hint = _bounded_hotwords(model, window_terms)
-            language = self._window_language(model, samples, win_start, win_end)
+            with timing.timed("whisper_window_language"):
+                language = self._window_language(model, samples, win_start, win_end)
             start = round(win_start * SAMPLE_RATE_HZ / _MILLI)
             stop = round(win_end * SAMPLE_RATE_HZ / _MILLI)
             piece = samples[start:stop]
@@ -880,7 +884,8 @@ class FasterWhisperTranscriber:
                 "hotwords": hint,
                 "vad_filter": False,
             }
-            raw_segments, _info = model.transcribe(piece, **options)
+            with timing.timed("whisper_window_decode"):
+                raw_segments, _info = model.transcribe(piece, **options)
             for raw in raw_segments:
                 segment = self._segment(raw, pass_index=pass_index, id=0, offset_ms=win_start)
                 if segment is None:
@@ -889,22 +894,24 @@ class FasterWhisperTranscriber:
                 # language, confidently, is read again in that language. A low-confidence
                 # answer alone never cuts or rewrites anything.
                 if language is not None:
-                    own, confidence = self._detect_clip_language(
-                        model, samples, segment.start_ms, segment.end_ms
-                    )
+                    with timing.timed("whisper_line_language"):
+                        own, confidence = self._detect_clip_language(
+                            model, samples, segment.start_ms, segment.end_ms
+                        )
                     if (
                         own is not None
                         and own != language
                         and confidence >= LINE_LANGUAGE_MIN_CONFIDENCE
                     ):
-                        reread = self._reread_slice(
-                            model,
-                            samples,
-                            segment.start_ms,
-                            segment.end_ms,
-                            own,
-                            hotwords=hint,
-                        )
+                        with timing.timed("whisper_line_reread"):
+                            reread = self._reread_slice(
+                                model,
+                                samples,
+                                segment.start_ms,
+                                segment.end_ms,
+                                own,
+                                hotwords=hint,
+                            )
                         if reread:
                             for raw_again in reread:
                                 replaced = self._segment(

@@ -2060,3 +2060,41 @@ def test_a_localizer_flag_the_repair_never_changes_is_offered_to_rescue(
     ]
     assert result.srt_path is not None
     assert "Rescued wording." in result.srt_path.read_text(encoding="utf-8")
+
+
+def test_timing_is_written_only_when_switched_on(
+    source: Path, tmp_path: Path, monkeypatch: Any
+) -> None:
+    off_dir = tmp_path / "off"
+    off_dir.mkdir()
+    off_source = off_dir / source.name
+    off_source.write_bytes(source.read_bytes())
+    job = make_job(off_source, off_dir)
+    run_job(
+        job,
+        transcriber=FakeTranscriber(),
+        translator=FakeTranslator(),
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+    )
+    assert not (job.job_dir / "timing.json").exists()
+
+    monkeypatch.setenv("SUBSMITH_TIMING", "1")
+    on_dir = tmp_path / "on"
+    on_dir.mkdir()
+    on_source = on_dir / source.name
+    on_source.write_bytes(source.read_bytes())
+    job_on = make_job(on_source, on_dir)
+    run_job(
+        job_on,
+        transcriber=FakeTranscriber(),
+        translator=FakeTranslator(),
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+    )
+    timing = read_json(job_on.job_dir / "timing.json")
+    assert timing["whisper_pass1"]["calls"] == 1
+    assert timing["whisper_pass2"]["calls"] == 1
+    assert timing["translate_chunks"]["calls"] >= 1
+    assert timing["fit"]["calls"] == 1
+    assert timing["whisper_pass1"]["total_s"] >= 0
