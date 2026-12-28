@@ -563,6 +563,80 @@ def test_a_refusal_names_the_call_it_came_from() -> None:
     assert refusal.value.call == "label"
 
 
+# --- the meaning picker: one choice among the original and candidates ------------------
+
+
+def picker_candidates() -> tuple[Any, ...]:
+    from subsmith.pipeline.repair import RepairCandidate
+
+    segment = GOLDEN_SEGMENTS[1]
+    return (
+        RepairCandidate(
+            text=segment.text,
+            language="ko",
+            start_ms=segment.start_ms,
+            end_ms=segment.end_ms,
+            words=segment.words,
+            origin="original",
+        ),
+        RepairCandidate(
+            text="무슨 일이 있어요?",
+            language="ko",
+            start_ms=segment.start_ms,
+            end_ms=segment.end_ms,
+            origin="back",
+        ),
+        RepairCandidate(
+            text="무슨 일 있어서 그래요?",
+            language="ko",
+            start_ms=segment.start_ms,
+            end_ms=segment.end_ms,
+            origin="forward",
+        ),
+    )
+
+
+def test_the_meaning_picker_chooses_by_meaning_among_the_original_and_candidates() -> None:
+    from subsmith.pipeline.openai_client import OpenAIMeaningPicker
+
+    client = ScriptedChatClient(['{"choice": "C", "reason": "names the person the context gives"}'])
+    picker = OpenAIMeaningPicker(client=client)
+    segment = GOLDEN_SEGMENTS[1]
+
+    chosen = picker.pick(
+        segment,
+        picker_candidates(),
+        context="two friends meet at a cafe",
+        hotwords=("TWICE", "Jihyo"),
+    )
+
+    assert chosen == 2
+    assert client.calls[0]["response_format"] == JSON_OBJECT
+    assert "BY MEANING" in client.system_prompts[0]
+    assert "two friends meet at a cafe" in client.system_prompts[0]
+    payload = client.user_payloads[0]
+    assert "Hotwords: TWICE, Jihyo" in payload
+    assert "Line at 3.4-4.9 s" in payload
+    for letter, candidate in zip("ABC", picker_candidates(), strict=True):
+        assert f"{letter}: ko ({candidate.origin}): {candidate.text}" in payload
+
+
+def test_a_meaning_picker_answer_outside_the_candidates_returns_none() -> None:
+    from subsmith.pipeline.openai_client import OpenAIMeaningPicker
+
+    segment = GOLDEN_SEGMENTS[1]
+    for reply in ('{"choice": "D"}', "not json", '{"choice": 1}', '{"choice": "AB"}'):
+        picker = OpenAIMeaningPicker(client=ScriptedChatClient([reply]))
+        assert picker.pick(segment, picker_candidates()) is None
+
+    down = OpenAIMeaningPicker(client=ScriptedChatClient([RequestFailed("gateway down")]))
+    assert down.pick(segment, picker_candidates()) is None
+
+    single = ScriptedChatClient([json_reply({})])
+    assert OpenAIMeaningPicker(client=single).pick(segment, picker_candidates()[:1]) is None
+    assert single.calls == []
+
+
 # --- the language labeller: one validated label per decoded line ---------------------
 
 
@@ -781,3 +855,73 @@ def test_a_rescue_model_transport_failure_is_unavailable() -> None:
     model = OpenAIRescueModel(client=ScriptedChatClient([RequestFailed("gateway down")]))
     with pytest.raises(RescueUnavailable, match="gateway down"):
         model.act(rescue_request())
+
+
+# --- every gateway call kind leaves its own timing span --------------------------------
+
+
+def test_every_gateway_call_kind_is_timed_and_written_to_timing_json(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    from subsmith.pipeline import timing
+    from subsmith.pipeline.audit import OutputLine
+    from subsmith.pipeline.openai_client import (
+        OpenAILineLocalizer,
+        OpenAIMeaningPicker,
+        OpenAIOutputReviewer,
+        OpenAIRescueModel,
+    )
+    from subsmith.pipeline.types import Segment, Word
+
+    line = Segment(
+        id=1,
+        start_ms=0,
+        end_ms=1_000,
+        text="안녕",
+        words=(Word(text="안녕", start_ms=0, end_ms=1_000),),
+        language="ko",
+    )
+    monkeypatch.setenv(timing.ENV_VAR, "1")
+    timing.reset()
+    try:
+        OpenAITranslator(
+            client=ScriptedChatClient([json_reply(GOLDEN_TRANSLATIONS)]),
+            target=en(),
+            sources={"ko": ko()},
+        ).translate(request())
+        OpenAILanguageLabeller(
+            client=ScriptedChatClient([json_reply({1: "ko"})]), allowed=("ko",)
+        ).label((line,))
+        OpenAITermNominator(client=ScriptedChatClient([json.dumps({"terms": []})])).nominate(
+            (line,)
+        )
+        OpenAIMeaningPicker(client=ScriptedChatClient(['{"choice": "A"}'])).pick(
+            line,
+            picker_candidates()[:2],
+        )
+        OpenAILineLocalizer(client=ScriptedChatClient([json.dumps({"flagged": []})])).check((line,))
+        OpenAIOutputReviewer(client=ScriptedChatClient([json.dumps({"flagged": []})])).review(
+            (OutputLine(line_id=1, language="ko", source="안녕", text="Hello"),),
+        )
+        action = OpenAIRescueModel(client=ScriptedChatClient(['{"action": "give_up"}'])).act(
+            rescue_request()
+        )
+        path = timing.write(tmp_path)
+        assert path is not None
+        recorded = json.loads(path.read_text(encoding="utf-8"))
+    finally:
+        timing.reset()
+
+    assert action.kind == "give_up"
+    assert set(recorded) == {
+        "gateway_glossary",
+        "gateway_label",
+        "gateway_localize",
+        "gateway_pick",
+        "gateway_rescue",
+        "gateway_review",
+        "gateway_translate",
+    }
+    for entry in recorded.values():
+        assert entry["calls"] == 1
+        assert 0 <= entry["max_s"] <= entry["total_s"]

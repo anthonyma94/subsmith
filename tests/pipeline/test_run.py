@@ -12,7 +12,7 @@ ffmpeg nor a model.
 import json
 import os
 import wave
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -2344,6 +2344,92 @@ def test_without_a_repairer_a_localizer_flag_becomes_an_unfixed_meaning_flag_for
     assert "Rescued wording." in result.srt_path.read_text(encoding="utf-8")
 
 
+class AlternatingRepairer:
+    """Answers each repair attempt with its own candidate list, recording every ask."""
+
+    def __init__(self, rounds: Sequence[tuple[Any, ...]]) -> None:
+        self._rounds = list(rounds)
+        self.calls: list[dict[str, Any]] = []
+
+    def candidates(self, segment: Any, *, hotwords: Any = (), flag: Any = None) -> Any:
+        self.calls.append({"segment": segment, "hotwords": tuple(hotwords), "flag": flag})
+        return self._rounds[min(len(self.calls) - 1, len(self._rounds) - 1)]
+
+
+def test_a_line_still_flagged_after_three_tries_keeps_its_latest_text_and_stays_unfixed(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path)
+    localizer = FakeLocalizer(
+        script=[{2: "wrong"}, {2: "still wrong 1"}, {2: "still wrong 2"}, {2: "still wrong 3"}]
+    )
+    repairer = AlternatingRepairer(
+        tuple(
+            repair_candidates(text) for text in ("first repair", "second repair", "latest repair")
+        )
+    )
+    rescue_model = FakeRescueModel()
+
+    result = run_job(
+        job,
+        transcriber=FakeTranscriber(),
+        translator=FakeTranslator(),
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+        localizer=localizer,
+        picker=RecordingPicker(1),
+        repairer=repairer,
+        rescue_model=rescue_model,
+        rescue_tools=FakeRescueTools(),
+    )
+
+    assert len(localizer.calls) == 4
+    assert len(repairer.calls) == 3
+    # The unfixed meaning flag is offered to rescue with the last reason; rescue gives up.
+    assert len(rescue_model.requests) == 1
+    assert rescue_model.requests[0].reason == "still wrong 3"
+    qa = read_json(result.qa_path)
+    assert qa["flagged"] == [
+        {"id": 2, "reason": "wrong", "term": "", "rendering": "", "repair": "back"}
+    ]
+    assert qa["audit"] == [{"id": 2, "kind": "meaning", "reason": "still wrong 3", "fix": ""}]
+    assert result.srt_path is not None
+    assert "latest repair" in result.srt_path.read_text(encoding="utf-8")
+
+
+def test_a_flag_the_repair_cannot_change_stays_unfixed_when_rescue_gives_up(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path)
+    localizer = FakeLocalizer({2: "mis-heard name"})
+    repairer = RecordingRepairer(repair_candidates())
+    rescue_model = FakeRescueModel()
+
+    result = run_job(
+        job,
+        transcriber=FakeTranscriber(),
+        translator=FakeTranslator(GOLDEN_TRANSLATIONS),
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+        localizer=localizer,
+        picker=None,
+        repairer=repairer,
+        rescue_model=rescue_model,
+        rescue_tools=FakeRescueTools(),
+    )
+
+    assert len(repairer.calls) == 1
+    assert len(rescue_model.requests) == 1
+    assert rescue_model.requests[0].reason == "mis-heard name"
+    qa = read_json(result.qa_path)
+    assert qa["flagged"] == [
+        {"id": 2, "reason": "mis-heard name", "term": "", "rendering": "", "repair": ""}
+    ]
+    assert qa["audit"] == [{"id": 2, "kind": "meaning", "reason": "mis-heard name", "fix": ""}]
+    assert result.srt_path is not None
+    assert "Is something going on?" in result.srt_path.read_text(encoding="utf-8")
+
+
 def test_a_same_language_target_offers_its_unfixed_flag_to_rescue(
     source: Path, tmp_path: Path
 ) -> None:
@@ -2528,39 +2614,106 @@ def test_a_coverage_flag_raised_after_fit_is_offered_to_rescue_and_refitted(
     assert "Rescued wording." in result.srt_path.read_text(encoding="utf-8")
 
 
+class StaticChatClient:
+    """A `ChatClient` that answers every request with one canned reply."""
+
+    def __init__(self, reply: str) -> None:
+        self.reply = reply
+        self.requests = 0
+
+    def complete(
+        self,
+        messages: Sequence[Mapping[str, str]],
+        *,
+        response_format: Mapping[str, str] | None = None,
+        temperature: float = 0.0,
+    ) -> str:
+        self.requests += 1
+        return self.reply
+
+
 def test_timing_is_written_only_when_switched_on(
     source: Path, tmp_path: Path, monkeypatch: Any
 ) -> None:
-    off_dir = tmp_path / "off"
-    off_dir.mkdir()
-    off_source = off_dir / source.name
-    off_source.write_bytes(source.read_bytes())
-    job = make_job(off_source, off_dir)
-    run_job(
+    from subsmith.pipeline.openai_client import OpenAITranslator
+
+    pair = load_pair("ko", "en")
+    reply = json.dumps(
+        {str(key): value for key, value in GOLDEN_TRANSLATIONS.items()}, ensure_ascii=False
+    )
+
+    def translated_run(directory: Path) -> RunResult:
+        directory.mkdir()
+        input_path = directory / source.name
+        input_path.write_bytes(source.read_bytes())
+        return run_job(
+            make_job(input_path, directory),
+            transcriber=FakeTranscriber(),
+            translator=OpenAITranslator(StaticChatClient(reply), pair.target, {"ko": pair.source}),
+            pair=pair,
+            runner=FakeMediaRunner(),
+        )
+
+    monkeypatch.delenv("SUBSMITH_TIMING", raising=False)
+    off = translated_run(tmp_path / "off")
+    assert not (off.job.job_dir / "timing.json").exists()
+
+    monkeypatch.setenv("SUBSMITH_TIMING", "1")
+    on = translated_run(tmp_path / "on")
+    recorded = read_json(on.job.job_dir / "timing.json")
+    assert recorded["whisper_pass1"]["calls"] == 1
+    assert recorded["whisper_pass2"]["calls"] == 1
+    assert recorded["translate_chunks"]["calls"] >= 1
+    assert recorded["gateway_translate"]["calls"] == 1
+    assert recorded["fit"]["calls"] == 1
+    for span in (
+        "whisper_pass1",
+        "whisper_pass2",
+        "translate_chunks",
+        "gateway_translate",
+        "fit",
+    ):
+        entry = recorded[span]
+        assert set(entry) == {"calls", "total_s", "max_s"}
+        assert 0 <= entry["max_s"] <= entry["total_s"]
+    # Timing records wall times only: the subtitle and its report match an untimed run.
+    assert off.srt_path is not None and on.srt_path is not None
+    assert off.srt_path.read_text(encoding="utf-8") == on.srt_path.read_text(encoding="utf-8")
+    assert read_json(off.qa_path) == read_json(on.qa_path)
+
+
+def test_timing_records_every_named_phase_with_its_longest_call(
+    source: Path, tmp_path: Path, monkeypatch: Any
+) -> None:
+    from subsmith.pipeline.rescue import RescueAction
+
+    monkeypatch.setenv("SUBSMITH_TIMING", "1")
+    job = make_job(source, tmp_path)
+    result = run_job(
         job,
         transcriber=FakeTranscriber(),
         translator=FakeTranslator(),
         pair=load_pair("ko", "en"),
         runner=FakeMediaRunner(),
+        localizer=FakeLocalizer({2: "mis-heard name"}),
+        language_auditor=FakeLanguageAuditor(),
+        reviewer=FakeReviewer(),
+        onscreen=onscreen_stage(),
+        rescue_model=FakeRescueModel([RescueAction(kind="accept", text="Rescued wording.")]),
+        rescue_tools=FakeRescueTools(),
     )
-    assert not (job.job_dir / "timing.json").exists()
-
-    monkeypatch.setenv("SUBSMITH_TIMING", "1")
-    on_dir = tmp_path / "on"
-    on_dir.mkdir()
-    on_source = on_dir / source.name
-    on_source.write_bytes(source.read_bytes())
-    job_on = make_job(on_source, on_dir)
-    run_job(
-        job_on,
-        transcriber=FakeTranscriber(),
-        translator=FakeTranslator(),
-        pair=load_pair("ko", "en"),
-        runner=FakeMediaRunner(),
+    recorded = read_json(result.job.job_dir / "timing.json")
+    phases = (
+        "whisper_pass1",
+        "whisper_pass2",
+        "audit_language",
+        "onscreen",
+        "translate_chunks",
+        "audit_text",
+        "rescue_loop",
     )
-    timing = read_json(job_on.job_dir / "timing.json")
-    assert timing["whisper_pass1"]["calls"] == 1
-    assert timing["whisper_pass2"]["calls"] == 1
-    assert timing["translate_chunks"]["calls"] >= 1
-    assert timing["fit"]["calls"] == 1
-    assert timing["whisper_pass1"]["total_s"] >= 0
+    for phase in phases:
+        entry = recorded[phase]
+        assert set(entry) == {"calls", "total_s", "max_s"}
+        assert entry["calls"] >= 1
+        assert 0 <= entry["max_s"] <= entry["total_s"]
