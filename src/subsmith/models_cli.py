@@ -15,7 +15,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from subsmith.cuda_runtime import install_cuda_runtime, nvidia_card_present
+from subsmith import cuda_runtime
 from subsmith.languages import REGISTRY, LanguageProfile, ProfileError
 from subsmith.model_lock import (
     Fetcher,
@@ -118,7 +118,7 @@ def _server_choice_for_machine(choice: bool | None) -> bool:
     """
     if choice is not None:
         return choice
-    return prefer_server() or nvidia_card_present()
+    return prefer_server() or cuda_runtime.nvidia_card_present()
 
 
 def _print_progress(filename: str, done: int, total: int) -> None:
@@ -153,7 +153,7 @@ def _install_cuda(paths: AppPaths, *, force: bool) -> None:
         reported[filename] = decile
         print(f"downloading {filename}: {min(done, total)}/{total} bytes", file=sys.stderr)
 
-    installation = install_cuda_runtime(paths.data, progress=progress, force=force)
+    installation = cuda_runtime.install_cuda_runtime(paths.data, progress=progress, force=force)
     print(f"cuda12: {installation.directory} ({installation.platform})")
     for line in installation.lines():
         print(line)

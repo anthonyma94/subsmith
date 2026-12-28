@@ -14,7 +14,7 @@ from urllib.error import URLError
 
 import pytest
 
-from subsmith import models_cli
+from subsmith import cuda_runtime, models_cli
 from subsmith.cli import main
 from subsmith.models import ModelError
 from subsmith.paths import app_paths
@@ -61,6 +61,16 @@ class FakeHub:
 def place(directory: Path, name: str, data: bytes) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     (directory / name).write_bytes(data)
+
+
+@pytest.fixture(autouse=True)
+def cardless_machine(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every models CLI test plans for a card-less machine unless it pins the card itself.
+
+    The fixtures in this module place the mobile files, so the host card must not pick the
+    server variant (PR-010); `tests/conftest.py` refuses the un-stubbed host probe.
+    """
+    monkeypatch.setattr(cuda_runtime, "nvidia_card_present", lambda: False)
 
 
 def test_models_dir_prints_the_directory_the_app_reads(
@@ -289,7 +299,7 @@ def test_models_install_default_picks_the_server_build_on_an_nvidia_card(
     lock.write_text("\n".join(parts) + "\n", encoding="utf-8")
     # The default CPU onnxruntime package lists no accelerator; the card is what decides.
     monkeypatch.setattr(models_cli, "prefer_server", lambda: False)
-    monkeypatch.setattr(models_cli, "nvidia_card_present", lambda: True)
+    monkeypatch.setattr(cuda_runtime, "nvidia_card_present", lambda: True)
 
     models = tmp_path / "models"
     code = main(
@@ -336,6 +346,34 @@ def test_models_install_default_picks_the_server_build_on_an_nvidia_card(
         "english_mobile.onnx",
         "english_mobile.yml",
     ]
+
+
+def test_models_install_and_status_default_choice_reaches_the_guarded_card_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR-010: the default suite's guard intercepts the card probe the default path consults."""
+
+    def refuse() -> bool:
+        raise AssertionError("the default suite must not probe the host for an NVIDIA card")
+
+    monkeypatch.setattr(cuda_runtime, "nvidia_card_present", refuse)
+    models = tmp_path / "models"
+    for argv in (
+        ["models", "status", "--lang", "ko", "--models-dir", str(models)],
+        [
+            "models",
+            "install",
+            "--lang",
+            "ko",
+            "--lock",
+            str(tmp_path / "models.lock"),
+            "--models-dir",
+            str(models),
+        ],
+    ):
+        with pytest.raises(AssertionError, match="must not probe the host"):
+            main(argv)
+    assert not models.exists()
 
 
 def test_models_status_verifies_the_bytes_against_the_lock(
