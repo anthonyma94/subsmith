@@ -36,6 +36,7 @@ from tests.fakes import (
     FakeLabeller,
     FakeMediaRunner,
     FakeNominator,
+    FakeReviewer,
     FakeTranscriber,
     FakeTranslator,
 )
@@ -87,6 +88,7 @@ def run_cli(
     kwargs.setdefault("translator_for", lambda target: FakeTranslator())
     kwargs.setdefault("nominator", FakeNominator())
     kwargs.setdefault("labeller", FakeLabeller())
+    kwargs.setdefault("reviewer", FakeReviewer())
     kwargs.setdefault("onscreen", OnscreenStage(engine=EngineName.OFF))
     code = main(["--home", str(home), *arguments], **kwargs)
     captured = capsys.readouterr()

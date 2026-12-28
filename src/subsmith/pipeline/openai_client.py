@@ -24,6 +24,8 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from subsmith.languages.profile import LanguageProfile
+from subsmith.pipeline import timing
+from subsmith.pipeline.audit import AuditRejected, AuditUnavailable
 from subsmith.pipeline.glossary import MAX_TERMS, GlossaryError, NominatedTerm, NominatorError
 from subsmith.pipeline.labelling import (
     OTHER_LANGUAGE,
@@ -31,8 +33,20 @@ from subsmith.pipeline.labelling import (
     LabelRejected,
     validate_labels,
 )
+from subsmith.pipeline.localization import (
+    LocalizationRejected,
+    LocalizationUnavailable,
+    validate_flags,
+)
 from subsmith.pipeline.prompt import compose_prompt
 from subsmith.pipeline.protocols import TranslationRequest
+from subsmith.pipeline.rescue import (
+    ACTIONS,
+    RescueAction,
+    RescueRejected,
+    RescueRequest,
+    RescueUnavailable,
+)
 from subsmith.pipeline.translate import ProviderRefusal, RequestFailed, ResponseRejected
 from subsmith.pipeline.types import FieldError, Segment
 from subsmith.settings import TranslateSettings
@@ -75,17 +89,56 @@ values are one allowed label per line.
 # One call per job. The headword rule is what keeps an honorific or a plural suffix out of
 # its own glossary row: it stays in the line, where the translator can attach it.
 NOMINATION_TEMPLATE = """\
-You build the glossary for one subtitled video.
-List the names, places, organisations, works, brands, dishes and recurring terms whose
-target-language rendering has to stay the same for the whole video.
-For each, give the headword in the language it is spoken in, exactly as it appears in the
-transcript, and the one target-language rendering a subtitle translator should use. Give the
-dictionary form, not an inflected form.
-Do not include common words or sentence fragments, and do not invent a term that is not
-in the transcript. At most {limit} terms, most important first.
+You build the glossary and the speech-recogniser hotword list for one subtitled video.
+You get the scene context and the transcript the first pass produced (line ids and times).
+The recogniser mis-hears names: it writes 千代 where the speaker said ジヒョ, or 温州 where
+the fandom name is ワンス. Return the terms a second pass should be nudged toward, so those
+lines come out right, and the terms the translator should render consistently.
+For each term return:
+- "term": the correct spelling in the language the term is spoken in (katakana for a
+  Japanese line, hangul for Korean, latin as the group writes it), the form the recogniser
+  should write;
+- "heard": the wrong spelling the transcript shows for it, or "" when the transcript wrote
+  it correctly or never wrote it;
+- "lines": the transcript line ids where the term is spoken, heard right or wrong;
+- "rendering": the target-language (English) rendering a translator should use; it must
+  NOT be the spoken-language spelling: ワンス -> ONCE, ジヒョ -> Jihyo, 도쿄 -> Tokyo;
+- "kind": person|place|org|work|dish|term.
+Include terms the transcript already wrote correctly, terms it mis-heard, and proper nouns
+the scene context names even when the transcript never spelled them ("heard": "",
+"lines": []). Give the dictionary form, not an inflected form. Do not include common words
+or sentence fragments. At most {limit} terms, most important first.
 Answer with one JSON object and nothing else:
-{{"terms": [{{"term": "source headword", "rendering": "target rendering",
+{{"terms": [{{"term": "correct spoken spelling", "heard": "transcript spelling or ''",
+            "lines": [12], "rendering": "target rendering",
             "kind": "person|place|org|work|dish|term"}}]}}
+"""
+
+
+# One call per job, after translation. Flags only: a line the recogniser or the
+# translator clearly got wrong against the scene context (a name the context contradicts,
+# a mis-hearing, text that is not a sentence in its language). The fixer is the next
+# layer; this prompt's job is an honest flag with a short reason.
+LOCALIZATION_TEMPLATE = """\
+You check recognised subtitle lines for clear errors against the scene context.
+For every line you receive its recognised source text, its language, and (when a
+translation exists) the translated text in the target language. Flag a line only for a
+clear error:
+- a name that contradicts the scene context (wrong person, place, group or title);
+- a mis-hearing: words that do not make sense in the language or context;
+- text that is not a sentence in the language it is labelled as.
+Do not flag a line merely because another translation would read better, because the
+slang is lost, or because the speech is short. Most lines are correct.
+For a name or word that was mis-heard, also give the correction so a second listening can
+be hinted toward it:
+- "term": the correct spelling in the line's own language, as the speaker's language
+  writes it (katakana for a Japanese line: ジヒョ, ワンス);
+- "rendering": the target-language (English) word for it (Jihyo, ONCE, Tokyo).
+Leave "term" and "rendering" empty when the error is not a mis-heard name or word.
+Answer with one JSON object and nothing else:
+{{"flagged": [{{"id": 12, "reason": "one short sentence",
+              "term": "ジヒョ", "rendering": "Jihyo"}}]}}
+Answer {{"flagged": []}} when nothing is clearly wrong.
 """
 
 
@@ -153,7 +206,8 @@ def _complete(
 ) -> str:
     """One chat request, naming the kind of call on a refusal the client classified."""
     try:
-        return client.complete(messages, response_format=JSON_OBJECT)
+        with timing.timed(f"gateway_{call}"):
+            return client.complete(messages, response_format=JSON_OBJECT)
     except ProviderRefusal as refusal:
         raise ProviderRefusal(str(refusal), call=call) from refusal
 
@@ -283,11 +337,18 @@ class OpenAITranslator:
             raise FieldError(
                 f"this translator carries {str(self.target.tag)!r}, not {request.target_lang!r}"
             )
-        source = self.sources.get(request.source_lang)
-        if source is None:
+        tags = [tag.strip().lower() for tag in request.source_lang.split("+") if tag.strip()]
+        profiles = []
+        for tag in tags:
+            found = self.sources.get(tag)
+            if found is None:
+                raise FieldError(f"this translator has no source profile for {tag!r}")
+            profiles.append(found)
+        if not profiles:
             raise FieldError(f"this translator has no source profile for {request.source_lang!r}")
+        labels = {unit.language.strip().lower() for unit in request.units if unit.language}
         system = compose_prompt(
-            source,
+            profiles[0] if len(profiles) == 1 else profiles,
             self.target,
             context=request.context,
             glossary=request.glossary,
@@ -296,9 +357,18 @@ class OpenAITranslator:
         feedback = request.feedback.strip()
         if feedback:
             system += CORRECTION_TEMPLATE.format(error=feedback)
-        payload = json.dumps(
-            {str(unit.id): unit.text for unit in request.units}, ensure_ascii=False
-        )
+        if len(labels) > 1:
+            payload = json.dumps(
+                {
+                    str(unit.id): {"lang": unit.language or "other", "text": unit.text}
+                    for unit in request.units
+                },
+                ensure_ascii=False,
+            )
+        else:
+            payload = json.dumps(
+                {str(unit.id): unit.text for unit in request.units}, ensure_ascii=False
+            )
         content = _complete(
             self.client,
             (
@@ -414,6 +484,315 @@ class OpenAITermNominator:
             raise NominatorError(str(error)) from error
 
 
+MEANING_PICKER_TEMPLATE = """\
+You compare candidate transcripts of the same spoken subtitle line, made from two or three
+different cuts of the audio by a speech recogniser. The cuts can change which language the
+recogniser chose, so candidates may differ in language as well as words.
+You get the scene context, a short hotword list, the line's span, and the candidates
+labelled A, B, C..., each with the language it was written in and where its audio cut
+came from.
+Decide which candidate is the most likely transcription of what was actually said, judged
+BY MEANING against the scene context and the hotword list, not by which one reads more
+cleanly or sounds more natural. For example, if the context says the members introduce
+themselves, a candidate naming a member from the context is more likely than one naming a
+stranger or a common word, even if the other reads better.
+Answer with one JSON object and nothing else:
+{"choice": "A", "reason": "one short sentence"}
+Use "A" for the original when none of the others is clearly more likely.
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class OpenAIMeaningPicker:
+    """`MeaningPicker` over an OpenAI-compatible endpoint, one call per flagged line."""
+
+    client: ChatClient
+
+    def pick(
+        self,
+        segment: Segment,
+        candidates: Sequence[Any],
+        *,
+        context: str = "",
+        hotwords: Sequence[str] = (),
+    ) -> int | None:
+        if len(candidates) < 2:
+            return None
+        letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        system = MEANING_PICKER_TEMPLATE
+        if context.strip():
+            system += f"\n## Scene context\n{context.strip()}\n"
+        lines = [
+            f"{letters[index]}: {candidate.language or '?'} ({candidate.origin}): {candidate.text}"
+            for index, candidate in enumerate(candidates)
+        ]
+        user = (
+            f"Hotwords: {', '.join(hotwords) or '(none)'}\n"
+            f"Line at {segment.start_ms / 1000:.1f}-{segment.end_ms / 1000:.1f} s:\n"
+            + "\n".join(lines)
+        )
+        try:
+            content = _complete(
+                self.client,
+                (
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ),
+                call="pick",
+            )
+        except RequestFailed:
+            return None
+        try:
+            answer = json.loads(content)
+        except json.JSONDecodeError:
+            return None
+        choice = answer.get("choice") if isinstance(answer, dict) else None
+        if not isinstance(choice, str) or len(choice.strip()) != 1:
+            return None
+        index = letters.find(choice.strip().upper())
+        if index < 0 or index >= len(candidates):
+            return None
+        return index
+
+
+@dataclass(frozen=True, slots=True)
+class OpenAILineLocalizer:
+    """`LineLocalizer` over an OpenAI-compatible endpoint, one call per job."""
+
+    client: ChatClient
+
+    def check(
+        self,
+        segments: Sequence[Segment],
+        *,
+        context: str = "",
+        translations: Mapping[int, str] | None = None,
+    ) -> tuple[Any, ...]:
+        values = dict(translations or {})
+        if not segments:
+            return ()
+        system = LOCALIZATION_TEMPLATE
+        if context.strip():
+            system += f"\n## Scene context\n{context.strip()}\n"
+        lines = [
+            {
+                "id": segment.id,
+                "language": segment.language or "",
+                "text": segment.text,
+                **({"translation": values[segment.id]} if segment.id in values else {}),
+            }
+            for segment in segments
+        ]
+        payload = json.dumps(lines, ensure_ascii=False)
+        ids = tuple(segment.id for segment in segments)
+        system_with_correction = system
+        for attempt in (1, 2):
+            try:
+                content = _complete(
+                    self.client,
+                    (
+                        {"role": "system", "content": system_with_correction},
+                        {"role": "user", "content": payload},
+                    ),
+                    call="localize",
+                )
+            except RequestFailed as error:
+                raise LocalizationUnavailable(str(error)) from error
+            try:
+                return validate_flags(_parse(content), ids)
+            except (ResponseRejected, LocalizationRejected) as error:
+                if attempt == 2:
+                    raise LocalizationRejected(str(error)) from error
+                system_with_correction = system + LOCALIZATION_CORRECTION_TEMPLATE.format(
+                    error=error
+                )
+        raise AssertionError("the retry loop returns or raises")
+
+
+LOCALIZATION_CORRECTION_TEMPLATE = """
+
+## Correction
+Your previous answer was rejected: {error}
+Answer again with one JSON object of the shape above, naming only ids that were given.
+"""
+
+
+# One call per target, after translation: the final subtitle text shown beside the source
+# line it came from. The English alone cannot show a defect upstream of translation; the
+# source beside it can.
+OUTPUT_REVIEW_TEMPLATE = """\
+You check the final subtitle text of one video against the recognised source line it was
+made from and the scene context.
+For every line you receive its id, the language it is spoken in, the recognised source
+text, and the final subtitle text a viewer will read. Flag a line only for a clear defect:
+- the subtitle says something the source does not (wrong meaning, a name the context
+  contradicts, an invented clause);
+- the subtitle drops a word or clause the source carries;
+- the subtitle is still in the source language or another script instead of the target
+  language, or is blank.
+Do not flag a line because another wording would read better, because slang is lost, or
+because the source line itself is short or odd: you judge the subtitle against the source
+it was given. Most lines are correct.
+Answer with one JSON object and nothing else:
+{{"flagged": [{{"id": 12, "reason": "one short sentence"}}]}}
+Answer {{"flagged": []}} when every line reads right.
+"""
+
+
+OUTPUT_REVIEW_CORRECTION_TEMPLATE = """
+
+## Correction
+Your previous answer was rejected: {error}
+Answer again with one JSON object of the shape above, naming only ids that were given.
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class OpenAIOutputReviewer:
+    """`OutputReviewer` over an OpenAI-compatible endpoint, one call per target."""
+
+    client: ChatClient
+
+    def review(
+        self,
+        lines: Sequence[Any],
+        *,
+        context: str = "",
+    ) -> tuple[Any, ...]:
+        if not lines:
+            return ()
+        system = OUTPUT_REVIEW_TEMPLATE
+        if context.strip():
+            system += f"\n## Scene context\n{context.strip()}\n"
+        payload = json.dumps(
+            [
+                {
+                    "id": line.line_id,
+                    "language": line.language or "",
+                    "source": line.source,
+                    "subtitle": line.text,
+                }
+                for line in lines
+            ],
+            ensure_ascii=False,
+        )
+        ids = tuple(line.line_id for line in lines)
+        system_with_correction = system
+        for attempt in (1, 2):
+            try:
+                content = _complete(
+                    self.client,
+                    (
+                        {"role": "system", "content": system_with_correction},
+                        {"role": "user", "content": payload},
+                    ),
+                    call="review",
+                )
+            except RequestFailed as error:
+                raise AuditUnavailable(str(error)) from error
+            try:
+                return validate_flags(_parse(content), ids)
+            except (ResponseRejected, LocalizationRejected) as error:
+                if attempt == 2:
+                    raise AuditRejected(str(error)) from error
+                system_with_correction = system + OUTPUT_REVIEW_CORRECTION_TEMPLATE.format(
+                    error=error
+                )
+        raise AssertionError("the retry loop returns or raises")
+
+
+# The rescue orchestrator: one action per step for one line the audit flagged and could
+# not fix. The closed action set keeps it to the two tools and one way to finish.
+RESCUE_TEMPLATE = """\
+You are repairing one subtitle line of a video. The automatic checks flagged it as wrong
+and their re-translation did not fix it. Each step you choose one action, and the tool's
+result comes back as an observation before your next choice.
+
+Actions:
+- {"action": "listen", "language": "<language code>"} re-decodes the line's own audio in
+  that language and returns the spoken text. Use the line's own language unless the
+  transcript looks like it was read in the wrong language.
+- {"action": "translate", "text": "<source-language text>"} translates one candidate text
+  for this line into the target language and returns the subtitle text.
+- {"action": "accept", "text": "<final subtitle text>"} finishes the line: that exact text
+  becomes the subtitle. Accept only a text you have seen an observation for, or a direct
+  correction of the current subtitle.
+- {"action": "give_up"} finishes the line unchanged. Use it when no action can help.
+
+Answer with one JSON object and nothing else, for example:
+{"action": "listen", "language": "ja"}
+The observations are ordered as they happened; "no speech" means that decode found no
+speech in the line's span.
+"""
+
+
+RESCUE_CORRECTION_TEMPLATE = """
+
+## Correction
+Your previous answer was rejected: {error}
+Answer again with one JSON object of the shape above.
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class OpenAIRescueModel:
+    """`RescueModel` over an OpenAI-compatible endpoint, one action per call."""
+
+    client: ChatClient
+
+    def act(self, request: RescueRequest) -> RescueAction:
+        system = RESCUE_TEMPLATE
+        payload = json.dumps(request.to_dict(), ensure_ascii=False)
+        system_with_correction = system
+        for attempt in (1, 2):
+            try:
+                content = _complete(
+                    self.client,
+                    (
+                        {"role": "system", "content": system_with_correction},
+                        {"role": "user", "content": payload},
+                    ),
+                    call="rescue",
+                )
+            except RequestFailed as error:
+                raise RescueUnavailable(str(error)) from error
+            try:
+                return _parse_rescue_action(_parse(content))
+            except (ResponseRejected, RescueRejected) as error:
+                if attempt == 2:
+                    raise RescueRejected(str(error)) from error
+                system_with_correction = system + RESCUE_CORRECTION_TEMPLATE.format(error=error)
+        raise AssertionError("the retry loop returns or raises")
+
+
+def _parse_rescue_action(answer: Mapping[str, object]) -> RescueAction:
+    """One rescue action from the model's JSON object, refusing anything outside the set."""
+    if not isinstance(answer, Mapping):
+        raise RescueRejected("the rescue answer is not a JSON object")
+    allowed = {"action", "language", "text"}
+    unknown = sorted(set(answer) - allowed)
+    if unknown:
+        raise RescueRejected(f"the rescue answer has unknown field(s): {', '.join(unknown)}")
+    kind = answer.get("action")
+    if not isinstance(kind, str) or kind not in ACTIONS:
+        raise RescueRejected(f"action must be one of {', '.join(ACTIONS)}, got {kind!r}")
+    language = answer.get("language", "")
+    text = answer.get("text", "")
+    if language is None:
+        language = ""
+    if text is None:
+        text = ""
+    if not isinstance(language, str) or not isinstance(text, str):
+        raise RescueRejected("language and text must be strings")
+    if kind != "listen" and language.strip():
+        raise RescueRejected("language is only allowed on a listen action")
+    if kind in ("translate", "accept") and not text.strip():
+        raise RescueRejected(f"a {kind} action needs a non-blank text")
+    if kind in ("listen", "give_up") and text.strip():
+        raise RescueRejected("text is only allowed on a translate or accept action")
+    return RescueAction(kind=kind, language=language.strip().lower(), text=text)
+
+
 def _parse_nominated(content: str) -> tuple[NominatedTerm, ...]:
     try:
         answer = json.loads(content)
@@ -433,12 +812,23 @@ def _parse_nominated(content: str) -> tuple[NominatedTerm, ...]:
             continue
         rendering = item.get("rendering", "")
         kind = item.get("kind", "")
+        heard = item.get("heard", "")
+        raw_lines = item.get("lines", [])
+        line_ids: list[int] = []
+        if isinstance(raw_lines, list):
+            for value in raw_lines:
+                if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                    line_ids.append(value)
+                elif isinstance(value, str) and value.isdigit():
+                    line_ids.append(int(value))
         try:
             terms.append(
                 NominatedTerm(
                     term=term,
                     rendering=rendering if isinstance(rendering, str) else "",
                     kind=kind if isinstance(kind, str) else "",
+                    heard=heard if isinstance(heard, str) else "",
+                    lines=tuple(dict.fromkeys(line_ids)),
                 )
             )
         except GlossaryError:
@@ -465,12 +855,23 @@ __all__ = [
     "JSON_OBJECT",
     "LABELLING_TEMPLATE",
     "LABEL_CORRECTION_TEMPLATE",
+    "LOCALIZATION_CORRECTION_TEMPLATE",
+    "LOCALIZATION_TEMPLATE",
+    "MEANING_PICKER_TEMPLATE",
     "NOMINATION_TEMPLATE",
+    "OUTPUT_REVIEW_CORRECTION_TEMPLATE",
+    "OUTPUT_REVIEW_TEMPLATE",
     "REFUSAL_MARKERS",
     "REFUSAL_STATUSES",
+    "RESCUE_CORRECTION_TEMPLATE",
+    "RESCUE_TEMPLATE",
     "ChatClient",
     "OpenAIChatClient",
     "OpenAILanguageLabeller",
+    "OpenAILineLocalizer",
+    "OpenAIMeaningPicker",
+    "OpenAIOutputReviewer",
+    "OpenAIRescueModel",
     "OpenAITermNominator",
     "OpenAITranslator",
     "chat_client_from_settings",

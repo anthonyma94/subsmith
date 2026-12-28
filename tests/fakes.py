@@ -17,6 +17,7 @@ from typing import Any, Literal
 from subsmith.pipeline.glossary import NominatedTerm, NominatorError
 from subsmith.pipeline.interpretation import SpeechRun
 from subsmith.pipeline.labelling import LabellingError
+from subsmith.pipeline.localization import LineFlag
 from subsmith.pipeline.protocols import (
     PHASE_DOWNLOADING,
     PHASE_LOADING,
@@ -220,6 +221,7 @@ class FakeTranscriber:
         audio_path: Path,
         *,
         hotwords: Sequence[str] = (),
+        window_hotwords: Callable[[int, int], Sequence[str]] | None = None,
         pass_index: int = PASS_ONE,
         on_progress: ProgressCallback | None = None,
         on_phase: PhaseCallback | None = None,
@@ -289,6 +291,151 @@ class FakeNominator:
         return self.terms
 
 
+class FakeLocalizer:
+    """Answers canned flags (a flag object per id), or an error, and records each check.
+
+    `flags` is answered on every call. With `script`, each call takes the next entry and
+    a call past the end answers clean.
+    """
+
+    def __init__(
+        self,
+        flags: Mapping[int, Any] | Sequence[Any] | None = None,
+        *,
+        error: Exception | None = None,
+        script: Sequence[Any] | None = None,
+    ) -> None:
+        self.flags = _review_flags(flags)
+        self.script: list[tuple[Any, ...]] | None = (
+            None if script is None else [_review_flags(entry) for entry in script]
+        )
+        self.error = error
+        self.calls: list[dict[str, object]] = []
+
+    def check(
+        self,
+        segments: Sequence[Segment],
+        *,
+        context: str = "",
+        translations: Mapping[int, str] | None = None,
+    ) -> tuple[Any, ...]:
+        self.calls.append(
+            {
+                "segments": tuple(segments),
+                "context": context,
+                "translations": dict(translations or {}),
+            }
+        )
+        if self.error is not None:
+            raise self.error
+        if self.script is None:
+            return self.flags
+        if not self.script:
+            return ()
+        return self.script.pop(0)
+
+
+class FakeReviewer:
+    """Answers canned output-review flags, or an error, and records each call.
+
+    `flags` is answered on every call. With `script`, each call takes the next entry
+    (a mapping of id to reason, a sequence of flags, or None for a clean answer) and a
+    call past the end answers clean.
+    """
+
+    def __init__(
+        self,
+        flags: Mapping[int, Any] | Sequence[Any] | None = None,
+        *,
+        error: Exception | None = None,
+        script: Sequence[Any] | None = None,
+    ) -> None:
+        self.flags = _review_flags(flags)
+        self.script: list[tuple[Any, ...]] | None = (
+            None if script is None else [_review_flags(entry) for entry in script]
+        )
+        self.error = error
+        self.calls: list[dict[str, object]] = []
+
+    def review(self, lines: Sequence[Any], *, context: str = "") -> tuple[Any, ...]:
+        self.calls.append({"lines": tuple(lines), "context": context})
+        if self.error is not None:
+            raise self.error
+        if self.script is None:
+            return self.flags
+        if not self.script:
+            return ()
+        return self.script.pop(0)
+
+
+def _review_flags(flags: Mapping[int, Any] | Sequence[Any] | None) -> tuple[Any, ...]:
+    if isinstance(flags, Mapping):
+        return tuple(
+            value if not isinstance(value, str) else LineFlag(line_id=key, reason=value)
+            for key, value in flags.items()
+        )
+    return tuple(flags or ())
+
+
+class FakeRescueModel:
+    """Plays a fixed list of actions per call, or gives up when the list runs dry."""
+
+    def __init__(self, actions: Sequence[Any] = ()) -> None:
+        self.actions = list(actions)
+        self.requests: list[Any] = []
+
+    def act(self, request: Any) -> Any:
+        from subsmith.pipeline.rescue import RescueAction
+
+        self.requests.append(request)
+        if not self.actions:
+            return RescueAction(kind="give_up")
+        return self.actions.pop(0)
+
+
+class FakeRescueTools:
+    """Records listen and translate asks and answers from canned maps."""
+
+    def __init__(
+        self,
+        heard: Mapping[str, str] | None = None,
+        translated: Mapping[str, str] | None = None,
+        *,
+        fail_listen: bool = False,
+        fail_translate: bool = False,
+    ) -> None:
+        self.heard = dict(heard or {})
+        self.translated = dict(translated or {})
+        self.fail_listen = fail_listen
+        self.fail_translate = fail_translate
+        self.listened: list[tuple[int, str]] = []
+        self.translated_calls: list[tuple[int, str]] = []
+
+    def listen(self, segment: Any, *, language: str = "") -> str | None:
+        self.listened.append((segment.id, language))
+        if self.fail_listen:
+            raise RuntimeError("audio gone")
+        return self.heard.get(language or segment.language or "")
+
+    def translate(self, segment: Any, text: str) -> str | None:
+        self.translated_calls.append((segment.id, text))
+        if self.fail_translate:
+            raise RuntimeError("gateway gone")
+        return self.translated.get(text)
+
+
+class FakeLanguageAuditor:
+    """Answers a `LanguageFinding` per segment id, or None, and records each ask."""
+
+    def __init__(self, findings: Mapping[int, Any] | None = None) -> None:
+        self.findings = dict(findings or {})
+        self.calls: list[Any] = []
+
+    def better(self, segment: Any) -> Any:
+        self.calls.append(segment)
+        return self.findings.get(segment.id)
+
+
 class RecordingTranscriber:
     """Delegates to a transcriber and records every call for the slow end-to-end proof."""
 
@@ -309,6 +456,7 @@ class RecordingTranscriber:
         audio_path: Path,
         *,
         hotwords: Sequence[str] = (),
+        window_hotwords: Callable[[int, int], Sequence[str]] | None = None,
         pass_index: int = PASS_ONE,
         on_progress: ProgressCallback | None = None,
         on_phase: PhaseCallback | None = None,
@@ -323,6 +471,7 @@ class RecordingTranscriber:
         return self.inner.transcribe(
             audio_path,
             hotwords=hotwords,
+            window_hotwords=window_hotwords,
             pass_index=pass_index,
             on_progress=on_progress,
             on_phase=on_phase,

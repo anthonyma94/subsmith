@@ -68,7 +68,10 @@ def run(
 # --- a glossary row reaches the chunk whose text mentions it --------------------------
 
 
-def test_a_glossary_row_reaches_the_chunk_whose_text_mentions_it(tmp_path: Path) -> None:
+def test_every_glossary_row_reaches_every_chunk(tmp_path: Path) -> None:
+    # GL3.3: every glossary row with a rendering is in every chunk's prompt, whether or not
+    # the chunk's text spells the term (a homophone the recogniser spelled differently is
+    # exactly the row a chunk needs).
     pairs = (("Minjun", "Min-jun"), ("Seoul", "Seoul"))
     mentions = [
         Segment(1, 0, 800, "Minjun arrived early.", language="ko"),
@@ -81,8 +84,8 @@ def test_a_glossary_row_reaches_the_chunk_whose_text_mentions_it(tmp_path: Path)
 
     assert len(translator.requests) == 2
     assert [request.glossary for request in translator.requests] == [
-        (("Minjun", "Min-jun"),),
-        (("Seoul", "Seoul"),),
+        (("Minjun", "Min-jun"), ("Seoul", "Seoul")),
+        (("Minjun", "Min-jun"), ("Seoul", "Seoul")),
     ]
 
 
@@ -103,7 +106,7 @@ def test_chunks_split_at_the_given_size_and_carry_ids_and_text_only() -> None:
     assert [unit.text for unit in golden.units] == [segment.text for segment in GOLDEN_SEGMENTS]
 
 
-def test_each_chunk_carries_one_source_language_when_the_line_labels_change() -> None:
+def test_chunks_are_cut_in_transcript_order_and_name_every_source_language() -> None:
     mixed = [
         Segment(1, 0, 800, "one", language="ko"),
         Segment(2, 1_000, 1_800, "two", language="ko"),
@@ -113,10 +116,9 @@ def test_each_chunk_carries_one_source_language_when_the_line_labels_change() ->
     chunks = chunk_segments(mixed, size=10)
 
     assert [(chunk.language, chunk.ids) for chunk in chunks] == [
-        ("ko", (1, 2)),
-        ("ja", (3,)),
-        ("ko", (4,)),
+        ("ja+ko", (1, 2, 3, 4)),
     ]
+    assert [unit.language for unit in chunks[0].units] == ["ko", "ko", "ja", "ko"]
 
 
 # --- refusals, one FieldError per unusable segment list -------------------------------
@@ -325,3 +327,64 @@ def test_progress_reports_each_finished_chunk_against_the_planned_count(tmp_path
     )
 
     assert seen == [(1, 3), (2, 3), (3, 3)]
+
+
+# --- one line asked again with a reviewer's reason -------------------------------------
+
+
+def test_a_retranslated_line_takes_the_new_text_when_it_differs() -> None:
+    from subsmith.pipeline.translate import retranslate_line
+
+    segment = GOLDEN_SEGMENTS[1]
+    translator = FakeTranslator({segment.id: "Something else entirely."})
+
+    text = retranslate_line(
+        segment,
+        translator,
+        target_lang="en",
+        current="Is something going on?",
+        feedback="it says the wrong thing",
+        context="a stage",
+        glossary=(("지효", "Jihyo"),),
+        previous_lines=("You really came early today.",),
+    )
+
+    assert text == "Something else entirely."
+    request = translator.requests[0]
+    assert [unit.id for unit in request.units] == [segment.id]
+    assert request.feedback == "it says the wrong thing"
+    assert request.context == "a stage"
+    assert request.glossary == (("지효", "Jihyo"),)
+    assert request.previous_lines == ("You really came early today.",)
+
+
+def test_a_retranslated_line_that_repeats_itself_or_is_blank_is_not_accepted() -> None:
+    from subsmith.pipeline.translate import retranslate_line
+
+    segment = GOLDEN_SEGMENTS[1]
+    same = retranslate_line(
+        segment,
+        FakeTranslator({segment.id: "Is something going on?"}),
+        target_lang="en",
+        current="Is something going on?",
+        feedback="wrong",
+    )
+    assert same is None
+
+    blank = retranslate_line(
+        segment,
+        FakeTranslator({segment.id: "   "}),
+        target_lang="en",
+        current="Is something going on?",
+        feedback="wrong",
+    )
+    assert blank is None
+
+    dead = retranslate_line(
+        segment,
+        FakeTranslator(raises=RequestFailed("gateway down")),
+        target_lang="en",
+        current="Is something going on?",
+        feedback="wrong",
+    )
+    assert dead is None

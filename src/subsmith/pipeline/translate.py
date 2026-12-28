@@ -95,7 +95,7 @@ class ProviderRefusal(TranslationError):
 
 @dataclass(frozen=True, slots=True)
 class Chunk:
-    """A slice of segments in one source language, ids preserved in input order."""
+    """A slice of up to 20 lines in transcript order; its units may mix source languages."""
 
     index: int
     units: tuple[TranslationUnit, ...]
@@ -117,11 +117,13 @@ def source_lang_header(segments: Sequence[Segment]) -> str:
 
 
 def chunk_segments(segments: Sequence[Segment], *, size: int = CHUNK_SIZE) -> list[Chunk]:
-    """Split segments into chunks of at most `size`, grouped by consecutive line language.
+    """Split segments into chunks of at most `size` in transcript order.
 
-    A chunk never mixes source languages, because one request composes one prompt from
-    one source profile and one target profile. Consecutive lines of one label are grouped
-    before the size split, so a language change starts a new chunk.
+    A chunk may hold several source languages: a clip whose speech alternates between
+    languages would otherwise send one request per line (48 single-line requests out of 73
+    on the 650 s clip). Each unit carries its own language label, and the chunk's
+    `language` is its distinct labels sorted and joined with `+`, so the translator can
+    name every source language in the prompt and tag each line.
 
     Refusing is better than repairing here: a repeated id means the transcriber or an
     earlier stage produced a list this stage cannot key an answer against, and a line
@@ -135,7 +137,7 @@ def chunk_segments(segments: Sequence[Segment], *, size: int = CHUNK_SIZE) -> li
         raise FieldError("translation has no segments to translate")
 
     seen: set[int] = set()
-    groups: list[tuple[str, list[TranslationUnit]]] = []
+    units: list[TranslationUnit] = []
     for segment in segments:
         if not isinstance(segment, Segment):
             raise FieldError(f"translation expects Segment values, got {type(segment).__name__}")
@@ -145,21 +147,13 @@ def chunk_segments(segments: Sequence[Segment], *, size: int = CHUNK_SIZE) -> li
         if segment.language is None or not segment.language.strip():
             raise FieldError(f"segment {segment.id} has no language label")
         language = segment.language.strip().lower()
-        if groups and groups[-1][0] == language:
-            groups[-1][1].append(TranslationUnit(id=segment.id, text=segment.text))
-        else:
-            groups.append((language, [TranslationUnit(id=segment.id, text=segment.text)]))
+        units.append(TranslationUnit(id=segment.id, text=segment.text, language=language))
 
     chunks: list[Chunk] = []
-    for language, units in groups:
-        for start in range(0, len(units), size):
-            chunks.append(
-                Chunk(
-                    index=len(chunks),
-                    units=tuple(units[start : start + size]),
-                    language=language,
-                )
-            )
+    for start in range(0, len(units), size):
+        group = tuple(units[start : start + size])
+        labels = sorted({unit.language for unit in group})
+        chunks.append(Chunk(index=len(chunks), units=group, language="+".join(labels)))
     return chunks
 
 
@@ -399,16 +393,13 @@ def translation_fingerprint(
 def _chunk_glossary(
     chunk: Chunk, glossary: Sequence[tuple[str, str]]
 ) -> tuple[tuple[str, str], ...]:
-    """The glossary rows whose source term occurs in a line of this chunk.
+    """Every glossary row with a source term, in every chunk (GL3.3).
 
-    A row whose term does not occur in the chunk's text would spend prompt space on a rule
-    the model cannot apply to any line here.
+    A row whose term does not occur literally in this chunk's lines still applies here: a
+    homophone the recogniser spelled differently (ワンス for ONCE, 千代 for Jihyo) is
+    exactly the row a chunk needs, so no row is filtered by chunk text.
     """
-    return tuple(
-        (term, rendering)
-        for term, rendering in glossary
-        if term.strip() and any(term in unit.text for unit in chunk.units)
-    )
+    return tuple((term, rendering) for term, rendering in glossary if term.strip())
 
 
 def translate_segments(
@@ -424,10 +415,11 @@ def translate_segments(
 ) -> TranslationResult:
     """Translate every segment and write `translated.json` after each chunk.
 
-    Chunks are grouped by each line's source language, so every request names one source
-    language and one target; the prompt is composed from that line's source profile and the
-    target profile. A failed chunk is recorded with its ids rather than dropped, and every
-    write carries a fingerprint of the inputs so resume can tell whether the file still
+    Chunks are in transcript order (up to `chunk_size` lines) and may mix source
+    languages; each request names every source language in the chunk and tags each line
+    with its own, and the target. A failed chunk is recorded with its ids rather than
+    dropped, and every write carries a fingerprint of the inputs so resume can tell
+    whether the file still
     applies. `on_progress` is called once per finished chunk with the finished count and
     the planned chunk count, which is the translate stage's progress source.
     """
@@ -523,6 +515,97 @@ def translate_segments(
         calls=calls.count,
         fingerprint=fingerprint,
     )
+
+
+def _ask_line(
+    segment: Segment,
+    text: str,
+    translator: Translator,
+    *,
+    target_lang: str,
+    feedback: str,
+    context: str,
+    glossary: Sequence[tuple[str, str]],
+    previous_lines: Sequence[str],
+) -> str | None:
+    """Ask the translator for one line's `text`; the answer, or None when blank or failed."""
+    unit = TranslationUnit(
+        id=segment.id,
+        text=text,
+        language=(segment.language or "").strip().lower(),
+    )
+    request = TranslationRequest(
+        units=(unit,),
+        source_lang=unit.language or source_lang_header((segment,)),
+        target_lang=target_lang,
+        context=context,
+        glossary=_chunk_glossary(Chunk(index=0, units=(unit,), language=unit.language), glossary),
+        previous_lines=tuple(previous_lines),
+        feedback=feedback,
+    )
+    calls = _Calls()
+    texts, _attempts, _error = _ask_chunk(
+        Chunk(index=0, units=(unit,), language=unit.language), request, translator, calls
+    )
+    answer = texts.get(segment.id)
+    if answer is None or not answer.strip():
+        return None
+    return answer
+
+
+def translate_text(
+    segment: Segment,
+    text: str,
+    translator: Translator,
+    *,
+    target_lang: str,
+    context: str = "",
+    glossary: Sequence[tuple[str, str]] = (),
+    previous_lines: Sequence[str] = (),
+) -> str | None:
+    """Translate one free-text candidate for `segment` into the target language."""
+    return _ask_line(
+        segment,
+        text,
+        translator,
+        target_lang=target_lang,
+        feedback="",
+        context=context,
+        glossary=glossary,
+        previous_lines=previous_lines,
+    )
+
+
+def retranslate_line(
+    segment: Segment,
+    translator: Translator,
+    *,
+    target_lang: str,
+    current: str,
+    feedback: str,
+    context: str = "",
+    glossary: Sequence[tuple[str, str]] = (),
+    previous_lines: Sequence[str] = (),
+) -> str | None:
+    """Ask the translator for one line again with a reviewer's reason as feedback.
+
+    Returns the new subtitle text only when the answer is a single non-blank string that
+    differs from `current`; a failed call, a rejected answer or the same text again returns
+    None, and the caller keeps what it had.
+    """
+    text = _ask_line(
+        segment,
+        segment.text,
+        translator,
+        target_lang=target_lang,
+        feedback=feedback,
+        context=context,
+        glossary=glossary,
+        previous_lines=previous_lines,
+    )
+    if text is None or text.strip() == current.strip():
+        return None
+    return text
 
 
 def write_translated(path: Path, result: TranslationResult) -> Path:
@@ -673,8 +756,10 @@ __all__ = [
     "TranslationResult",
     "chunk_segments",
     "load_translated",
+    "retranslate_line",
     "source_lang_header",
     "translate_segments",
+    "translate_text",
     "translation_fingerprint",
     "validate_translation",
     "write_translated",

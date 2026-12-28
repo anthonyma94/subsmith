@@ -56,6 +56,17 @@ silence would destroy the mapping back to the original timeline. `ingest` writes
 
 Where: `src/subsmith/pipeline/ingest.py`
 
+## audit flag
+
+One line, or one cue, the final-output audit recorded in `qa.json` under `audit` as an
+object with `id`, `kind`, `reason` and `fix`. `kind` is one of `uncovered` (no subtitle
+text or no cue over the line), `invented` (a cue over no line, where `id` is the cue id),
+`language` or `meaning`; `fix` is empty when the defect stayed unfixed, or `translated`,
+`redecoded` or `rescued`. An audit flag is written for both the automatic fix and a line
+the checks offer to the rescue helper, and a flag is never dropped when the fix fails.
+
+Where: `src/subsmith/pipeline/audit.py` (`AuditFlag`), `src/subsmith/pipeline/qa.py`
+
 ## card
 
 One piece of on-screen text held over time, either a graphic or an attribution. Identical
@@ -179,6 +190,20 @@ resume and for the cue table, never a deliverable.
 
 Where: `src/subsmith/pipeline/output.py`
 
+## decode window
+
+One span of audio handed to the recogniser as a single decode. The sentence-window builder
+merges voice-activity clips that touch or overlap only up to the thirty-second encoder read
+(it closes a merged run at the cap and opens the next clip as a new clip, so no clip is
+cut), closes a window at the first pause once its span has reached ten seconds, and keeps
+every window within that cap. A window is decoded at temperature 0 only in the language its
+own detection names over the whole span, and pass two receives its own hotword hint from
+the glossary rows whose line ids fall in the window, plus the context-only rows, trimmed to
+the prompt token budget.
+
+Where: `src/subsmith/pipeline/transcribe.py` (`_sentence_windows`, `_merge_clips`,
+`FasterWhisperTranscriber`)
+
 ## deliverable
 
 The file a person keeps: `<input stem>.<code>.<ext>`, where `output.name` selects the code
@@ -221,16 +246,16 @@ Where: `src/subsmith/onscreen/classify.py`
 
 ## dropped span
 
-A span of decoded lines kept out of one target's subtitle file by the language routing
-rule, evaluated for that target: a line whose label is that target is dropped with reason
-`target language`, and a line whose label resolves to no shipped profile is dropped with
-reason `unsupported language`. A job with several targets routes each target on its own
-tag, so a line in one target's language is kept and translated for another. It is recorded
-in that target's `qa.json` under `dropped` with its start and end in milliseconds, its
-language (the shipped profile's tag when the label resolves through the registry, or the
-unsupported token, or `other` from the gateway model), and the reason. Adjacent dropped
-lines of one language and reason merge into one span, and the run prints one line per
-target naming its spans.
+A span of decoded lines the language routing rule reports for one target on a mixed file
+(more than one label, or a label outside the targets): every line is kept, so a reported
+line's reason is `kept`, whether its label is that target or resolves to no shipped profile.
+A job with several targets routes each target on its own tag, so a line in one target's
+language is kept, written as spoken for that target, and translated for another. The span
+is recorded in that target's `qa.json` under `dropped` with its start and end in
+milliseconds, its language (the shipped profile's tag when the label resolves through the
+registry, the unsupported token, or `other` from the gateway model), and the reason.
+Adjacent reported lines of one language and reason merge into one span, and the run prints
+one line per target naming its spans.
 
 Where: `src/subsmith/pipeline/interpretation.py` (`DroppedSpan`, `route_lines`),
 `src/subsmith/pipeline/output.py` (`load_segments`), `src/subsmith/pipeline/qa.py`
@@ -297,12 +322,11 @@ Where: `src/subsmith/onscreen/sampling.py` (`FrameSource`),
 
 The working file `glossary.tsv` in the job directory: rows of source term, target rendering
 and a free note. It is generated after the first recognition pass, used as hotwords for the
-second, injected into the translation prompt of each chunk whose text mentions the source
-term, and audited against the finished cues of a target whose tag differs from the kept
-lines' labels; a job whose kept lines all already read in every target skips nomination and
-glossary audit, while rows already in the file still run as pass-two
-hotwords. It is loaded and extended rather than replaced, so a re-run inherits the rows
-already in the file.
+second, injected into the prompt of every translation chunk that carries a row with a
+rendering, and audited against the finished cues of any target that has a line to translate;
+a job whose kept lines all already read in every target skips nomination and glossary audit,
+while rows already in the file still run as pass-two hotwords. It is loaded and extended
+rather than replaced, so a re-run inherits the rows already in the file.
 A file that cannot be read, including one saved in a legacy encoding, or a row that cannot
 be parsed does not abort the job after recognition: the stage rebuilds the file from the
 nominated terms and records the read or parse error in the glossary warning in `qa.json`.
@@ -316,12 +340,15 @@ Where: `src/subsmith/pipeline/glossary.py`
 ## glossary audit
 
 The check that a term the glossary fixed a rendering for still appears that way in the
-finished cues of a target whose tag differs from the kept lines' labels; a target matching
-every kept line is not audited, because no translation prompt carried the rendering. Its
-warnings land in `qa.json`, so a drifted name is a reported number and not a silent change.
+finished cues of a target with at least one line to translate, which is a kept line whose
+label names a shipped profile and differs from the target. A target whose kept lines all
+already read in its own language, or name no shipped profile, has nothing to translate, so
+the audit is handed no glossary rows and reports nothing, because no translation prompt
+took a rendering. Its warnings land in `qa.json`, so a drifted name is a reported number
+and not a silent change.
 
 Where: `src/subsmith/pipeline/output.py` (`glossary_audit`),
-`src/subsmith/pipeline/glossary.py`
+`src/subsmith/pipeline/glossary.py`, `src/subsmith/pipeline/run.py` (`_tail`)
 
 ## help
 
@@ -344,8 +371,11 @@ Where: `src/subsmith/paths.py` (`app_paths`), `src/subsmith/cli/__init__.py`
 
 Glossary terms handed to the recogniser on the second pass, so a name it misheard the first
 time is biased toward the spelling the job settled on. Every source term is a hotword, with
-or without a rendering; only a row with a rendering whose term occurs in a chunk's text is
-injected into that chunk's translation prompt.
+or without a rendering. Pass two takes them two ways: a video-wide list of every source term
+and, per decode window, the terms whose nominated line ids start inside that window plus the
+rows the context names with no line at all, expanded with their renderings and trimmed at a
+term boundary under the prompt token budget. A row with a rendering is injected into every
+translation chunk's prompt whether or not the chunk's text mentions it.
 
 Where: `src/subsmith/pipeline/glossary.py`, `src/subsmith/pipeline/transcribe.py`,
 `src/subsmith/pipeline/translate.py`
@@ -366,16 +396,15 @@ Where: `src/subsmith/cli/inspect.py` (`inspect_job`, `Check`)
 
 The module holding the language routing rule, kept under its historical name. Every
 decoded line carries one label; with target set T (a job routes each target with its own
-tag) and label L, a line in T is dropped with reason `target language`, a line resolving to
-a shipped profile is kept and translated, and an unsupported label is dropped with reason
-`unsupported language`. If no kept source line exists but a target-language line does, the
-target lines are kept as spoken (`same_language`). A file whose speech has no shipped
-profile is refused with exit 1 naming the labels detected and writes no subtitle file.
-Recognition decodes with faster-whisper's multilingual mode, one language per decode
-window: voice-activity clips cut at its pauses are merged into a candidate window up to 30 s
-long, each candidate is detected once, and a candidate detected under 0.9 confidence is
-split at any language change the detector finds inside it; labelling reads the transcript
-text and the local speech-run detector is the fallback.
+tag) and label L, a line in T is kept and written as spoken, a line resolving to a shipped
+profile and not in T is kept and translated, and an unsupported label is kept and written
+as spoken. A reported line on a mixed file is recorded with reason `kept`. A file whose
+speech has no shipped profile is refused with exit 1 naming the labels detected and writes
+no subtitle file. Recognition runs two passes over sentence decode windows: voice-activity
+clips are packed into windows up to the 30 s encoder read, each window closes at its first
+pause once it holds at least 10 s and is decoded at temperature 0 only in the language its
+own detection names over the whole span, and labelling reads the transcript text and the
+local speech-run detector is the fallback.
 
 Where: `src/subsmith/pipeline/interpretation.py` (`route_lines`, `Routing`),
 `src/subsmith/pipeline/labelling.py`, `src/subsmith/pipeline/transcribe.py`
@@ -451,6 +480,41 @@ filters the list to one language, and an unknown tag exits 2 with the tag in the
 
 Where: `src/subsmith/cli/languages.py` (`shipped_languages`, `main`)
 
+## localization check
+
+One gateway call per job, right after the recognition passes and routing and before
+translation, over the kept recognised lines: each line's text, language label and the job
+context. It flags only clear errors (a name the context contradicts, a mis-hearing, text
+that is not a sentence in its language) as `LineFlag` values, optionally with the wrong
+word's `term` and its target `rendering`. The validator refuses an unknown id, a duplicate,
+an unknown key or a blank reason, and a rejected answer is retried once; an unavailable
+endpoint records no flags and does not fail the run. Flags are recorded in `qa.json` under
+`flagged` as objects carrying `id`, `reason`, `term`, `rendering` and `repair`, where
+`repair` is the accepted candidate's origin or empty, and the flag rides on to the meaning
+repair stage.
+
+Where: `src/subsmith/pipeline/localization.py` (`LineFlag`, `validate_flags`),
+`src/subsmith/pipeline/openai_client.py` (`OpenAILineLocalizer`),
+`src/subsmith/pipeline/run.py` (`_head`)
+
+## meaning repair
+
+The source-side repair of a line the localization check flagged: the line is re-read from
+wider decode windows (the flagged span pulled back one voice-activity clip and forward one,
+at temperature 0, with the glossary and the flag's term and rendering as hotwords), and a
+meaning picker chooses among the original and the candidate decodes by meaning against the
+context, never by fluency. A line with no picker, no differing candidate, or no repairer
+keeps its recognised text. A repaired line goes back to the localization check, up to three
+tries with the latest reason; the replacement is accepted when the check no longer flags
+the line, when no localizer is wired, or when the recheck raises a localization error
+(fail-open, so a checker outage never discards a repair the run already made), and the
+line keeps the winning text and its words clamped to its own span. A
+line still flagged after the last try, or a flag the repair never changed, becomes an
+unfixed `meaning` audit flag for the rescue helper.
+
+Where: `src/subsmith/pipeline/repair.py` (`repair_flagged`, `FasterWhisperRepairer`),
+`src/subsmith/pipeline/run.py` (`_head`)
+
 ## model install
 
 The result of resolving a job's on-screen models: the pinned files the language pair names,
@@ -482,13 +546,18 @@ Where: `models.toml`, `src/subsmith/model_lock.py`
 ## nominator
 
 The endpoint call after the first recognition pass that names the terms whose rendering has
-to stay consistent: names, places, works, dishes and recurring words. The caller keeps only
-terms that occur literally in the first pass's kept text, so a model cannot invent a term.
-A job whose kept lines all already read in every target makes no nomination call, and rows
-already in `glossary.tsv` still run as pass-two hotwords. A nomination that fails leaves a
-warning in `qa.json` and the job continues without new terms.
+to stay consistent: names, places, works, dishes and recurring words. Each answer carries
+the correct spoken spelling, the wrong `heard` spelling the transcript shows, the pass-one
+line ids where the term is spoken, and the English rendering. A term enters the glossary
+when the transcript spells either its term or its heard form, or when the job context names
+it, so a model cannot invent a term while a mis-heard or never-spelled name the context
+states can still enter; context-named rows come first, the merge adds at most forty rows,
+and a rendering that equals another row's source term is refused. A job whose kept lines
+all already read in every target makes no nomination call, and rows already in
+`glossary.tsv` still run as pass-two hotwords. A nomination that fails leaves a warning in
+`qa.json` and the job continues without new terms.
 
-Where: `src/subsmith/pipeline/glossary.py`
+Where: `src/subsmith/pipeline/glossary.py` (`merge_glossary`, `NominatedTerm`)
 
 ## onscreen.json
 
@@ -518,6 +587,21 @@ when sound started, and the distance to the first cue is the number worth readin
 
 Where: `src/subsmith/pipeline/output.py`
 
+## output audit
+
+The final-output check over what a viewer will read, in three parts: a per-line language
+re-decode of the line's own audio, one gateway review of the final subtitle text shown
+beside its recognised source line, and two coverage checks over the finished cues (every
+kept line under a cue, every cue over a line). A line flagged `meaning` is re-translated
+with the reviewer's reason as feedback and sent back to the reviewer, up to three tries; a
+line flagged `language` is replaced by the better-fitting decode. A blank subtitle text is
+flagged `uncovered` with no model call, and a line still flagged is recorded as an unfixed
+audit flag. Automatic repair is re-translation and the language replacement only, and
+nothing here invents a line for speech that was never recognised.
+
+Where: `src/subsmith/pipeline/audit.py` (`audit_language`, `audit_text`, `audit_cues`),
+`src/subsmith/pipeline/run.py` (`_head`, `_tail`)
+
 ## output settings
 
 The `output` table of settings.toml: `format` selects which deliverables are written (both,
@@ -537,10 +621,13 @@ Where: `src/subsmith/settings.py` (`OutputSettings`), `src/subsmith/pipeline/nam
 Two recognition passes over the same audio. Pass one is raw recognition and produces the
 text the glossary is nominated from; a job whose kept lines all already read in every target
 makes no nomination, so only rows already in `glossary.tsv` bias pass two. Pass two runs
-with the glossary as hotwords. Where the passes agree the text is kept, and where they
-disagree pass two's spelling wins with the segment id recorded in `pass_disagreements`. A
-difference in segment count or in line spans leaves no honest pairing, so pass one is kept
-whole and nothing is recorded for the mismatch: `pass_disagreements` stays empty.
+with the glossary rows as its video-wide hotwords and, per decode window, the terms whose
+nominated line ids fall in that window plus context-only rows, trimmed to the prompt token
+budget. Lines are paired by greatest time overlap, not by index: a paired line keeps pass
+one's timing and language label and takes pass two's wording only when it looks like a
+plausible correction (not a hint echo, no collapsed word times, not Latin text over a
+non-Latin line); the paired segment id is recorded in `pass_disagreements`. A line with no
+overlapping pass-two segment keeps pass one's text.
 
 Where: `src/subsmith/pipeline/run.py` (`merge_passes`), `src/subsmith/pipeline/types.py`
 
@@ -621,16 +708,21 @@ The report a run leaves behind: cue count, covered duration, reading speed, long
 overlap count, the furthest cue-to-word delta, trim and condense counts, glossary warnings,
 the audio onset against the first cue, the count of untranslated ids (the ids stay in
 `translated.json`), pass disagreements, the container offset, the device and model that ran,
-the resolved source and target tags, the dropped spans the routing rule kept out of the
-subtitle file, and the on-screen block when the job ran that stage. `source_tag` names the
-kept lines' distinct source labels, sorted and joined with `+` when the speech changed
-language.
+the resolved source and target tags, the dropped spans the routing rule reports for that
+target, the on-screen block when the job ran that stage, and, when anything was flagged, the
+`flagged` rows from the localization check and the `audit` rows from the final-output audit.
+`source_tag` names the kept lines' distinct source labels, sorted and joined with `+` when
+the speech changed language.
 The cue measurements are recomputed from the finished cues and the recognized words; the
 untranslated count is what the translate stage recorded, the disagreements are what the
 pass merge recorded, the onset is measured from the audio, and the offset, device, model
-and tags come from the probe, the transcriber and the line labels. The on-screen block is
-what the stage returned: the engine, the provider it ran on, the sampled frames, the
-fragments read, the discarded dialogue captions, the card count, the attribution texts,
+and tags come from the probe, the transcriber and the line labels. The `flagged` rows carry
+`id`, `reason`, `term`, `rendering` and `repair`, where `repair` is the origin of the
+accepted repair candidate or empty; the `audit` rows carry `id`, `kind`, `reason` and `fix`,
+where `fix` is empty, `translated`, `redecoded` or `rescued`; each list is absent when it is
+empty. The on-screen
+block is what the stage returned: the engine, the provider it ran on, the sampled frames,
+the fragments read, the discarded dialogue captions, the card count, the attribution texts,
 the count of attribution cards left untranslated and any note: that the engine read
 nothing, that the input has no picture, that the container reports no duration to sample a
 second from, that a sampled second could not be decoded, or that the run went to the CPU.
@@ -742,6 +834,23 @@ without a rendering is context only and is not injected as a rule.
 
 Where: `src/subsmith/pipeline/glossary.py`, `src/subsmith/pipeline/prompt.py`
 
+## rescue helper
+
+The bounded model loop over lines the final-output audit or the localization check flagged
+and left unfixed: `meaning` and `uncovered` flags with no fix. For each line the model
+chooses one action per step from a closed set (listen to the line's own audio in a language,
+translate a candidate, accept a text, give up), and each action goes through deterministic
+tools: a whisper listener over the line's span and, when the target translates, the
+translator. A line gets at most four steps; only an accepted text that is non-blank and
+differs from the current one replaces it and records `rescued` as the flag's fix. A line
+the loop gives up on, or a model or tool failure, keeps its text and its flag unfixed.
+A same-language target has no translator and its loop still listens and accepts. Coverage
+flags raised after fit are offered on the same terms: an accepted text is fitted again and
+the flag records `rescued` only when the new cues cover the line.
+
+Where: `src/subsmith/pipeline/rescue.py` (`rescue_lines`, `ListenAndTranslate`),
+`src/subsmith/pipeline/run.py` (`_tail`)
+
 ## resume
 
 A run given an existing job directory validates each stage's committed artifact (the
@@ -852,8 +961,8 @@ Where: `src/subsmith/pipeline/types.py` (`Segment`)
 ## segments.json
 
 The recognized segments the run kept after merging the two passes, each carrying its
-language label, with the dropped spans the shared head routing kept out of the job. Each
-target's own dropped spans are written to its `qa.json`, because routing is per target. It
+language label, with the reported spans (`kept`) the shared head routing recorded. Each
+target's own reported spans are written to its `qa.json`, because routing is per target. It
 is job state for resume and for the QA numbers, never a deliverable. A file written before
 per-line labels existed does not resume, so its recognition runs again.
 
@@ -933,10 +1042,11 @@ Where: `src/subsmith/languages/tags.py` (`Tag`)
 ## term
 
 One glossary row: a source term, an optional rendering and an optional note. A term whose
-rendering has to stay consistent is injected into the prompt of each chunk whose text
-mentions the source term and audited against the finished cues of a target whose tag differs
-from the kept lines' labels; a same-language job gets neither, while the row still supplies
-a hotword. A term with no rendering is context only.
+rendering has to stay consistent is injected into the prompt of every translation chunk,
+whether or not the chunk's text mentions it, and audited against the finished cues of any
+target that has a line to translate; a target whose kept lines all already read in its own
+language gets neither, while the row still supplies a hotword. A term with no rendering is
+context only.
 
 Where: `src/subsmith/pipeline/glossary.py`
 
@@ -953,20 +1063,34 @@ fails when a fast test calls subprocess or sleeps without a marker.
 
 Where: `pyproject.toml`, `scripts/check.sh`, `scripts/test_hygiene.py`
 
+## timing.json
+
+The opt-in wall-time counters for one run, enabled by the environment variable
+`SUBSMITH_TIMING`; unset, every timed block is empty and no file is written. With it set,
+each named phase and gateway call kind accumulates a call count, total seconds and longest
+single call, and the run writes `job/timing.json` as a working file, never a deliverable.
+The counters are instrumentation only and change nothing a run produces.
+
+Where: `src/subsmith/pipeline/timing.py` (`timed`, `write`, `ENV_VAR`)
+
 ## translate
 
-The stage that turns segments into translated text without ever trusting a whole answer;
-every chunk carries one source language (the label of the consecutive lines in it) and one
-target, and the prompt is composed from that line's source profile and the target profile. A
-target whose tag equals a kept line's label writes the recognised text for that line as
-spoken and calls nothing for it. Answers are keyed by segment id and nothing in the request
-or
+The stage that turns segments into translated text without ever trusting a whole answer.
+A chunk holds up to twenty consecutive lines in transcript order and may mix source
+languages: each line is tagged with its own language label, the chunk's language names its
+distinct labels sorted and joined with `+`, and the prompt is composed from the target
+profile and every source profile in the chunk, with one profile's rules for a
+single-language chunk and a `## Source languages` block plus the tagged-line rule for
+several. A kept line whose label equals the target's tag, or names no shipped profile, is
+written as spoken and calls nothing for it. Answers are keyed by segment id and nothing in
+the request or
 the answer carries a time, and a partly believable payload is rejected wholesale.
 `translated.json` is rewritten atomically after every chunk, and a kill leaves a partial
 file that `load_translated` rejects: the next run translates again from the first chunk,
 while earlier stages resume from their artifacts.
 
-Where: `src/subsmith/pipeline/translate.py`
+Where: `src/subsmith/pipeline/translate.py`, `src/subsmith/pipeline/prompt.py`
+(`compose_prompt`)
 
 ## translated.json
 

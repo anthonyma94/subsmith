@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from subsmith.pipeline.audit import AUDIT_KINDS, AuditFlag
 from subsmith.pipeline.interpretation import DroppedSpan
 from subsmith.pipeline.output import write_json
 from subsmith.pipeline.types import FieldError
@@ -168,7 +169,7 @@ QA_FIELDS: tuple[str, ...] = (
     "dropped",
 )
 
-OPTIONAL_QA_FIELDS: tuple[str, ...] = ("onscreen",)
+OPTIONAL_QA_FIELDS: tuple[str, ...] = ("onscreen", "flagged", "audit")
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,6 +197,8 @@ class QaReport:
     target_tag: str
     dropped: tuple[DroppedSpan, ...] = ()
     onscreen: OnscreenReport | None = None
+    flagged: tuple[tuple[int, str, str, str, str], ...] = ()
+    audit: tuple[AuditFlag, ...] = ()
 
     def __post_init__(self) -> None:
         for name in (
@@ -225,6 +228,27 @@ class QaReport:
                     f"qa.dropped[{index}] must be a DroppedSpan, got {type(span).__name__}"
                 )
         object.__setattr__(self, "dropped", dropped)
+        flagged = tuple(self.flagged)
+        for index, item in enumerate(flagged):
+            if (
+                not isinstance(item, tuple)
+                or len(item) != 5
+                or isinstance(item[0], bool)
+                or not isinstance(item[0], int)
+                or not all(isinstance(part, str) for part in item[1:])
+            ):
+                raise FieldError(
+                    f"qa.flagged[{index}] must be (int, reason, term, rendering, chosen),"
+                    f" got {item!r}"
+                )
+        object.__setattr__(self, "flagged", flagged)
+        audit = tuple(self.audit)
+        for audit_index, entry in enumerate(audit):
+            if not isinstance(entry, AuditFlag):
+                raise FieldError(
+                    f"qa.audit[{audit_index}] must be an AuditFlag, got {type(entry).__name__}"
+                )
+        object.__setattr__(self, "audit", audit)
         if self.onscreen is not None and not isinstance(self.onscreen, OnscreenReport):
             raise FieldError(
                 f"qa.onscreen must be an OnscreenReport, got {type(self.onscreen).__name__}"
@@ -255,6 +279,19 @@ class QaReport:
         }
         if self.onscreen is not None:
             payload["onscreen"] = self.onscreen.to_dict()
+        if self.flagged:
+            payload["flagged"] = [
+                {
+                    "id": segment_id,
+                    "reason": reason,
+                    "term": term,
+                    "rendering": rendering,
+                    "repair": chosen,
+                }
+                for segment_id, reason, term, rendering, chosen in self.flagged
+            ]
+        if self.audit:
+            payload["audit"] = [flag.to_dict() for flag in self.audit]
         return payload
 
     @classmethod
@@ -280,6 +317,57 @@ class QaReport:
                     f"{where}.onscreen must be an object, got {type(raw_onscreen).__name__}"
                 )
             onscreen = OnscreenReport.from_dict(raw_onscreen, f"{where}.onscreen")
+        raw_flagged = data.get("flagged", [])
+        if not isinstance(raw_flagged, list):
+            raise FieldError(f"{where}.flagged must be a list, got {type(raw_flagged).__name__}")
+        flagged: list[tuple[int, str, str, str, str]] = []
+        for index, item in enumerate(raw_flagged):
+            allowed = {"id", "reason", "term", "rendering", "repair"}
+            if not isinstance(item, Mapping) or "id" not in item or "reason" not in item:
+                raise FieldError(f"{where}.flagged[{index}] must be an object with id and reason")
+            unknown = sorted(set(item) - allowed)
+            if unknown:
+                raise FieldError(
+                    f"{where}.flagged[{index}] has unknown field(s): {', '.join(unknown)}"
+                )
+            flagged.append(
+                (
+                    _int(item["id"], f"{where}.flagged[{index}].id"),
+                    _text(item["reason"], f"{where}.flagged[{index}].reason"),
+                    _text(item.get("term", ""), f"{where}.flagged[{index}].term", blank=True),
+                    _text(
+                        item.get("rendering", ""),
+                        f"{where}.flagged[{index}].rendering",
+                        blank=True,
+                    ),
+                    _text(item.get("repair", ""), f"{where}.flagged[{index}].repair", blank=True),
+                )
+            )
+        raw_audit = data.get("audit", [])
+        if not isinstance(raw_audit, list):
+            raise FieldError(f"{where}.audit must be a list, got {type(raw_audit).__name__}")
+        audit_items: list[AuditFlag] = []
+        for index, item in enumerate(raw_audit):
+            where_item = f"{where}.audit[{index}]"
+            allowed_audit = {"id", "kind", "reason", "fix"}
+            if not isinstance(item, Mapping):
+                raise FieldError(f"{where_item} must be an object")
+            unknown = sorted(set(item) - allowed_audit)
+            if unknown:
+                raise FieldError(f"{where_item} has unknown field(s): {', '.join(unknown)}")
+            kind = _text(_take(item, "kind", where_item), f"{where_item}.kind")
+            if kind not in AUDIT_KINDS:
+                raise FieldError(
+                    f"{where_item}.kind must be one of {', '.join(AUDIT_KINDS)}, got {kind!r}"
+                )
+            audit_items.append(
+                AuditFlag(
+                    line_id=_int(_take(item, "id", where_item), f"{where_item}.id"),
+                    kind=kind,
+                    reason=_text(_take(item, "reason", where_item), f"{where_item}.reason"),
+                    fix=_text(item.get("fix", ""), f"{where_item}.fix", blank=True),
+                )
+            )
         return cls(
             cue_count=data["cue_count"],
             covered_duration_ms=data["covered_duration_ms"],
@@ -302,6 +390,8 @@ class QaReport:
             target_tag=data["target_tag"],
             dropped=tuple(dropped_spans),
             onscreen=onscreen,
+            flagged=tuple(flagged),
+            audit=tuple(audit_items),
         )
 
 

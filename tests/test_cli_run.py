@@ -19,6 +19,7 @@ import os
 import re
 import signal
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from pathlib import Path
 from types import FrameType
 from typing import Any
@@ -47,8 +48,11 @@ from tests.fakes import (
     GOLDEN_SEGMENTS,
     FakeLabeller,
     FakeLanguageDetector,
+    FakeLocalizer,
     FakeMediaRunner,
     FakeNominator,
+    FakeRescueModel,
+    FakeReviewer,
     FakeTranscriber,
     FakeTranslator,
     RunDetection,
@@ -246,6 +250,9 @@ def run_cli(
     kwargs.setdefault("runner", FakeMediaRunner())
     kwargs.setdefault("translator_for", lambda target: FakeTranslator())
     kwargs.setdefault("labeller", FakeLabeller())
+    kwargs.setdefault("localizer", FakeLocalizer())
+    kwargs.setdefault("reviewer", FakeReviewer())
+    kwargs.setdefault("rescue_model", FakeRescueModel())
     kwargs.setdefault("onscreen", OnscreenStage(engine=EngineName.OFF))
     code = main(["--home", str(home), "run", *arguments], **kwargs)  # type: ignore[arg-type]
     captured = capsys.readouterr()
@@ -273,6 +280,9 @@ def run_cli_clocked(
     kwargs.setdefault("transcriber", FakeTranscriber())
     kwargs.setdefault("runner", FakeMediaRunner())
     kwargs.setdefault("translator_for", lambda target: FakeTranslator())
+    kwargs.setdefault("localizer", FakeLocalizer())
+    kwargs.setdefault("reviewer", FakeReviewer())
+    kwargs.setdefault("rescue_model", FakeRescueModel())
     kwargs.setdefault("onscreen", OnscreenStage(engine=EngineName.OFF))
     code = subsmith.cli.run.main(
         arguments,
@@ -1183,6 +1193,7 @@ def test_one_sigint_finishes_the_stage_and_exits_130_with_a_resumable_job_direct
             audio_path: Path,
             *,
             hotwords: Sequence[str] = (),
+            window_hotwords: Any = None,
             pass_index: int = PASS_ONE,
             on_progress: ProgressCallback | None = None,
             on_phase: Any = None,
@@ -1192,6 +1203,7 @@ def test_one_sigint_finishes_the_stage_and_exits_130_with_a_resumable_job_direct
             return super().transcribe(
                 audio_path,
                 hotwords=hotwords,
+                window_hotwords=window_hotwords,
                 pass_index=pass_index,
                 on_progress=on_progress,
                 on_phase=on_phase,
@@ -1252,6 +1264,7 @@ def test_a_second_sigint_exits_without_waiting_for_the_stage(
             audio_path: Path,
             *,
             hotwords: Sequence[str] = (),
+            window_hotwords: Any = None,
             pass_index: int = PASS_ONE,
             on_progress: ProgressCallback | None = None,
             on_phase: Any = None,
@@ -1265,6 +1278,7 @@ def test_a_second_sigint_exits_without_waiting_for_the_stage(
             return super().transcribe(
                 audio_path,
                 hotwords=hotwords,
+                window_hotwords=window_hotwords,
                 pass_index=pass_index,
                 on_progress=on_progress,
                 on_phase=on_phase,
@@ -1799,7 +1813,7 @@ TARGET_LANGUAGE_SEGMENT = Segment(
 MIXED_SEGMENTS = (*GOLDEN_SEGMENTS, TARGET_LANGUAGE_SEGMENT)
 
 
-def test_a_run_that_drops_target_language_lines_prints_one_line_naming_them(
+def test_a_run_that_keeps_target_language_lines_writes_them_and_reports_them(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     home = write_home(tmp_path)
@@ -1816,9 +1830,9 @@ def test_a_run_that_drops_target_language_lines_prints_one_line_naming_them(
 
     assert code == 0, err
     dropped_lines = [line for line in out.splitlines() if "dropped" in line]
-    assert dropped_lines == ["dropped 1 span: 10000-11000 ms en (target language)"]
+    assert dropped_lines == ["dropped 1 span: 10000-11000 ms en (kept)"]
     srt = (tmp_path / "input.en.srt").read_text(encoding="utf-8")
-    assert "The interview starts now." not in srt
+    assert "The interview starts now." in srt
     job_dir = next(path for path in (home / "data" / "jobs").iterdir() if path.is_dir())
     qa = json.loads((job_dir / "qa.json").read_text(encoding="utf-8"))
     assert qa["dropped"] == [
@@ -1826,7 +1840,7 @@ def test_a_run_that_drops_target_language_lines_prints_one_line_naming_them(
             "start_ms": 10_000,
             "end_ms": 11_000,
             "language": "en",
-            "reason": "target language",
+            "reason": "kept",
         }
     ]
 
@@ -1849,8 +1863,8 @@ def test_a_multi_target_run_reports_each_targets_own_dropped_spans(
     assert code == 0, err
     dropped_lines = [line for line in out.splitlines() if line.startswith("dropped ")]
     assert dropped_lines == [
-        "dropped 1 span for en: 10000-11000 ms en (target language)",
-        "dropped 1 span for ko: 1240-8660 ms ko (target language)",
+        "dropped 1 span for en: 10000-11000 ms en (kept)",
+        "dropped 1 span for ko: 1240-8660 ms ko (kept)",
     ]
 
     second = write_video(tmp_path, "second.mkv")
@@ -1873,7 +1887,7 @@ def test_a_multi_target_run_reports_each_targets_own_dropped_spans(
                     "start_ms": 10_000,
                     "end_ms": 11_000,
                     "language": "en",
-                    "reason": "target language",
+                    "reason": "kept",
                 }
             ],
             "target": "en",
@@ -1885,7 +1899,7 @@ def test_a_multi_target_run_reports_each_targets_own_dropped_spans(
                     "start_ms": 1_240,
                     "end_ms": 8_660,
                     "language": "ko",
-                    "reason": "target language",
+                    "reason": "kept",
                 }
             ],
             "target": "ko",
@@ -1950,6 +1964,8 @@ def test_quiet_run_keeps_only_written_paths_for_dropped_spans_and_keeps_json_eve
     seams: dict[str, Any] = {
         "transcriber": FakeTranscriber(MIXED_SEGMENTS),
         "labeller": FakeLabeller(),
+        "localizer": FakeLocalizer(),
+        "reviewer": FakeReviewer(),
         "runner": FakeMediaRunner(),
         "onscreen": OnscreenStage(engine=EngineName.OFF),
         "translator_for": lambda target: FakeTranslator(),
@@ -2032,12 +2048,12 @@ def test_a_json_run_emits_one_dropped_event_and_keeps_the_human_line_on_stderr(
                     "start_ms": 10_000,
                     "end_ms": 11_000,
                     "language": "en",
-                    "reason": "target language",
+                    "reason": "kept",
                 }
             ],
         }
     ]
-    assert "dropped 1 span: 10000-11000 ms en" in err
+    assert "dropped 1 span: 10000-11000 ms en (kept)" in err
 
 
 def test_a_file_whose_only_speech_has_no_shipped_profile_exits_1_naming_it(
@@ -2045,7 +2061,8 @@ def test_a_file_whose_only_speech_has_no_shipped_profile_exits_1_naming_it(
 ) -> None:
     home = write_home(tmp_path)
     video = write_video(tmp_path)
-    transcriber = FakeTranscriber((TARGET_LANGUAGE_SEGMENT,))
+    unsupported = replace(TARGET_LANGUAGE_SEGMENT, language=None)
+    transcriber = FakeTranscriber((unsupported,))
     detector = FakeLanguageDetector((RunDetection(SpeechRun(10_000, 11_000), "fr"),))
 
     code, out, err = run_cli(
@@ -2068,6 +2085,64 @@ def test_a_file_whose_only_speech_has_no_shipped_profile_exits_1_naming_it(
     job_dir = next(path for path in (home / "data" / "jobs").iterdir() if path.is_dir())
     for name in ("segments.json", "cues.json", "qa.json", "translated.json"):
         assert not (job_dir / name).exists(), name
+
+
+def test_the_cli_wires_the_localization_check_and_reports_its_flags_in_qa(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    localizer = FakeLocalizer({2: "mis-heard name"})
+
+    code, _, err = run_cli(
+        home,
+        [str(video), "--source", "ko"],
+        capsys,
+        transcriber=FakeTranscriber(),
+        labeller=FakeLabeller(),
+        localizer=localizer,
+    )
+
+    assert code == 0, err
+    assert len(localizer.calls) == 1
+    job_dir = next(path for path in (home / "data" / "jobs").iterdir() if path.is_dir())
+    qa = json.loads((job_dir / "qa.json").read_text(encoding="utf-8"))
+    assert qa["flagged"] == [
+        {"id": 2, "reason": "mis-heard name", "term": "", "rendering": "", "repair": ""}
+    ]
+
+
+def test_the_cli_wires_the_output_reviewer_and_reports_its_flags_in_qa(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    reviewer = FakeReviewer({2: "it says the wrong thing"})
+
+    code, _, err = run_cli(
+        home,
+        [str(video), "--source", "ko"],
+        capsys,
+        transcriber=FakeTranscriber(),
+        labeller=FakeLabeller(),
+        reviewer=reviewer,
+    )
+
+    assert code == 0, err
+    assert len(reviewer.calls) == 1
+    first_call_lines = reviewer.calls[0]["lines"]
+    assert isinstance(first_call_lines, tuple)
+    assert len(first_call_lines) == 3
+    job_dir = next(path for path in (home / "data" / "jobs").iterdir() if path.is_dir())
+    qa = json.loads((job_dir / "qa.json").read_text(encoding="utf-8"))
+    assert qa["audit"] == [
+        {
+            "id": 2,
+            "kind": "meaning",
+            "reason": "it says the wrong thing",
+            "fix": "",
+        }
+    ]
 
 
 # --- the total elapsed time at the end of a successful run ------------------------------

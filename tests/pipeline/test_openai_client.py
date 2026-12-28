@@ -34,6 +34,7 @@ from subsmith.pipeline.openai_client import (
 )
 from subsmith.pipeline.protocols import TranslationRequest, TranslationUnit
 from subsmith.pipeline.translate import ProviderRefusal, RequestFailed, ResponseRejected
+from subsmith.pipeline.types import FieldError
 from subsmith.settings import load_settings
 from tests.fakes import GOLDEN_SEGMENTS, GOLDEN_TRANSLATIONS
 
@@ -44,6 +45,10 @@ def ko() -> LanguageProfile:
 
 def en() -> LanguageProfile:
     return load_pair("ko", "en").target
+
+
+def ja() -> LanguageProfile:
+    return load_pair("ja", "en").source
 
 
 def json_reply(pairs: Mapping[int, str]) -> str:
@@ -451,6 +456,87 @@ def test_only_a_content_policy_answer_is_a_refusal() -> None:
             client.complete(({"role": "user", "content": "{}"},), response_format=JSON_OBJECT)
 
 
+def test_a_mixed_request_names_both_sources_and_tags_each_line_with_its_language() -> None:
+    from subsmith.pipeline.protocols import TranslationUnit
+
+    client = ScriptedChatClient([json.dumps({"1": "hi", "2": "hello"}, ensure_ascii=False)])
+    translator = OpenAITranslator(client=client, target=en(), sources={"ko": ko(), "ja": ja()})
+    request = TranslationRequest(
+        units=(
+            TranslationUnit(1, "안녕", language="ko"),
+            TranslationUnit(2, "やあ", language="ja"),
+        ),
+        source_lang="ja+ko",
+        target_lang="en",
+    )
+
+    translator.translate(request)
+
+    system = client.system_prompts[0]
+    assert "## Source languages" in system
+    assert "from Japanese [ja] and Korean [ko]" in system
+    assert "lang" in system
+    payload = json.loads(client.user_payloads[0])
+    assert payload == {"1": {"lang": "ko", "text": "안녕"}, "2": {"lang": "ja", "text": "やあ"}}
+
+
+def test_a_single_language_request_sends_plain_text_lines() -> None:
+    from subsmith.pipeline.protocols import TranslationUnit
+
+    client = ScriptedChatClient([json.dumps({"1": "hi"}, ensure_ascii=False)])
+    translator = OpenAITranslator(client=client, target=en(), sources={"ko": ko()})
+    request = TranslationRequest(
+        units=(TranslationUnit(1, "안녕", language="ko"),),
+        source_lang="ko",
+        target_lang="en",
+    )
+
+    translator.translate(request)
+
+    assert "## Source language:" in client.system_prompts[0]
+    assert json.loads(client.user_payloads[0]) == {"1": "안녕"}
+
+
+def test_a_source_tag_with_no_shipped_profile_is_refused_by_name() -> None:
+    from subsmith.pipeline.protocols import TranslationUnit
+
+    client = ScriptedChatClient([json.dumps({"1": "hello"}, ensure_ascii=False)])
+    translator = OpenAITranslator(client=client, target=en(), sources={"ko": ko()})
+    request = TranslationRequest(
+        units=(TranslationUnit(1, "bonjour", language="fr"),),
+        source_lang="fr",
+        target_lang="en",
+    )
+
+    with pytest.raises(FieldError, match="no source profile for 'fr'"):
+        translator.translate(request)
+
+
+def test_the_nominator_reads_heard_spellings_and_line_ids() -> None:
+    from subsmith.pipeline.openai_client import OpenAITermNominator
+
+    reply = json.dumps(
+        {
+            "terms": [
+                {
+                    "term": "ジヒョ",
+                    "heard": "千代",
+                    "lines": [12, "12"],
+                    "rendering": "Jihyo",
+                    "kind": "person",
+                }
+            ]
+        },
+        ensure_ascii=False,
+    )
+    client = ScriptedChatClient([reply])
+    terms = OpenAITermNominator(client=client).nominate(GOLDEN_SEGMENTS)
+
+    assert terms[0].term == "ジヒョ"
+    assert terms[0].heard == "千代"
+    assert terms[0].lines == (12,)
+
+
 def test_a_refusal_names_the_call_it_came_from() -> None:
     translator = OpenAITranslator(
         client=ScriptedChatClient([ProviderRefusal("content_policy_violation", call="chat")]),
@@ -531,3 +617,167 @@ def test_an_empty_labelling_transcript_makes_no_call() -> None:
 
     assert labeller.label(()) == {}
     assert client.calls == []
+
+
+# --- the final-output reviewer: one call, the source beside the subtitle ----------------
+
+
+def output_lines() -> tuple[Any, ...]:
+    from subsmith.pipeline.audit import OutputLine
+
+    return (
+        OutputLine(
+            line_id=1, language="ko", source="오늘은 진짜 일찍 왔네요.", text="You came early."
+        ),
+        OutputLine(
+            line_id=2, language="ko", source="무슨 일 있어서 그래요?", text="What happened?"
+        ),
+    )
+
+
+def test_the_reviewer_reads_flagged_ids_with_reasons_and_sends_source_beside_subtitle() -> None:
+    from subsmith.pipeline.openai_client import OpenAIOutputReviewer
+
+    client = ScriptedChatClient([json_reply({})])
+    client.replies = [json.dumps({"flagged": [{"id": 2, "reason": "it says the wrong thing"}]})]
+    reviewer = OpenAIOutputReviewer(client=client)
+
+    flags = reviewer.review(output_lines(), context="a stage")
+
+    assert [(flag.line_id, flag.reason) for flag in flags] == [(2, "it says the wrong thing")]
+    assert len(client.calls) == 1
+    assert "a stage" in client.system_prompts[0]
+    payload = json.loads(client.user_payloads[0])
+    assert payload == [
+        {
+            "id": 1,
+            "language": "ko",
+            "source": "오늘은 진짜 일찍 왔네요.",
+            "subtitle": "You came early.",
+        },
+        {
+            "id": 2,
+            "language": "ko",
+            "source": "무슨 일 있어서 그래요?",
+            "subtitle": "What happened?",
+        },
+    ]
+
+
+def test_the_reviewer_retries_once_with_the_validation_error_and_recovers() -> None:
+    from subsmith.pipeline.openai_client import OpenAIOutputReviewer
+
+    client = ScriptedChatClient(
+        [
+            json.dumps({"flagged": [{"id": 99, "reason": "never asked"}]}),
+            json.dumps({"flagged": [{"id": 2, "reason": "wrong thing"}]}),
+        ]
+    )
+    reviewer = OpenAIOutputReviewer(client=client)
+
+    flags = reviewer.review(output_lines())
+
+    assert [(flag.line_id, flag.reason) for flag in flags] == [(2, "wrong thing")]
+    assert len(client.calls) == 2
+    assert "Correction" in client.system_prompts[1]
+
+
+def test_a_reviewer_reply_that_stays_invalid_is_audit_rejected() -> None:
+    from subsmith.pipeline.audit import AuditRejected
+    from subsmith.pipeline.openai_client import OpenAIOutputReviewer
+
+    bad = json.dumps({"flagged": [{"id": 99, "reason": "never asked"}]})
+    reviewer = OpenAIOutputReviewer(client=ScriptedChatClient([bad, bad]))
+
+    with pytest.raises(AuditRejected):
+        reviewer.review(output_lines())
+
+
+def test_a_reviewer_transport_failure_is_audit_unavailable_and_empty_input_makes_no_call() -> None:
+    from subsmith.pipeline.audit import AuditUnavailable
+    from subsmith.pipeline.openai_client import OpenAIOutputReviewer
+
+    reviewer = OpenAIOutputReviewer(client=ScriptedChatClient([RequestFailed("gateway down")]))
+    with pytest.raises(AuditUnavailable, match="gateway down"):
+        reviewer.review(output_lines())
+
+    quiet = ScriptedChatClient([json_reply({})])
+    assert OpenAIOutputReviewer(client=quiet).review(()) == ()
+    assert quiet.calls == []
+
+
+# --- the rescue orchestrator: one validated action per call -----------------------------
+
+
+def rescue_request() -> Any:
+    from subsmith.pipeline.rescue import RescueRequest
+
+    return RescueRequest(
+        line_id=2,
+        language="ko",
+        source="무슨 일 있어서 그래요?",
+        subtitle="What happened?",
+        reason="it says the wrong thing",
+        steps_left=3,
+        observations=(("listen", "무슨 일이 있어요?"),),
+    )
+
+
+def test_the_rescue_model_reads_an_action_and_sends_the_request_state() -> None:
+    from subsmith.pipeline.openai_client import OpenAIRescueModel
+
+    client = ScriptedChatClient(['{"action": "listen", "language": "ko"}'])
+    model = OpenAIRescueModel(client=client)
+
+    action = model.act(rescue_request())
+
+    assert (action.kind, action.language, action.text) == ("listen", "ko", "")
+    payload = json.loads(client.user_payloads[0])
+    assert payload["id"] == 2
+    assert payload["reason"] == "it says the wrong thing"
+    assert payload["subtitle"] == "What happened?"
+    assert payload["steps_left"] == 3
+    assert payload["observations"] == ["listen: 무슨 일이 있어요?"]
+
+
+def test_the_rescue_model_retries_once_on_a_bad_action_and_rejects_a_second_bad_one() -> None:
+    from subsmith.pipeline.openai_client import OpenAIRescueModel
+    from subsmith.pipeline.rescue import RescueRejected
+
+    good = '{"action": "accept", "text": "Is something wrong?"}'
+    bad = '{"action": "invent_line"}'
+    client = ScriptedChatClient([bad, good])
+    action = OpenAIRescueModel(client=client).act(rescue_request())
+
+    assert (action.kind, action.text) == ("accept", "Is something wrong?")
+    assert len(client.calls) == 2
+    assert "Correction" in client.system_prompts[1]
+
+    with pytest.raises(RescueRejected):
+        OpenAIRescueModel(client=ScriptedChatClient([bad, bad])).act(rescue_request())
+
+
+def test_rescue_actions_with_fields_outside_the_shape_are_rejected() -> None:
+    from subsmith.pipeline.openai_client import OpenAIRescueModel
+    from subsmith.pipeline.rescue import RescueRejected
+
+    bad_answers = (
+        '{"action": "give_up", "language": "ko"}',
+        '{"action": "listen", "text": "words"}',
+        '{"action": "translate"}',
+        '{"action": "accept", "text": "   "}',
+        '{"action": "give_up", "note": "extra"}',
+        '["give_up"]',
+    )
+    for answer in bad_answers:
+        with pytest.raises(RescueRejected):
+            OpenAIRescueModel(client=ScriptedChatClient([answer, answer])).act(rescue_request())
+
+
+def test_a_rescue_model_transport_failure_is_unavailable() -> None:
+    from subsmith.pipeline.openai_client import OpenAIRescueModel
+    from subsmith.pipeline.rescue import RescueUnavailable
+
+    model = OpenAIRescueModel(client=ScriptedChatClient([RequestFailed("gateway down")]))
+    with pytest.raises(RescueUnavailable, match="gateway down"):
+        model.act(rescue_request())

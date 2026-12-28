@@ -44,6 +44,19 @@ SAMPLE_RATE_HZ = 16_000
 SEGMENT_TEXT = "안녕하세요"
 TRANSLATION = "Hello from the archive smoke"
 REPLY = json.dumps({"1": TRANSLATION}, ensure_ascii=False)
+CLEAN_FLAGS = json.dumps({"flagged": []})
+NO_TERMS = json.dumps({"terms": []})
+GIVE_UP = json.dumps({"action": "give_up"})
+# The stage each chat call belongs to, recognised by its system prompt. The packaged run
+# of the fixture resumes after recognition, so it makes the localization check, the
+# translation, and the final-output review, and nothing else talks to the gateway.
+CALL_KINDS: tuple[tuple[str, str, str], ...] = (
+    ("localize", "You check recognised subtitle lines", CLEAN_FLAGS),
+    ("review", "You check the final subtitle text", CLEAN_FLAGS),
+    ("nominate", "You build the glossary and the speech-recogniser hotword list", NO_TERMS),
+    ("rescue", "You are repairing one subtitle line", GIVE_UP),
+)
+EXPECTED_CALL_KINDS = ["localize", "translate", "review"]
 BUILDCONF = (
     "configuration: --disable-gpl --disable-version3 --disable-nonfree"
     " --disable-libx264 --disable-libx265 --enable-libdav1d"
@@ -270,15 +283,18 @@ def write_fixture(work: Path) -> tuple[Path, Path]:
 
 
 class TranslationStub(BaseHTTPRequestHandler):
-    """One OpenAI-compatible chat-completions answer, recording each request path."""
+    """One OpenAI-compatible chat-completions answer, recording each call's path and kind."""
 
     paths: ClassVar[list[str]] = []
+    kinds: ClassVar[list[str]] = []
 
     def do_POST(self) -> None:
-        """The stdlib verb name; answer one chat-completions request and record its path."""
+        """Answer one chat-completions request and record what the packaged run asked."""
         length = int(self.headers.get("Content-Length", "0"))
-        self.rfile.read(length)
+        raw = self.rfile.read(length)
         type(self).paths.append(self.path)
+        kind, content = _answer_for(raw)
+        type(self).kinds.append(kind)
         body = {
             "id": "chatcmpl-smoke",
             "object": "chat.completion",
@@ -287,7 +303,7 @@ class TranslationStub(BaseHTTPRequestHandler):
             "choices": [
                 {
                     "index": 0,
-                    "message": {"role": "assistant", "content": REPLY},
+                    "message": {"role": "assistant", "content": content},
                     "finish_reason": "stop",
                 }
             ],
@@ -301,6 +317,20 @@ class TranslationStub(BaseHTTPRequestHandler):
 
     def log_message(self, format: str, *args: Any) -> None:
         return
+
+
+def _answer_for(raw: bytes) -> tuple[str, str]:
+    """The call kind and the reply for one request body, by the prompt it carries."""
+    try:
+        body = json.loads(raw.decode("utf-8"))
+        messages = body.get("messages", [])
+        system = str(messages[0].get("content", "")) if messages else ""
+    except (UnicodeDecodeError, ValueError, AttributeError, IndexError):
+        system = ""
+    for kind, marker, content in CALL_KINDS:
+        if marker in system:
+            return kind, content
+    return "translate", REPLY
 
 
 def point_settings_at_stub(settings: Path, base_url: str) -> None:
@@ -431,9 +461,14 @@ def smoke(binary: Path, work: Path) -> None:
     body = subtitle.read_text(encoding="utf-8")
     if TRANSLATION not in body:
         raise AssertionError(f"the packaged run did not translate the segment:\n{body}")
-    if TranslationStub.paths != ["/v1/chat/completions"]:
+    if TranslationStub.kinds != EXPECTED_CALL_KINDS:
         raise AssertionError(
-            f"expected one chat-completions call from the packaged SDK, saw {TranslationStub.paths}"
+            f"expected the packaged run to call {EXPECTED_CALL_KINDS}, saw {TranslationStub.kinds}"
+        )
+    if TranslationStub.paths != ["/v1/chat/completions"] * len(EXPECTED_CALL_KINDS):
+        raise AssertionError(
+            f"expected {len(EXPECTED_CALL_KINDS)} chat-completions calls from the packaged SDK,"
+            f" saw {TranslationStub.paths}"
         )
 
 

@@ -16,9 +16,11 @@ weights and passes it) and takes precedence over the model name.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
+from subsmith.pipeline import timing
 from subsmith.pipeline.interpretation import DETECTION_WINDOW_MS, SpeechRun
 from subsmith.pipeline.protocols import (
     PHASE_DOWNLOADING,
@@ -54,20 +56,24 @@ DECODE_SILENCE_MS = 400
 # are packed up to this span and a longer run is split at its pauses.
 DECODE_CLIP_MS = 30_000
 
-# A clip whose detected language is at least this confident is decoded as one window.
-# Below it the clip is bisected until each half names one language: a window that
-# straddles a language change is detected near a tie and can pick either language from
-# one model load to the next, routing the wrong language as spoken.
-LANGUAGE_SPLIT_CONFIDENCE = 0.9
+# A decode window is closed at the first pause once it has been speech for this long: a
+# window this short cannot be mislabelled outside the job's set (a 0.9 to 1.2 s clip was
+# read as Spanish or Russian), and one language detection per window is reliable.
+SENTENCE_MIN_MS = 10_000
 
-# Shortest clip a language detection can bisect: a two-second window is too noisy to
-# name one language, so a shorter clip is decoded as detected.
-MIN_SPLIT_MS = 2400
+# Voice-activity detection runs with fresh Silero state per chunk this long: the model is
+# stateful over a whole file, and after about thirty seconds of music it stops reporting
+# speech for the rest of the file. Each chunk is detected on its own and its clips are
+# shifted back onto the audio timeline.
+VAD_CHUNK_MS = 10_000
 
-# faster-whisper's multilingual mode: detect a language for each decode window instead of
-# forcing one over the whole file. The adapter decodes one window per merged voice-activity
-# candidate and per language switch, so each window is one language.
-MULTILINGUAL = True
+# A decoded segment's own audio slice is re-read in its own language only when its own
+# detection is at least this confident and names another language than its window's.
+# Measured over the whole 650 s clip (123 segments, 33 windows): at 0.85 every re-read
+# repaired a real switch (0.85 to 0.91); lower thresholds re-read noise slices into wrong
+# text (0.81 on a Japanese syllable read as Portuguese, 0.83 on a Korean line read as
+# Japanese).
+LINE_LANGUAGE_MIN_CONFIDENCE = 0.85
 
 _MILLI = 1000
 
@@ -152,33 +158,454 @@ def _vad_entries(
         raise TranscriptionError(f"voice activity detection failed: {error}") from error
 
 
-def _candidate_groups(
+def _chunked_vad_entries(
+    samples: Any,
+    *,
+    chunk_ms: int = VAD_CHUNK_MS,
+    min_silence_ms: int = DECODE_SILENCE_MS,
+    max_speech_s: float = DECODE_CLIP_MS / _MILLI,
+) -> list[Mapping[str, Any]]:
+    """The Silero VAD entries with fresh state per chunk, shifted onto the audio timeline.
+
+    The model carries state from chunk to chunk, so a long stretch of music or noise can
+    stop it reporting speech afterwards; a fresh call per chunk does not. Each entry's
+    sample indices are offset by the chunk's start so the result is the whole file's.
+    """
+    try:
+        from faster_whisper.vad import VadOptions, get_speech_timestamps
+    except ImportError as error:  # pragma: no cover - the package is a hard dependency
+        raise TranscriptionError("faster-whisper is not installed") from error
+    step = int(chunk_ms * SAMPLE_RATE_HZ / _MILLI)
+    length = len(samples)
+    entries: list[Mapping[str, Any]] = []
+    try:
+        for offset in range(0, length, step):
+            piece = samples[offset : offset + step]
+            if len(piece) == 0:
+                continue
+            chunks = get_speech_timestamps(
+                piece,
+                VadOptions(
+                    max_speech_duration_s=max_speech_s,
+                    min_silence_duration_ms=min_silence_ms,
+                ),
+                sampling_rate=SAMPLE_RATE_HZ,
+            )
+            for entry in chunks:
+                entries.append(
+                    {
+                        "start": int(entry["start"]) + offset,
+                        "end": int(entry["end"]) + offset,
+                    }
+                )
+    except Exception as error:
+        raise TranscriptionError(f"voice activity detection failed: {error}") from error
+    return entries
+
+
+def _merge_clips(
+    clips: Sequence[tuple[int, int]], *, max_ms: int = DECODE_CLIP_MS
+) -> list[tuple[int, int]]:
+    """Merge touching or overlapping clips across chunk boundaries, up to `max_ms`.
+
+    A speech run longer than the encoder read is closed at the cap and the next clip
+    opens a new clip, so no merged clip exceeds `max_ms` and no voice-activity clip is
+    cut. The chunked VAD's own speech-run cap keeps a single clip within `max_ms`.
+    """
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(clips):
+        if end <= start:
+            continue
+        if merged and start <= merged[-1][1] and max(merged[-1][1], end) - merged[-1][0] <= max_ms:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _sentence_windows(
     clips: Sequence[tuple[int, int]],
     *,
-    limit_ms: int = DECODE_CLIP_MS,
-) -> list[list[tuple[int, int]]]:
-    """Group ordered voice-activity clips into candidate decode windows up to `limit_ms`.
+    min_ms: int = SENTENCE_MIN_MS,
+    max_ms: int = DECODE_CLIP_MS,
+) -> list[tuple[tuple[int, int], list[tuple[int, int]]]]:
+    """Pack voice-activity clips into sentence-shaped decode windows.
 
-    Pauses mark where turns end, but one utterance is not one decode window: the encoder
-    reads 30 s at a time and every window pays one detection, so a clip per utterance
-    spends an encoder pass for every pause. Adjacent clips are packed while the merged span
-    (first clip start to last clip end) fits in `limit_ms`; a single clip longer than that
-    stays its own group. Each group is detected once as one candidate window, and only a
-    candidate whose language is uncertain is split, at its internal pauses before any
-    midpoint.
+    A window closes at the first pause once its span has reached `min_ms`; a single clip
+    stays whole up to `max_ms` (the encoder's 30 s input) and is never cut here, and a
+    window never grows past `max_ms` between clips. Cuts land only at pauses between
+    clips. Returns each window's span and the clips it holds.
     """
-    groups: list[list[tuple[int, int]]] = []
+    windows: list[tuple[tuple[int, int], list[tuple[int, int]]]] = []
+    span: tuple[int, int] | None = None
+    held: list[tuple[int, int]] = []
     for start, end in clips:
         if end <= start:
             continue
-        if groups:
-            left = groups[-1][0][0]
-            right = max(groups[-1][-1][1], end)
-            if right - left <= limit_ms:
-                groups[-1].append((start, end))
+        if span is None:
+            span, held = (start, end), [(start, end)]
+            continue
+        grown = (span[0], max(span[1], end))
+        if grown[1] - grown[0] <= max_ms and span[1] - span[0] < min_ms:
+            span = grown
+            held.append((start, end))
+        else:
+            windows.append((span, held))
+            span, held = (start, end), [(start, end)]
+    if span is not None:
+        windows.append((span, held))
+    return windows
+
+
+# Decoding runs at temperature 0 only: the fallback ladder (0.2 to 1.0) re-generates a
+# window up to six times on audio that trips the compression-ratio gate (a crowd cheer turns
+# into a run of one character), which measured 291 to 408 s for one 11.5 s window on CPU with
+# different text each run. A degenerate run is truncated instead (see
+# `_truncate_repeated_characters`), never retried.
+TRANSCRIBE_TEMPERATURE = 0.0
+
+# Longest run of one repeated character a line may keep. Measured: human subtitles repeat a
+# character at most a handful of times (ㅋㅋㅋ, あああ, Noooo!); 3 or more runs on this clip are
+# decoder degeneration (the 33 and 224 character runs of `오`). A limit of 8 touched no real
+# line of the clip.
+MAX_REPEATED_CHARACTERS = 8
+
+
+def _truncate_repeated_characters(text: str, limit: int = MAX_REPEATED_CHARACTERS) -> str:
+    """Cap any run of one repeated character (spaces between the copies included) at `limit`.
+
+    The recogniser writes one token per frame over a crowd cheer, producing a run of tens or
+    hundreds of one character, sometimes separated by spaces (`오 오 오 ...`). A run longer
+    than `limit` is cut to `limit` copies with the spaces removed; everything else is left
+    exactly as decoded.
+    """
+    out: list[str] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        ch = text[index]
+        if ch.isspace():
+            out.append(ch)
+            index += 1
+            continue
+        end = index
+        count = 0
+        while True:
+            if end < length and text[end] == ch:
+                count += 1
+                end += 1
+            elif end < length and text[end] == " " and end + 1 < length and text[end + 1] == ch:
+                end += 1
+            else:
+                break
+        if count > limit:
+            out.append(ch * limit)
+        else:
+            out.append(text[index:end])
+        index = end
+    return "".join(out)
+
+
+# faster-whisper keeps at most half the model's 448-token context for the hotword hint and
+# silently cuts a longer string from the tail; the list is trimmed here at a term
+# boundary instead (finding 03, measured: a 57-cell table truncated mid-word).
+HOTWORD_TOKEN_BUDGET = 220
+
+
+def _bounded_hotwords(model: Any, terms: Sequence[str]) -> str | None:
+    """The hotword string, trimmed at a term boundary to fit the prompt budget."""
+    if not terms:
+        return None
+    tokenizer = getattr(model, "hf_tokenizer", None)
+    joined = ", ".join(terms)
+    if tokenizer is None:
+        return joined
+    limit = HOTWORD_TOKEN_BUDGET
+
+    def count(text: str) -> int:
+        return len(tokenizer.encode(" " + text).ids)
+
+    if count(joined) <= limit:
+        return joined
+    kept: list[str] = []
+    for term in terms:
+        candidate = ", ".join([*kept, term])
+        if count(candidate) > limit:
+            break
+        kept.append(term)
+    return ", ".join(kept) if kept else None
+
+
+class FasterWhisperRepairer:
+    """Re-decodes a flagged line from windows extended one clip back and one forward.
+
+    Uses the transcriber's already-loaded model and decoded samples, so no second model
+    load and no second audio decode. Each extension snaps to the voice-activity clip
+    boundaries, stays under the 30 s encoder read, decodes in the language the extended
+    window detects at temperature 0, and gets the window's hotwords plus the flag's term.
+    """
+
+    def __init__(self, transcriber: FasterWhisperTranscriber) -> None:
+        self._transcriber = transcriber
+        self._clips: list[tuple[int, int]] | None = None
+
+    def candidates(
+        self,
+        segment: Any,
+        *,
+        hotwords: Sequence[str] = (),
+        flag: Any,
+    ) -> list[Any]:
+        from subsmith.pipeline.repair import RepairCandidate
+
+        transcriber = self._transcriber
+        samples = transcriber._samples
+        if samples is None:
+            return []
+        model = transcriber._model
+        if model is None:
+            return []
+        if self._clips is None:
+            self._clips = transcriber._clip_entries(samples)
+        clips = self._clips
+        hits = [
+            i for i, (ca, cb) in enumerate(clips) if ca < segment.end_ms and cb > segment.start_ms
+        ]
+        if not hits:
+            return []
+        lo, hi = hits[0], hits[-1]
+        terms = [term for term in hotwords if term.strip()]
+        for extra in (getattr(flag, "term", "") or "", getattr(flag, "rendering", "") or ""):
+            if extra.strip() and extra not in terms:
+                terms.append(extra)
+        hint = _bounded_hotwords(model, tuple(dict.fromkeys(terms)))
+        out: list[Any] = [
+            RepairCandidate(
+                text=segment.text,
+                language=segment.language or "",
+                start_ms=segment.start_ms,
+                end_ms=segment.end_ms,
+                words=segment.words,
+                origin="original",
+            )
+        ]
+        for origin, (i0, i1) in (
+            ("back", (max(0, lo - 1), hi)),
+            ("forward", (lo, min(len(clips) - 1, hi + 1))),
+        ):
+            ws, we = clips[i0][0], clips[i1][1]
+            if we - ws > DECODE_CLIP_MS or (ws, we) == (segment.start_ms, segment.end_ms):
                 continue
-        groups.append([(start, end)])
-    return groups
+            start = round(ws * SAMPLE_RATE_HZ / _MILLI)
+            stop = round(we * SAMPLE_RATE_HZ / _MILLI)
+            language, _p = transcriber._detect_clip_language(model, samples, ws, we)
+            options: dict[str, Any] = {
+                "language": language,
+                "temperature": [TRANSCRIBE_TEMPERATURE],
+                "beam_size": BEAM_SIZE,
+                "word_timestamps": True,
+                "condition_on_previous_text": False,
+                "vad_filter": False,
+            }
+            if hint:
+                options["hotwords"] = hint
+            with timing.timed("repair_decode"):
+                raw_iter, _info = model.transcribe(samples[start:stop], **options)
+                raw_segments = list(raw_iter)
+            pieces = []
+            for raw in raw_segments:
+                built = transcriber._segment(raw, pass_index=segment.pass_index, id=0, offset_ms=ws)
+                if built is None:
+                    continue
+                if built.end_ms > segment.start_ms and built.start_ms < segment.end_ms:
+                    pieces.append(built)
+            if not pieces:
+                continue
+            text = " ".join(piece.text.strip() for piece in pieces).strip()
+            words = tuple(word for piece in pieces for word in piece.words)
+            out.append(
+                RepairCandidate(
+                    text=text,
+                    language=language or segment.language or "",
+                    start_ms=segment.start_ms,
+                    end_ms=segment.end_ms,
+                    words=words,
+                    origin=origin,
+                )
+            )
+        return out
+
+
+class FasterWhisperLanguageAuditor:
+    """Re-decodes a line's own slice in the other candidate languages and compares scores.
+
+    Candidates are `(token, script)` pairs the caller admits (a Latin-script language is
+    never one: the recogniser treats it as a translation target, finding 03). The line's
+    labelled language is decoded the same way as the baseline; another candidate wins only
+    when its avg_logprob beats the baseline by `LANGUAGE_MARGIN`, its text is written in
+    its own script and it is not blank. Everything is temperature 0, beam 1, on the same
+    samples the transcriber already decoded.
+    """
+
+    def __init__(
+        self,
+        transcriber: FasterWhisperTranscriber,
+        candidates: Sequence[tuple[str, Any]],
+        *,
+        margin: float | None = None,
+    ) -> None:
+        from subsmith.pipeline.audit import LANGUAGE_MARGIN
+
+        self._transcriber = transcriber
+        self._candidates = tuple(candidates)
+        self._margin = LANGUAGE_MARGIN if margin is None else margin
+
+    def better(self, segment: Any) -> Any:
+        from subsmith.pipeline.audit import LanguageFinding
+        from subsmith.pipeline.repair import words_within
+
+        transcriber = self._transcriber
+        samples = transcriber._samples
+        model = transcriber._model
+        if samples is None or model is None:
+            return None
+        label = (segment.language or "").strip().lower()
+        if not label:
+            return None
+        start = round(segment.start_ms * SAMPLE_RATE_HZ / _MILLI)
+        stop = round(segment.end_ms * SAMPLE_RATE_HZ / _MILLI)
+        if stop <= start:
+            return None
+        piece = samples[start:stop]
+        baseline = self._score(model, piece, label)
+        if baseline is None or baseline == float("-inf"):
+            return None
+        best: tuple[float, str, list[Any]] | None = None
+        for token, script in self._candidates:
+            key = token.strip().lower()
+            if not key or key == label:
+                continue
+            decoded = self._decode(model, piece, key)
+            if decoded is None:
+                continue
+            score, raws = decoded
+            if score == float("-inf"):
+                continue
+            text = " ".join((getattr(raw, "text", "") or "").strip() for raw in raws).strip()
+            if not text or not script.covers(text):
+                continue
+            if score < baseline + self._margin:
+                continue
+            if best is None or score > best[0]:
+                best = (score, key, raws)
+        if best is None:
+            return None
+        score, key, raws = best
+        pieces = [
+            built
+            for raw in raws
+            if (
+                built := transcriber._segment(
+                    raw, pass_index=segment.pass_index, id=segment.id, offset_ms=segment.start_ms
+                )
+            )
+            is not None
+        ]
+        text = " ".join(piece.text.strip() for piece in pieces).strip()
+        words = words_within(
+            tuple(word for piece in pieces for word in piece.words),
+            segment.start_ms,
+            segment.end_ms,
+        )
+        if not text or not words:
+            return None
+        return LanguageFinding(
+            line_id=segment.id,
+            language=key,
+            text=text,
+            words=words,
+            margin=round(score - baseline, 3),
+        )
+
+    def _decode(self, model: Any, piece: Any, language: str) -> tuple[float, list[Any]] | None:
+        options: dict[str, Any] = {
+            "language": language,
+            "temperature": [TRANSCRIBE_TEMPERATURE],
+            "beam_size": 1,
+            "word_timestamps": True,
+            "condition_on_previous_text": False,
+            "vad_filter": False,
+        }
+        try:
+            with timing.timed("audit_decode"):
+                raw_iter, _info = model.transcribe(piece, **options)
+                raws = list(raw_iter)
+        except Exception:
+            return None
+        return self._mean_logprob(raws), raws
+
+    def _score(self, model: Any, piece: Any, language: str) -> float | None:
+        decoded = self._decode(model, piece, language)
+        if decoded is None:
+            return None
+        score, raws = decoded
+        if not raws:
+            return None
+        return score
+
+    @staticmethod
+    def _mean_logprob(raws: Sequence[Any]) -> float:
+        values = [
+            float(value)
+            for raw in raws
+            if isinstance(value := getattr(raw, "avg_logprob", None), int | float)
+            and not isinstance(value, bool)
+        ]
+        return min(values) if values else float("-inf")
+
+
+class FasterWhisperListener:
+    """Re-decodes one line's own audio on demand, for the rescue tool's `listen` action.
+
+    Reads the same samples the transcriber already decoded; the language is the one the
+    action asked for, or the line's label when none was named, or a detection over the
+    span when the label is missing. Returns the decoded text, or None on no speech.
+    """
+
+    def __init__(self, transcriber: FasterWhisperTranscriber) -> None:
+        self._transcriber = transcriber
+
+    def listen(self, segment: Any, *, language: str = "") -> str | None:
+        transcriber = self._transcriber
+        samples = transcriber._samples
+        model = transcriber._model
+        if samples is None or model is None:
+            return None
+        start = round(segment.start_ms * SAMPLE_RATE_HZ / _MILLI)
+        stop = round(segment.end_ms * SAMPLE_RATE_HZ / _MILLI)
+        if stop <= start:
+            return None
+        key = (language or "").strip().lower() or (segment.language or "").strip().lower()
+        if not key:
+            key, _confidence = transcriber._detect_clip_language(
+                model, samples, segment.start_ms, segment.end_ms
+            )
+        if not key:
+            return None
+        options: dict[str, Any] = {
+            "language": key,
+            "temperature": [TRANSCRIBE_TEMPERATURE],
+            "beam_size": BEAM_SIZE,
+            "word_timestamps": True,
+            "condition_on_previous_text": False,
+            "vad_filter": False,
+        }
+        try:
+            raws, _info = model.transcribe(samples[start:stop], **options)
+            text = " ".join((getattr(raw, "text", "") or "").strip() for raw in raws).strip()
+        except Exception:
+            return None
+        return text or None
 
 
 class FasterWhisperTranscriber:
@@ -296,22 +723,19 @@ class FasterWhisperTranscriber:
             )
         return tuple(runs)
 
-    def _entries(self, samples: Any, *, decoding: bool) -> Sequence[Mapping[str, Any]]:
-        """The VAD entries for one job: speech runs by default, decode clips when asked."""
-        if self._speech_segmenter is not None:
-            return self._speech_segmenter(samples)
-        if decoding:
-            return _vad_entries(
-                samples,
-                min_silence_ms=DECODE_SILENCE_MS,
-                max_speech_s=DECODE_CLIP_MS / _MILLI,
-            )
-        return _vad_entries(samples)
-
     def _clip_entries(self, samples: Any) -> list[tuple[int, int]]:
-        """The voice-activity utterance spans of the audio in milliseconds, time ordered."""
+        """The voice-activity utterance spans of the audio in milliseconds, time ordered.
+
+        An injected `speech_segmenter` answers as-is; the shipped path runs Silero with
+        fresh state per `VAD_CHUNK_MS` chunk and merges touching clips across the chunk
+        boundaries.
+        """
+        if self._speech_segmenter is not None:
+            entries: Sequence[Mapping[str, Any]] = self._speech_segmenter(samples)
+        else:
+            entries = _chunked_vad_entries(samples)
         clips: list[tuple[int, int]] = []
-        for entry in self._entries(samples, decoding=True):
+        for entry in entries:
             start = int(entry["start"])
             end = int(entry["end"])
             if end <= start:
@@ -322,7 +746,7 @@ class FasterWhisperTranscriber:
                     round(end * _MILLI / SAMPLE_RATE_HZ),
                 )
             )
-        return sorted(clips)
+        return _merge_clips(clips)
 
     def _detect_clip_language(
         self, model: Any, samples: Any, start_ms: int, end_ms: int
@@ -342,49 +766,41 @@ class FasterWhisperTranscriber:
         )
         return language.strip().lower(), confidence
 
-    def _language_windows(
+    def _window_language(self, model: Any, samples: Any, start_ms: int, end_ms: int) -> str | None:
+        """The language a decode window is read in: its own detection over the whole span."""
+        language, _confidence = self._detect_clip_language(model, samples, start_ms, end_ms)
+        return language
+
+    def _reread_slice(
         self,
         model: Any,
         samples: Any,
-        spans: Sequence[tuple[int, int]],
-    ) -> list[tuple[int, int, str | None]]:
-        """Split one candidate decode window where its language changes.
-
-        A candidate the detector names confidently is one decode window. A candidate named
-        below `LANGUAGE_SPLIT_CONFIDENCE` is cut at the voice-activity pause nearest its
-        middle when it spans more than one clip, so a language change lands on a pause
-        instead of inside a word, and a single clip that is still uncertain is bisected in
-        half; recursively until every piece names one language or is shorter than
-        `MIN_SPLIT_MS`. Adjacent pieces of one language are merged back into one window.
-        """
-        start_ms = spans[0][0]
-        end_ms = max(span[1] for span in spans)
-        language, confidence = self._detect_clip_language(model, samples, start_ms, end_ms)
-        if confidence >= LANGUAGE_SPLIT_CONFIDENCE or end_ms - start_ms < MIN_SPLIT_MS:
-            return [(start_ms, end_ms, language)]
-        if len(spans) > 1:
-            middle = start_ms + (end_ms - start_ms) // 2
-            cut = min(
-                range(1, len(spans)),
-                key=lambda index: (abs(spans[index][0] - middle), index),
-            )
-            pieces = [
-                *self._language_windows(model, samples, spans[:cut]),
-                *self._language_windows(model, samples, spans[cut:]),
-            ]
-        else:
-            middle = start_ms + (end_ms - start_ms) // 2
-            pieces = [
-                *self._language_windows(model, samples, [(start_ms, middle)]),
-                *self._language_windows(model, samples, [(middle, end_ms)]),
-            ]
-        merged: list[tuple[int, int, str | None]] = []
-        for piece in pieces:
-            if merged and merged[-1][2] == piece[2]:
-                merged[-1] = (merged[-1][0], piece[1], piece[2])
-            else:
-                merged.append(piece)
-        return merged
+        start_ms: int,
+        end_ms: int,
+        language: str,
+        *,
+        hotwords: str | None,
+    ) -> list[Any] | None:
+        """Decode one slice forced to `language`; None when the call cannot be made."""
+        start = round(start_ms * SAMPLE_RATE_HZ / _MILLI)
+        stop = round(end_ms * SAMPLE_RATE_HZ / _MILLI)
+        if stop <= start:
+            return None
+        options: dict[str, Any] = {
+            "language": language,
+            "temperature": [TRANSCRIBE_TEMPERATURE],
+            "beam_size": BEAM_SIZE,
+            "word_timestamps": True,
+            "condition_on_previous_text": False,
+            "vad_filter": False,
+        }
+        if hotwords:
+            options["hotwords"] = hotwords
+        try:
+            segments, _info = model.transcribe(samples[start:stop], **options)
+        except Exception:
+            return None
+        return list(segments)
 
     def detect_language(
         self,
@@ -418,26 +834,24 @@ class FasterWhisperTranscriber:
         audio_path: Path,
         *,
         hotwords: Sequence[str] = (),
+        window_hotwords: Callable[[int, int], Sequence[str]] | None = None,
         pass_index: int = PASS_ONE,
         on_progress: ProgressCallback | None = None,
         on_phase: PhaseCallback | None = None,
     ) -> list[Segment]:
         """Recognize `audio_path` once, returning word-timed segments in time order.
 
-        No language is forced on the file: the decoder runs in multilingual mode over
-        candidate windows merged from voice-activity clips up to `DECODE_CLIP_MS` and split
-        at language changes the detector finds inside a candidate, so every decode window
-        is one language and detects it itself. That keeps a file whose speech switches
-        language inside one speech run from coming back with both turns in one language,
-        and keeps the detected language of a mixed window from flipping between model
-        loads, while paying one detection and one decode window per 30 s of speech rather
-        than one per utterance. The line's language label
-        used for routing arrives from the labelling stage afterwards, not from the
-        recogniser. The recognizer's own segment text is kept when present; a segment
-        whose text is blank falls back to its words rather than being dropped, because
-        the words carry the boundaries the fit stage needs. `on_phase` names the
-        download, load and recognition phases this pass enters, and `on_progress` reports
-        segment ends against the media duration.
+        Each sentence window (voice-activity clips packed to at least 10 s, closed at a
+        pause, capped at the 30 s encoder read) is decoded as one span in the language its
+        own detection names over the whole window, at temperature 0 only, with the glossary
+        rows as hotwords. A decoded line whose own audio slice detects another language
+        confidently is read again in that language. The line's language label used for
+        routing arrives from the labelling stage afterwards, not from the recogniser. The
+        recognizer's own segment text is kept when present; a segment whose text is blank
+        falls back to its words rather than being dropped, because the words carry the
+        boundaries the fit stage needs. `on_phase` names the download, load and
+        recognition phases this pass enters, and `on_progress` reports segment ends
+        against the media duration.
         """
         if pass_index not in PASSES:
             raise FieldError(f"pass_index must be one of {PASSES}, got {pass_index!r}")
@@ -446,46 +860,103 @@ class FasterWhisperTranscriber:
         model = self._load(on_progress=on_progress, on_phase=on_phase)
         if on_phase is not None:
             on_phase(PHASE_RECOGNIZING)
-        clips: list[tuple[int, int]] = []
-        for spans in _candidate_groups(self._clip_entries(samples)):
-            clips.extend(
-                (left, right)
-                for left, right, _language in self._language_windows(model, samples, spans)
-            )
-        if not clips:
+        windows = _sentence_windows(self._clip_entries(samples))
+        if not windows:
             return []
-        clip_timestamps: list[float] = []
-        for start_ms, end_ms in clips:
-            clip_timestamps.extend((start_ms / _MILLI, end_ms / _MILLI))
-        options: dict[str, Any] = {
-            # One decode window per clipped span; multilingual mode detects each window's
-            # language instead of forcing one over the whole file.
-            "multilingual": MULTILINGUAL,
-            "beam_size": BEAM_SIZE,
-            "word_timestamps": True,
-            # Off for the raw pass: a repeated line feeds itself back into the next window.
-            "condition_on_previous_text": False,
-            "hotwords": ", ".join(terms) if terms else None,
-            # Voice-activity detection already cut and merged the windows above, so the
-            # decoder reads exactly those spans instead of running its own filter again.
-            "clip_timestamps": clip_timestamps,
-            "vad_filter": False,
-        }
-        segments, info = model.transcribe(samples, **options)
-        total_ms = max(0, round(float(getattr(info, "duration", 0.0) or 0.0) * _MILLI))
+        total_ms = round(len(samples) * _MILLI / SAMPLE_RATE_HZ)
         recognized: list[Segment] = []
-        for raw in segments:
-            segment = self._segment(raw, pass_index=pass_index, id=len(recognized) + 1)
-            if segment is None:
-                continue
-            recognized.append(segment)
+
+        for (win_start, win_end), _clips in windows:
+            if window_hotwords is not None:
+                window_terms = tuple(
+                    term.strip() for term in window_hotwords(win_start, win_end) if term.strip()
+                )
+            else:
+                window_terms = terms
+            hint = _bounded_hotwords(model, window_terms)
+            with timing.timed("whisper_window_language"):
+                language = self._window_language(model, samples, win_start, win_end)
+            start = round(win_start * SAMPLE_RATE_HZ / _MILLI)
+            stop = round(win_end * SAMPLE_RATE_HZ / _MILLI)
+            piece = samples[start:stop]
+            options: dict[str, Any] = {
+                # The window's own language over the whole span (at least 10 s except the
+                # last window), so a short clip inside it cannot be mislabelled.
+                "language": language,
+                # Temperature 0 only: no retry ladder over a degenerate window.
+                "temperature": [TRANSCRIBE_TEMPERATURE],
+                "beam_size": BEAM_SIZE,
+                "word_timestamps": True,
+                # Off for the raw pass: a repeated line feeds itself back into the next window.
+                "condition_on_previous_text": False,
+                "hotwords": hint,
+                "vad_filter": False,
+            }
+            with timing.timed("whisper_window_decode"):
+                raw_iter, _info = model.transcribe(piece, **options)
+                raw_segments = list(raw_iter)
+            for raw in raw_segments:
+                segment = self._segment(raw, pass_index=pass_index, id=0, offset_ms=win_start)
+                if segment is None:
+                    continue
+                # Per-line language check: a segment whose own slice detects another
+                # language, confidently, is read again in that language. A low-confidence
+                # answer alone never cuts or rewrites anything.
+                if language is not None:
+                    with timing.timed("whisper_line_language"):
+                        own, confidence = self._detect_clip_language(
+                            model, samples, segment.start_ms, segment.end_ms
+                        )
+                    if (
+                        own is not None
+                        and own != language
+                        and confidence >= LINE_LANGUAGE_MIN_CONFIDENCE
+                    ):
+                        with timing.timed("whisper_line_reread"):
+                            reread = self._reread_slice(
+                                model,
+                                samples,
+                                segment.start_ms,
+                                segment.end_ms,
+                                own,
+                                hotwords=hint,
+                            )
+                        if reread:
+                            for raw_again in reread:
+                                replaced = self._segment(
+                                    raw_again,
+                                    pass_index=pass_index,
+                                    id=0,
+                                    offset_ms=segment.start_ms,
+                                )
+                                if replaced is None:
+                                    continue
+                                recognized.append(replace(replaced, language=own))
+                            continue
+                recognized.append(segment)
+
+        recognized.sort(key=lambda item: (item.start_ms, item.end_ms))
+        numbered: list[Segment] = []
+        for index, segment in enumerate(recognized, start=1):
+            numbered.append(
+                Segment(
+                    id=index,
+                    start_ms=segment.start_ms,
+                    end_ms=segment.end_ms,
+                    text=segment.text,
+                    words=segment.words,
+                    pass_index=segment.pass_index,
+                    speaker=segment.speaker,
+                    language=segment.language,
+                )
+            )
             if on_progress is not None:
                 # A segment's end against the media duration: how much of the audio the
                 # decoder has reached, in milliseconds. A zero duration says it cannot say.
                 on_progress(segment.end_ms, total_ms)
-        return recognized
+        return numbered
 
-    def _segment(self, raw: Any, *, pass_index: int, id: int) -> Segment | None:
+    def _segment(self, raw: Any, *, pass_index: int, id: int, offset_ms: int = 0) -> Segment | None:
         words: list[Word] = []
         for candidate in getattr(raw, "words", None) or ():
             token = (getattr(candidate, "word", "") or "").strip()
@@ -494,15 +965,15 @@ class FasterWhisperTranscriber:
             words.append(
                 Word(
                     text=token,
-                    start_ms=_milliseconds(getattr(candidate, "start", 0.0)),
-                    end_ms=_milliseconds(getattr(candidate, "end", 0.0)),
+                    start_ms=_milliseconds(getattr(candidate, "start", 0.0)) + offset_ms,
+                    end_ms=_milliseconds(getattr(candidate, "end", 0.0)) + offset_ms,
                 )
             )
-        text = (getattr(raw, "text", "") or "").strip()
+        text = _truncate_repeated_characters((getattr(raw, "text", "") or "").strip())
         if not text and not words:
             return None
-        start_ms = _milliseconds(getattr(raw, "start", 0.0))
-        end_ms = _milliseconds(getattr(raw, "end", 0.0))
+        start_ms = _milliseconds(getattr(raw, "start", 0.0)) + offset_ms
+        end_ms = _milliseconds(getattr(raw, "end", 0.0)) + offset_ms
         if text and not words:
             # A cue edge comes from a word time, so a segment the recognizer timed
             # but did not word-time cannot be carried: the only times it has are the ones
@@ -542,10 +1013,16 @@ __all__ = [
     "DECODE_SILENCE_MS",
     "DEFAULT_CPU_THREADS",
     "DEVICES",
-    "LANGUAGE_SPLIT_CONFIDENCE",
-    "MIN_SPLIT_MS",
-    "MULTILINGUAL",
+    "HOTWORD_TOKEN_BUDGET",
+    "LINE_LANGUAGE_MIN_CONFIDENCE",
+    "MAX_REPEATED_CHARACTERS",
     "SAMPLE_RATE_HZ",
+    "SENTENCE_MIN_MS",
+    "TRANSCRIBE_TEMPERATURE",
+    "VAD_CHUNK_MS",
+    "FasterWhisperLanguageAuditor",
+    "FasterWhisperListener",
+    "FasterWhisperRepairer",
     "FasterWhisperTranscriber",
     "TranscriptionError",
     "cuda_device_count",
