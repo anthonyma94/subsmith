@@ -298,9 +298,10 @@ def _profile(language: str) -> LanguageProfile:
 def _runtime_providers() -> tuple[str, ...]:
     try:
         import onnxruntime as ort
-    except ImportError as exc:  # pragma: no cover - the dependency is declared
+    except (ImportError, OSError) as exc:  # pragma: no cover - the dependency is declared
         raise ModelError(
-            "onnxruntime is not installed; install the project dependencies to run the local engine"
+            f"onnxruntime could not be loaded ({exc}); install the project dependencies "
+            "to run the local engine"
         ) from exc
     return tuple(ort.get_available_providers())
 

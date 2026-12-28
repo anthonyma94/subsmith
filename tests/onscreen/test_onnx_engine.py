@@ -9,16 +9,18 @@ fixture frame only when the Korean pair is installed.
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pytest
 from numpy.typing import NDArray
 
+from subsmith import cuda_runtime
 from subsmith.cuda_runtime import CudaError
 from subsmith.languages import REGISTRY
 from subsmith.models import ModelError, ModelFiles, ensure_ocr, ocr_files
+from subsmith.onscreen import onnx_engine
 from subsmith.onscreen.device import (
     OcrDeviceError,
     ocr_fallback_warning,
@@ -385,6 +387,56 @@ def test_auto_with_no_cuda_provider_after_provisioning_falls_back_with_the_cause
     assert plan.resolved == "cpu"
     assert plan.fallback_reason is not None
     assert "no CUDA provider" in plan.fallback_reason
+
+
+def test_auto_with_an_unimportable_gpu_site_restores_the_cpu_package_for_the_engine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR-004: a GPU site whose onnxruntime cannot import falls back to the installed CPU one."""
+    site = tmp_path / "gpu-site"
+    (site / "onnxruntime").mkdir(parents=True)
+    (site / "onnxruntime" / "__init__.py").write_text(
+        'raise ImportError("the GPU onnxruntime build cannot be imported")\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    for name in [n for n in sys.modules if n == "onnxruntime" or n.startswith("onnxruntime.")]:
+        monkeypatch.delitem(sys.modules, name, raising=False)
+
+    def provision() -> SimpleNamespace:
+        cuda_runtime.activate_onnx_gpu(site)
+        return SimpleNamespace(site=site)
+
+    plan = plan_ocr_device(
+        "auto",
+        app_paths(home=str(tmp_path / "home")),
+        card_present=lambda: True,
+        provision=provision,
+    )
+
+    assert plan.resolved == "cpu"
+    assert plan.fallback_reason is not None
+    assert "no CUDA provider" in plan.fallback_reason
+    assert str(site.resolve()) not in sys.path
+    assert CPU_PROVIDER in onnx_engine._runtime_providers()
+
+
+def test_an_onnxruntime_that_cannot_load_raises_model_error_not_a_traceback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR-004: an OSError while importing onnxruntime is reported as a ModelError."""
+    site = tmp_path / "broken-site"
+    (site / "onnxruntime").mkdir(parents=True)
+    (site / "onnxruntime" / "__init__.py").write_text(
+        'raise OSError("libonnxruntime.so.1: cannot open shared object file")\n',
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(site))
+    for name in [n for n in sys.modules if n == "onnxruntime" or n.startswith("onnxruntime.")]:
+        monkeypatch.delitem(sys.modules, name, raising=False)
+
+    with pytest.raises(ModelError, match="onnxruntime could not be loaded"):
+        onnx_engine._runtime_providers()
 
 
 def test_cpu_never_probes_the_card_provisions_or_asks_the_runtime(tmp_path: Path) -> None:

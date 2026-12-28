@@ -12,6 +12,7 @@ import sys
 import zipfile
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import pytest
@@ -888,8 +889,6 @@ def test_activate_puts_the_gpu_site_first_and_drops_an_already_imported_cpu_onnx
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The verified GPU package wins the import for this run without touching site-packages."""
-    from types import ModuleType
-
     site = tmp_path / "site"
     (site / "onnxruntime").mkdir(parents=True)
     (site / "onnxruntime" / "__init__.py").write_text("GPU = True\n", encoding="utf-8")
@@ -902,6 +901,28 @@ def test_activate_puts_the_gpu_site_first_and_drops_an_already_imported_cpu_onnx
     cuda_runtime.activate_onnx_gpu(site)
 
     assert sys.path[0] == str(site.resolve())
+    assert "onnxruntime" not in sys.modules
+    assert "onnxruntime.capi" not in sys.modules
+
+
+def test_deactivate_takes_the_gpu_site_off_the_path_and_evicts_its_modules(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR-004: a CPU fallback removes the activated GPU site and its loaded modules."""
+    site = tmp_path / "site"
+    (site / "onnxruntime").mkdir(parents=True)
+    (site / "onnxruntime" / "__init__.py").write_text("GPU = True\n", encoding="utf-8")
+    gpu = ModuleType("onnxruntime")
+    gpu.__file__ = str((site / "onnxruntime" / "__init__.py").resolve())
+    monkeypatch.setitem(sys.modules, "onnxruntime", gpu)
+    monkeypatch.setitem(sys.modules, "onnxruntime.capi", ModuleType("onnxruntime.capi"))
+    monkeypatch.setattr(sys, "path", ["/elsewhere", *sys.path])
+
+    cuda_runtime.activate_onnx_gpu(site)
+    cuda_runtime.deactivate_onnx_gpu(site)
+
+    assert str(site.resolve()) not in sys.path
+    assert "/elsewhere" in sys.path
     assert "onnxruntime" not in sys.modules
     assert "onnxruntime.capi" not in sys.modules
 

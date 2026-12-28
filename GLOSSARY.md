@@ -162,8 +162,10 @@ from PyPI and verified against `cuda.lock`: transcription uses the cuBLAS and cu
 the on-screen GPU path adds the helper wheels in the same `<data>/runtime/cuda12/<platform>`
 directory and extracts `onnxruntime-gpu` under
 `<data>/runtime/onnxruntime-gpu/<platform>`, then places that package first on the import
-path for that run only. Every shared library is preloaded with global symbol visibility
-before CTranslate2 loads a model or an OCR session opens. `cpu` never fetches any of them,
+path for that run only. An `auto` run whose provider probe lists no CUDA after that
+provisioning takes the package back off the import path and evicts its modules so the
+installed CPU package is imported. Every shared library is preloaded with global symbol
+visibility before CTranslate2 loads a model or an OCR session opens. `cpu` never fetches any of them,
 `auto` fetches only with an NVIDIA card present, and an explicit `cuda` requests the GPU
 path. The warning for an `auto` fallback names the cause it knows: the missing card, the
 missing library when provisioning failed, the driver when the card is present but the
@@ -173,8 +175,9 @@ deliverable.
 
 Where: `src/subsmith/cuda_runtime.py` (`prepare_cuda_runtime`, `preload_runtime`,
 `install_cuda_runtime`, `install_ocr_libraries`, `install_onnx_gpu_runtime`,
-`provision_ocr_runtime`, `activate_onnx_gpu`), `src/subsmith/onscreen/device.py`
-(`plan_ocr_device`), `src/subsmith/cli/run.py` (`_build_transcriber`, `build_onscreen`),
+`provision_ocr_runtime`, `activate_onnx_gpu`, `deactivate_onnx_gpu`),
+`src/subsmith/onscreen/device.py` (`plan_ocr_device`), `src/subsmith/cli/run.py`
+(`_build_transcriber`, `build_onscreen`),
 `src/subsmith/models_cli.py` (`_install_cuda`)
 
 ## cuda.lock
@@ -264,7 +267,8 @@ ONNX Runtime wheel provision, and ONNX Runtime lists the CUDA provider, otherwis
 with one warning naming the cause, and an explicit `cuda` with no usable CUDA refuses before
 a frame is read naming the missing library or driver. A GPU-selected run provisions the CUDA
 runtime before CTranslate2 loads a model or an OCR session opens, while `cpu` never
-downloads it. `job.json` carries both as `device` and `onscreen_device`.
+downloads it. The watch loop's burned-in caption check follows the same `onscreen.device`
+rule for its OCR engine. `job.json` carries both as `device` and `onscreen_device`.
 
 Where: `src/subsmith/pipeline/transcribe.py` (`resolve_device`),
 `src/subsmith/onscreen/device.py` (`plan_ocr_device`, `ocr_fallback_warning`),

@@ -220,6 +220,19 @@ def load_job(path: Path) -> JobConfig:
         raise ConfigurationError(f"{path}: cannot resolve a path: {error}") from error
 
 
+class _FallbackWarnings:
+    """Invocation-level gate so a fallback line prints once across every video."""
+
+    def __init__(self) -> None:
+        self._printed: set[str] = set()
+
+    def announce(self, line: str, emit: Callable[[str], None]) -> None:
+        if line in self._printed:
+            return
+        self._printed.add(line)
+        emit(line)
+
+
 def build_onscreen(
     job: JobConfig,
     paths: AppPaths | None = None,
@@ -227,6 +240,7 @@ def build_onscreen(
     stream: TextIO | None = None,
     progress: Callable[[str, int, int], None] | None = None,
     notice: Callable[[str], None] | None = None,
+    warnings: _FallbackWarnings | None = None,
 ) -> OnscreenStage:
     """The local on-screen stage for one job, resolving its device and OCR engine.
 
@@ -256,6 +270,12 @@ def build_onscreen(
         else:
             print(text, file=destination)
 
+    notices = _FallbackWarnings() if warnings is None else warnings
+
+    def announce(line: str) -> None:
+        if not log.is_quiet():
+            notices.announce(line, emit)
+
     try:
         plan = plan_ocr_device(job.onscreen_device, layout, progress=progress)
     except ModelError as error:
@@ -265,8 +285,9 @@ def build_onscreen(
     )
 
     def ocr_for(profile: LanguageProfile) -> OcrEngine:
-        if plan.fallback_reason is not None and not log.is_quiet():
-            emit(ocr_fallback_warning(plan.fallback_reason))
+        if plan.fallback_reason is not None:
+            announce(ocr_fallback_warning(plan.fallback_reason))
+        fallback_reason: str | None = None
         try:
             resolved = resolve_for_pair(
                 LanguagePair(source=profile, target=profile),
@@ -280,11 +301,28 @@ def build_onscreen(
                 device=engine_device,
                 logger_severity=log.onnx_severity(),
             )
+            if engine_device == "auto" and plan.resolved == "cuda" and ocr.provider == "cpu":
+                # An `auto` run whose CUDA session raised or registered no CUDA falls
+                # back on the CPU, and a CPU run resolves the mobile build: re-resolve
+                # the pair so a fallback never keeps the server recogniser or its width.
+                fallback_reason = getattr(ocr, "fallback_reason", None)
+                resolved = resolve_for_pair(
+                    LanguagePair(source=profile, target=profile),
+                    directory=layout.models,
+                    server=False,
+                    progress=progress,
+                )
+                ocr = OnnxOcrEngine.for_language(
+                    profile.tag,
+                    files=resolved.files,
+                    device="cpu",
+                    logger_severity=log.onnx_severity(),
+                )
         except (ModelError, OnscreenError) as error:
             raise ConfigurationError(str(error)) from error
-        if engine_device == "auto" and ocr.provider == "cpu" and not log.is_quiet():
-            reason = getattr(ocr, "fallback_reason", None)
-            emit(ocr_fallback_warning(reason or "the CUDA session fell back to the CPU"))
+        if engine_device == "auto" and ocr.provider == "cpu":
+            reason = fallback_reason or getattr(ocr, "fallback_reason", None)
+            announce(ocr_fallback_warning(reason or "the CUDA session fell back to the CPU"))
         if not log.is_quiet():
             for line in resolved.lines():
                 emit(f"subsmith-cli: {ONSCREEN.caption}: {line}")
@@ -723,6 +761,7 @@ def _execute(
     onscreen: OnscreenStage | None,
     reading: MediaReading | None,
     warn_cpu_fallback: bool = True,
+    onscreen_warnings: _FallbackWarnings | None = None,
     labeller: LanguageLabeller | None = None,
     detector: LanguageDetector | None = None,
     localizer: LineLocalizer | None = None,
@@ -798,6 +837,7 @@ def _execute(
                 stream=human_stream,
                 progress=prelude.download,
                 notice=notice,
+                warnings=onscreen_warnings,
             )
     finally:
         prelude.close()
@@ -996,6 +1036,7 @@ def _run(
             targets = list(options.target) or [str(tag) for tag in settings.output.target_languages]
             jobs.append((job, targets))
     warned_cpu_fallback = False
+    onscreen_warnings = _FallbackWarnings()
     processed = False
     for job, targets in jobs:
         target_profiles = [registry.profile(tag) for tag in targets]
@@ -1034,6 +1075,7 @@ def _run(
             onscreen=onscreen,
             reading=check.reading,
             warn_cpu_fallback=not warned_cpu_fallback,
+            onscreen_warnings=onscreen_warnings,
             labeller=labeller,
             detector=detector,
             localizer=localizer,

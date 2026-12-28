@@ -1573,31 +1573,47 @@ def test_an_auto_onscreen_run_without_a_card_warns_once_and_reads_on_the_cpu(
 def test_an_auto_onscreen_run_whose_cuda_session_raises_warns_with_the_cause_and_runs_cpu(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """OGC29.2: a CUDA session that raises continues on the CPU with one warned cause."""
+    """OGC29.2 / OGC29.6: a CUDA session that raises continues on the CPU with one warned
+    cause and rebuilds the engine over the mobile recogniser, never the server files."""
     home = write_home(tmp_path, engine="local")
     video = write_video(tmp_path)
-    install = model_install(tmp_path)
+    mobile = model_install(tmp_path)
+    server = ModelInstall(
+        replace(mobile.files, rec=replace(mobile.files.rec, variant="server")),
+    )
     patch_device_plan(
         monkeypatch,
         card_present=lambda: True,
         provision=lambda: None,
         runtime_providers=lambda: (CPU_PROVIDER, CUDA_PROVIDER),
     )
-    monkeypatch.setattr(subsmith.cli.run, "resolve_for_pair", lambda pair, **kw: install)
+    requests: list[tuple[object, str]] = []
+    devices: list[object] = []
+    variants: list[str] = []
+
+    def resolving(pair: object, **kwargs: object) -> ModelInstall:
+        requests.append((kwargs.get("server"), "server" if kwargs.get("server") else "mobile"))
+        return server if kwargs.get("server") else mobile
+
     cause = "a CUDA session could not be opened: CUDA execution provider is not loadable"
 
     class FallbackEngine:
-        provider = "cpu"
-        fallback_reason = cause
+        def __init__(self, provider: str, fallback_reason: str | None) -> None:
+            self.provider = provider
+            self.fallback_reason = fallback_reason
 
         def read(self, frame: object) -> tuple[()]:
             return ()
 
-    monkeypatch.setattr(
-        subsmith.cli.run.OnnxOcrEngine,
-        "for_language",
-        staticmethod(lambda *args, **kwargs: FallbackEngine()),
-    )
+    def building(language: str, **kwargs: object) -> FallbackEngine:
+        devices.append(kwargs.get("device"))
+        files = kwargs.get("files")
+        variants.append(files.rec.variant)  # type: ignore[attr-defined]
+        first = len(devices) == 1
+        return FallbackEngine("cpu", cause if first else None)
+
+    monkeypatch.setattr(subsmith.cli.run, "resolve_for_pair", resolving)
+    monkeypatch.setattr(subsmith.cli.run.OnnxOcrEngine, "for_language", staticmethod(building))
     monkeypatch.setattr(subsmith.cli.run, "FfmpegFrameSource", lambda path: FakeFrameSource())
 
     code, out, err = run_cli(home, [str(video), "--source", "ko"], capsys, onscreen=None)
@@ -1608,9 +1624,52 @@ def test_an_auto_onscreen_run_whose_cuda_session_raises_warns_with_the_cause_and
         "subsmith-cli: warning: no usable CUDA runtime "
         f"({cause}); reading on-screen text on the CPU"
     ]
+    assert requests == [(True, "server"), (False, "mobile")]
+    assert devices == ["auto", "cpu"]
+    assert variants == ["server", "mobile"]
     job_dir = next(path for path in (home / "data" / "jobs").iterdir() if path.is_dir())
     report = json.loads((job_dir / "qa.json").read_text(encoding="utf-8"))
     assert report["onscreen"]["provider"] == "cpu"
+
+
+def test_a_multi_video_auto_run_warns_once_when_the_onscreen_engine_falls_back(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR-003 / OGC29.2: two videos in one no-card auto invocation print the warning once."""
+    home = write_home(tmp_path, engine="local")
+    first = write_video(tmp_path, "first.mkv")
+    second = write_video(tmp_path, "second.mkv")
+    install = model_install(tmp_path)
+
+    def refuses() -> Any:
+        raise AssertionError("no card must not provision or probe ONNX Runtime")
+
+    patch_device_plan(
+        monkeypatch,
+        card_present=lambda: False,
+        provision=refuses,
+        runtime_providers=refuses,
+    )
+    monkeypatch.setattr(subsmith.cli.run, "resolve_for_pair", lambda pair, **kw: install)
+    monkeypatch.setattr(
+        subsmith.cli.run.OnnxOcrEngine,
+        "for_language",
+        staticmethod(lambda *args, **kwargs: FakeEngine(provider="cpu")),
+    )
+    monkeypatch.setattr(subsmith.cli.run, "FfmpegFrameSource", lambda path: FakeFrameSource())
+
+    code, out, err = run_cli(
+        home, [str(first), str(second), "--source", "ko"], capsys, onscreen=None
+    )
+
+    assert code == 0, err
+    warnings = [line for line in (out + err).splitlines() if "on-screen text on the CPU" in line]
+    assert warnings == [
+        "subsmith-cli: warning: no usable CUDA runtime (no NVIDIA card was found); "
+        "reading on-screen text on the CPU"
+    ]
+    assert (first.parent / "first.en.srt").is_file()
+    assert (first.parent / "second.en.srt").is_file()
 
 
 def test_the_onscreen_cpu_device_fetches_nothing_and_builds_the_mobile_recogniser(

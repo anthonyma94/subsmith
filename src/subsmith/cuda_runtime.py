@@ -696,10 +696,36 @@ def activate_onnx_gpu(site: Path) -> None:
     """
     entry = str(Path(site).resolve())
     sys.path[:] = [entry, *(item for item in sys.path if item != entry)]
+    _evict_onnx_modules_outside(entry)
+
+
+def deactivate_onnx_gpu(site: Path) -> None:
+    """Take the GPU onnxruntime package back off the import path for a CPU fallback.
+
+    An `auto` run that activated the GPU site but whose runtime lists no CUDA provider
+    continues on the installed CPU package. Leaving a GPU build that cannot be imported
+    first on `sys.path` would shadow that package, so the entry and the modules loaded
+    from it are removed; the extracted files on disk stay.
+    """
+    entry = str(Path(site).resolve())
+    sys.path[:] = [item for item in sys.path if item != entry]
     prefix = entry + os.sep
-    for name in list(sys.modules):
-        if name != "onnxruntime" and not name.startswith("onnxruntime."):
-            continue
+    for name in _onnx_module_names():
+        module = sys.modules.get(name)
+        origin = getattr(module, "__file__", None)
+        if not isinstance(origin, str) or origin == entry or origin.startswith(prefix):
+            sys.modules.pop(name, None)
+
+
+def _onnx_module_names() -> list[str]:
+    return [
+        name for name in sys.modules if name == "onnxruntime" or name.startswith("onnxruntime.")
+    ]
+
+
+def _evict_onnx_modules_outside(entry: str) -> None:
+    prefix = entry + os.sep
+    for name in _onnx_module_names():
         module = sys.modules.get(name)
         origin = getattr(module, "__file__", None)
         if not isinstance(origin, str) or not (origin == entry or origin.startswith(prefix)):
@@ -1044,6 +1070,7 @@ __all__ = [
     "Progress",
     "activate_onnx_gpu",
     "cuda_lock_path",
+    "deactivate_onnx_gpu",
     "install_cuda_runtime",
     "install_ocr_libraries",
     "install_onnx_gpu_runtime",

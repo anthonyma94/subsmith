@@ -13,6 +13,7 @@ back what they actually registered, because a CUDA request is a preference to ON
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 from subsmith import cuda_runtime
 from subsmith.models import ModelError
@@ -45,6 +46,13 @@ def ocr_fallback_warning(cause: str | None) -> str:
     return (
         f"subsmith-cli: warning: no usable CUDA runtime{detail}; reading on-screen text on the CPU"
     )
+
+
+def _rollback_onnx_site(provisioned: object) -> None:
+    """Take an activated GPU onnxruntime site off the import path for a CPU fallback."""
+    site = getattr(provisioned, "site", None)
+    if isinstance(site, Path):
+        cuda_runtime.deactivate_onnx_gpu(site)
 
 
 def _runtime_providers() -> tuple[str, ...]:
@@ -84,10 +92,11 @@ def plan_ocr_device(
                 requested=requested, resolved="cpu", fallback_reason="no NVIDIA card was found"
             )
         try:
-            provisioner()
+            provisioned = provisioner()
         except cuda_runtime.CudaError as error:
             return OcrDevicePlan(requested=requested, resolved="cpu", fallback_reason=str(error))
         if CUDA_PROVIDER not in providers_of():
+            _rollback_onnx_site(provisioned)
             return OcrDevicePlan(
                 requested=requested,
                 resolved="cpu",

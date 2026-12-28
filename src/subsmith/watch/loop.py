@@ -32,6 +32,7 @@ from typing import Any, Literal, Protocol
 
 from subsmith.languages.profile import LanguageProfile
 from subsmith.models import ModelError
+from subsmith.onscreen.device import OcrDeviceError, ocr_fallback_warning, plan_ocr_device
 from subsmith.onscreen.frames import FfmpegFrameSource
 from subsmith.onscreen.onnx_engine import DEFAULT_LOGGER_SEVERITY, OnnxOcrEngine
 from subsmith.paths import AppPaths, new_job_id
@@ -534,6 +535,7 @@ class WatchLoop:
         self._prober: Prober = prober or _default_probe
         self._observer_factory = observer_factory
         self._ocr_engines: dict[str, OnnxOcrEngine] = {}
+        self._ocr_fallback_warned = False
         self._burned_in: BurnedInCheck = (
             burned_in
             if burned_in is not None
@@ -576,17 +578,43 @@ class WatchLoop:
 
         Burned-in captions are read with the target's recogniser, so an English target uses
         the English model, and a second file with the same target reuses the loaded session.
+        The engine follows the same `[onscreen] device` rule as a job run: the device and
+        recogniser build are resolved before any frame is read, `auto` provisions the GPU
+        path and falls back to the CPU with one warned cause, and an explicit `cuda` that
+        cannot be served stops the loop instead of reading on the CPU.
         """
         key = str(target.tag)
         engine = self._ocr_engines.get(key)
         if engine is None:
+            engine = self._build_ocr(key)
+            self._ocr_engines[key] = engine
+        return engine
+
+    def _build_ocr(self, key: str) -> OnnxOcrEngine:
+        try:
+            plan = plan_ocr_device(self._settings.onscreen.device, self._paths)
+        except OcrDeviceError as error:
+            raise WatchFatal(str(error)) from error
+        if plan.fallback_reason is not None and not self._ocr_fallback_warned:
+            self._ocr_fallback_warned = True
+            self._warn(ocr_fallback_warning(plan.fallback_reason))
+        server = plan.resolved == "cuda"
+        device = "auto" if plan.requested == "auto" and server else plan.resolved
+        try:
             engine = OnnxOcrEngine.for_language(
                 key,
                 directory=self._paths.models,
                 allow_download=False,
+                server=server,
+                device=device,
                 logger_severity=self._logger_severity,
             )
-            self._ocr_engines[key] = engine
+        except OcrDeviceError as error:
+            raise WatchFatal(str(error)) from error
+        if device == "auto" and engine.provider == "cpu" and not self._ocr_fallback_warned:
+            self._ocr_fallback_warned = True
+            cause = getattr(engine, "fallback_reason", None)
+            self._warn(ocr_fallback_warning(cause or "the CUDA session fell back to the CPU"))
         return engine
 
     @property

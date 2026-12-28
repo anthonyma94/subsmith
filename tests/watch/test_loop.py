@@ -31,6 +31,7 @@ from subsmith.languages.profiles import REGISTRY
 from subsmith.languages.profiles._defaults import CUE_DEFAULTS
 from subsmith.languages.script import LATIN
 from subsmith.languages.tags import Tag
+from subsmith.onscreen.onnx_engine import CPU_PROVIDER, CUDA_PROVIDER
 from subsmith.onscreen.types import Box, Fragment, Frame
 from subsmith.paths import JOB_ID, AppPaths, app_paths
 from subsmith.pipeline.types import JobConfig, Probe
@@ -71,6 +72,7 @@ location = "same_dir"
 target_languages = ["en"]
 
 [onscreen]
+device = "{onscreen_device}"
 engine = "off"
 
 [watch]
@@ -106,6 +108,7 @@ def write_home(
     settle_s: int = 0,
     max_attempts: int = 3,
     exclude: Sequence[str] | None = None,
+    onscreen_device: str = "cpu",
 ) -> tuple[AppPaths, Settings]:
     home = tmp_path / "home"
     excludes = ("**/.*", "**/*.sample*", "**/Subs/**") if exclude is None else tuple(exclude)
@@ -116,6 +119,7 @@ def write_home(
         interval=interval,
         settle_s=settle_s,
         max_attempts=max_attempts,
+        onscreen_device=onscreen_device,
     )
     path = home / "config" / "settings.toml"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1284,6 +1288,80 @@ def test_a_second_watcher_on_the_same_root_refuses_naming_the_root_and_lock(
 # --- the default burned-in checker: missing OCR models and the real wiring -----------
 
 
+class _BurnedFrames:
+    """A frame source handing out one blank frame at any sample time."""
+
+    def __init__(self, video: Path) -> None:
+        del video
+
+    def frame_at(self, time_ms: int) -> Frame:
+        return Frame(time_ms=time_ms, width=4, height=4, pixels=bytes(4 * 4 * 3))
+
+
+class _BurnedReadingEngine:
+    """An OCR engine that reads one caption line and reports the provider it ran on."""
+
+    def __init__(self, provider: str = "cpu", fallback_reason: str | None = None) -> None:
+        self.provider = provider
+        self.fallback_reason = fallback_reason
+
+    def read(self, frame: Frame) -> tuple[Fragment, ...]:
+        del frame
+        box = Box(x=0, y=0, width=1, height=1)
+        return (Fragment(text="Hello", confidence=0.9, box=box),)
+
+
+class _RecordingOcr:
+    """A stand-in OnnxOcrEngine recording the device arguments the loop passes."""
+
+    def __init__(
+        self,
+        *,
+        provider: str = "cpu",
+        fallback_reason: str | None = None,
+        events: list[str] | None = None,
+    ) -> None:
+        self.provider = provider
+        self.fallback_reason = fallback_reason
+        self.events = events
+        self.calls: list[dict[str, Any]] = []
+
+    def for_language(self, language: str, **kwargs: Any) -> _BurnedReadingEngine:
+        self.calls.append({"language": language, **kwargs})
+        if self.events is not None:
+            self.events.append("engine")
+        return _BurnedReadingEngine(self.provider, self.fallback_reason)
+
+
+def patch_watch_device_plan(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    card_present: Callable[[], Any],
+    provision: Callable[[], Any],
+    runtime_providers: Callable[[], Any],
+) -> None:
+    """Run the real device planner with the card, provisioning and runtime seams replaced."""
+    from subsmith.onscreen import device as device_module
+
+    real = device_module.plan_ocr_device
+
+    def planning(requested: str, paths: Any, **kwargs: Any) -> Any:
+        return real(
+            requested,
+            paths,
+            card_present=card_present,
+            provision=provision,
+            runtime_providers=runtime_providers,
+            **kwargs,
+        )
+
+    monkeypatch.setattr("subsmith.watch.loop.plan_ocr_device", planning, raising=False)
+
+
+def _refuses_cuda_probe() -> Any:
+    raise AssertionError("the cpu setting or a missing card must not probe CUDA")
+
+
 def test_the_default_burned_in_checker_maps_missing_ocr_models_to_exit_four(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1334,7 +1412,7 @@ def test_the_default_burned_in_checker_builds_the_target_ocr_and_skips_on_covera
     root.mkdir()
     write_video(root / "show.mkv")
     paths, settings = write_home(tmp_path, include=root)
-    engines: list[tuple[str, Path | None, bool]] = []
+    engines: list[tuple[str, Path | None, bool, bool | None, str]] = []
 
     class FakeFrames:
         def __init__(self, video: Path) -> None:
@@ -1358,10 +1436,12 @@ def test_the_default_burned_in_checker_builds_the_target_ocr_and_skips_on_covera
             *,
             directory: Path | None = None,
             allow_download: bool = True,
+            server: bool | None = None,
+            device: str = "auto",
             logger_severity: int = 3,
         ) -> FakeEngine:
             del logger_severity
-            engines.append((language, directory, allow_download))
+            engines.append((language, directory, allow_download, server, device))
             return FakeEngine()
 
     loop_module = importlib.import_module("subsmith.watch.loop")
@@ -1386,11 +1466,142 @@ def test_the_default_burned_in_checker_builds_the_target_ocr_and_skips_on_covera
     code = loop.run(max_iterations=8)
 
     assert code == 0
-    assert engines == [("en", paths.models, False)]
+    assert engines == [("en", paths.models, False, False, "cpu")]
     assert launcher.argvs == []
     skips = [line for line in emits if line.startswith("skip ")]
     assert len(skips) == 1
     assert "burned_in coverage=1.00" in skips[0]
+
+
+def test_the_watch_burned_in_ocr_provisions_and_runs_auto_on_the_gpu(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR-002 / OGC29.2: auto on a card provisions first and opens the GPU engine."""
+    root = tmp_path / "tv"
+    root.mkdir()
+    write_video(root / "show.mkv")
+    paths, settings = write_home(tmp_path, include=root, onscreen_device="auto")
+    events: list[str] = []
+    fake_ocr = _RecordingOcr(provider="cuda", events=events)
+    patch_watch_device_plan(
+        monkeypatch,
+        card_present=lambda: True,
+        provision=lambda: events.append("provision"),
+        runtime_providers=lambda: (CPU_PROVIDER, CUDA_PROVIDER),
+    )
+    monkeypatch.setattr("subsmith.watch.loop.FfmpegFrameSource", _BurnedFrames)
+    monkeypatch.setattr("subsmith.watch.loop.OnnxOcrEngine", fake_ocr)
+    warnings: list[str] = []
+    loop = WatchLoop(
+        settings=settings,
+        include=[str(root)],
+        paths=paths,
+        source=KO,
+        targets=[EN],
+        prober=no_probe,
+        clock=FakeClock(),
+        stop_grace_s=0.01,
+        warn=warnings.append,
+        emit=lambda line: None,
+    )
+
+    code = loop.run(max_iterations=8)
+
+    assert code == 0
+    assert events == ["provision", "engine"]
+    assert len(fake_ocr.calls) == 1
+    call = fake_ocr.calls[0]
+    assert call["language"] == "en"
+    assert call["directory"] == paths.models
+    assert call["allow_download"] is False
+    assert call["server"] is True
+    assert call["device"] == "auto"
+    assert warnings == []
+
+
+def test_the_watch_burned_in_ocr_auto_without_a_card_warns_once_and_uses_mobile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR-002 / OGC29.2: auto without a card warns once and uses the mobile CPU build."""
+    root = tmp_path / "tv"
+    root.mkdir()
+    write_video(root / "show.mkv")
+    paths, settings = write_home(tmp_path, include=root, onscreen_device="auto")
+    fake_ocr = _RecordingOcr(provider="cpu")
+    patch_watch_device_plan(
+        monkeypatch,
+        card_present=lambda: False,
+        provision=_refuses_cuda_probe,
+        runtime_providers=_refuses_cuda_probe,
+    )
+    monkeypatch.setattr("subsmith.watch.loop.FfmpegFrameSource", _BurnedFrames)
+    monkeypatch.setattr("subsmith.watch.loop.OnnxOcrEngine", fake_ocr)
+    warnings: list[str] = []
+    loop = WatchLoop(
+        settings=settings,
+        include=[str(root)],
+        paths=paths,
+        source=KO,
+        targets=[EN],
+        prober=no_probe,
+        clock=FakeClock(),
+        stop_grace_s=0.01,
+        warn=warnings.append,
+        emit=lambda line: None,
+    )
+
+    code = loop.run(max_iterations=8)
+
+    assert code == 0
+    assert [line for line in warnings if "reading on-screen text on the CPU" in line] == [
+        "subsmith-cli: warning: no usable CUDA runtime (no NVIDIA card was found); "
+        "reading on-screen text on the CPU"
+    ]
+    assert len(fake_ocr.calls) == 1
+    assert fake_ocr.calls[0]["server"] is False
+    assert fake_ocr.calls[0]["device"] == "cpu"
+
+
+def test_the_watch_burned_in_ocr_refuses_explicit_cuda_without_a_card(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR-002 / OGC29.4: explicit cuda with no card stops watch before a frame is read."""
+    root = tmp_path / "tv"
+    root.mkdir()
+    write_video(root / "show.mkv")
+    paths, settings = write_home(tmp_path, include=root, onscreen_device="cuda")
+    fake_ocr = _RecordingOcr(provider="cpu")
+    patch_watch_device_plan(
+        monkeypatch,
+        card_present=lambda: False,
+        provision=_refuses_cuda_probe,
+        runtime_providers=_refuses_cuda_probe,
+    )
+    monkeypatch.setattr("subsmith.watch.loop.FfmpegFrameSource", _BurnedFrames)
+    monkeypatch.setattr("subsmith.watch.loop.OnnxOcrEngine", fake_ocr)
+    launcher = RecordingLauncher()
+    loop = WatchLoop(
+        settings=settings,
+        include=[str(root)],
+        paths=paths,
+        source=KO,
+        targets=[EN],
+        launcher=launcher,
+        prober=no_probe,
+        clock=FakeClock(),
+        stop_grace_s=0.01,
+        warn=lambda message: None,
+        emit=lambda line: None,
+    )
+
+    code = loop.run(max_iterations=8)
+
+    captured = capsys.readouterr()
+    assert code == 4
+    assert launcher.argvs == []
+    assert fake_ocr.calls == []
+    assert "no NVIDIA card or CUDA driver was found" in captured.err
+    assert "Traceback" not in captured.err
 
 
 # --- the real child command: runnable entry point, parent home, real observer defaults ----
