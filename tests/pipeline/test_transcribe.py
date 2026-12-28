@@ -1007,8 +1007,14 @@ def test_the_repairer_decodes_windows_one_voice_clip_back_and_one_forward() -> N
     )
     transcriber, samples = repair_transcriber(
         model,
-        samples_count=400_000,
-        clips_ms=[(0, 4_000), (6_000, 10_000), (12_000, 16_000), (18_000, 22_000)],
+        samples_count=480_000,
+        clips_ms=[
+            (0, 4_000),
+            (6_000, 10_000),
+            (12_000, 16_000),
+            (18_000, 22_000),
+            (24_000, 28_000),
+        ],
     )
     segment = Segment(
         id=2,
@@ -1028,8 +1034,9 @@ def test_the_repairer_decodes_windows_one_voice_clip_back_and_one_forward() -> N
     original, back, forward = candidates
     assert (original.text, original.language) == ("원 인 어", "ko")
     # The back window is voice clip 1 through the line's own clip (6-16 s); the forward
-    # window is the line's clip through clip 3 (12-22 s). Detection and decode both read
-    # that extended slice, and each window is decoded in the language its own span detects.
+    # window is the line's clip through the next one only (12-22 s), not the fifth clip
+    # that follows at 24-28 s. Detection and decode both read that extended slice, and each
+    # window is decoded in the language its own span detects.
     assert [audio[1:] for audio in model.detected] == [
         (96_000, 256_000),
         (192_000, 352_000),
@@ -1111,3 +1118,99 @@ def test_a_repair_window_past_thirty_seconds_is_not_decoded() -> None:
     assert "hotwords" not in options
     assert (candidates[1].text, candidates[1].language) == ("원 인", "ko")
     assert (candidates[1].start_ms, candidates[1].end_ms) == (22_000, 26_000)
+
+
+def test_a_repair_window_of_exactly_thirty_seconds_is_decoded() -> None:
+    model = WindowRepairModel(
+        by_slice={
+            (0, 480_000): ("ko", 0.9),
+            (224_000, 480_000): ("ko", 0.9),
+        },
+        segments_by_slice={
+            (0, 480_000): [
+                raw_segment(
+                    16.0,
+                    20.0,
+                    " 원 인",
+                    (" 원", 16.0, 17.0),
+                    (" 인", 18.0, 19.0),
+                ),
+            ],
+            (224_000, 480_000): [
+                raw_segment(
+                    2.0,
+                    6.0,
+                    " 원 인",
+                    (" 원", 2.0, 3.0),
+                    (" 인", 4.0, 5.0),
+                ),
+            ],
+        },
+    )
+    transcriber, samples = repair_transcriber(
+        model,
+        samples_count=480_000,
+        clips_ms=[(0, 12_000), (14_000, 30_000)],
+    )
+    segment = Segment(
+        id=2,
+        start_ms=16_000,
+        end_ms=20_000,
+        text="원 인",
+        words=(Word(text="원", start_ms=16_000, end_ms=17_000),),
+        language="ko",
+    )
+    flag = LineFlag(line_id=2, reason="mis-heard name")
+
+    candidates = FasterWhisperRepairer(transcriber).candidates(segment, flag=flag)
+
+    # The back window spans 0-30 s (exactly the 30 s encoder read) and the forward window
+    # spans 14-30 s; a window at the limit is still decoded.
+    assert [candidate.origin for candidate in candidates] == ["original", "back", "forward"]
+    assert [audio[1:] for audio in model.detected] == [(0, 480_000), (224_000, 480_000)]
+    assert samples.slices == [
+        (0, 480_000),
+        (0, 480_000),
+        (224_000, 480_000),
+        (224_000, 480_000),
+    ]
+
+
+def test_a_forward_repair_window_past_thirty_seconds_is_not_decoded() -> None:
+    model = WindowRepairModel(
+        by_slice={(288_000, 896_000): ("ko", 0.9)},
+        segments_by_slice={
+            (288_000, 896_000): [
+                raw_segment(
+                    4.0,
+                    8.0,
+                    " 원 인",
+                    (" 원", 4.0, 5.0),
+                    (" 인", 6.0, 7.0),
+                ),
+            ],
+        },
+    )
+    transcriber, samples = repair_transcriber(
+        model,
+        samples_count=896_000,
+        clips_ms=[(0, 16_000), (18_000, 40_000), (42_000, 56_000)],
+    )
+    segment = Segment(
+        id=2,
+        start_ms=22_000,
+        end_ms=26_000,
+        text="원 인",
+        words=(Word(text="원", start_ms=22_000, end_ms=23_000),),
+        language="ko",
+    )
+    flag = LineFlag(line_id=2, reason="mis-heard name")
+
+    candidates = FasterWhisperRepairer(transcriber).candidates(segment, flag=flag)
+
+    # One clip back spans 0-40 s (40 s) and one clip forward spans 18-56 s (38 s); both are
+    # over the 30 s encoder read, so no extended window is detected or decoded.
+    assert [candidate.origin for candidate in candidates] == ["original"]
+    assert model.detected == []
+    assert model.calls == []
+    assert samples.slices == []

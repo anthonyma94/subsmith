@@ -2654,6 +2654,7 @@ def test_timing_is_written_only_when_switched_on(
             runner=FakeMediaRunner(),
         )
 
+    monkeypatch.delenv("SUBSMITH_TIMING", raising=False)
     off = translated_run(tmp_path / "off")
     assert not (off.job.job_dir / "timing.json").exists()
 
