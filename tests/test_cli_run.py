@@ -246,6 +246,29 @@ def frozen_progress(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(subsmith.cli.run, "ProgressView", view)
 
 
+@pytest.fixture(autouse=True)
+def no_card_device_plan(monkeypatch: pytest.MonkeyPatch) -> None:
+    """PR-009: a local-engine run here plans its on-screen device as a card-less host does.
+
+    `build_onscreen` calls `plan_ocr_device` when the settings file says `engine = "local"`,
+    and the real planner probes the host card and, where one is present, downloads the CUDA
+    runtime and ONNX Runtime wheels into the test's fresh tmp home. The default suite must
+    neither read the host's hardware nor reach the network, so every test in this module
+    plans against a host with no card, and provisioning or the runtime probe refuse. The
+    device-rule tests override this fixture through `patch_device_plan`.
+    """
+
+    def refuses() -> Any:
+        raise AssertionError("the default suite must not provision or probe ONNX Runtime")
+
+    patch_device_plan(
+        monkeypatch,
+        card_present=lambda: False,
+        provision=refuses,
+        runtime_providers=refuses,
+    )
+
+
 def run_cli(
     home: Path,
     arguments: list[str],
