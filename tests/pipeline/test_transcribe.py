@@ -43,6 +43,8 @@ def raw_segment(start: float, end: float, text: str, *words: tuple[str, float, f
 class FakeModel:
     """Returns canned raw segments and records every transcribe and detect call."""
 
+    hf_tokenizer: Any = None
+
     def __init__(
         self,
         segments: list[Any],
@@ -340,6 +342,101 @@ def test_sentence_windows_close_at_a_pause_once_ten_seconds_and_break_at_the_cap
     first = model.calls[0][1]
     assert "clip_timestamps" not in first
     assert model.calls[0][0][1:] == (0, 256_000)
+
+
+def test_continuous_speech_longer_than_the_cap_becomes_cap_sized_windows() -> None:
+    model = FakeModel([])
+    # Four touching 10 s voice-activity clips, which chunked VAD and the merge produce
+    # for 35 s of continuous speech: the run must be cut at the 30 s encoder cap.
+    entries = [
+        {"start": 0, "end": 160_000},
+        {"start": 160_000, "end": 320_000},
+        {"start": 320_000, "end": 480_000},
+        {"start": 480_000, "end": 560_000},
+    ]
+    transcriber = FasterWhisperTranscriber(
+        "tiny",
+        device="cpu",
+        model_factory=Factory(model),
+        audio_loader=lambda _path: RecordingSamples(560_000),
+        speech_segmenter=lambda _samples: entries,
+    )
+
+    transcriber.transcribe(Path("audio.wav"))
+
+    assert [audio[1:] for audio in model.detected] == [(0, 480_000), (480_000, 560_000)]
+    assert [audio[1:] for audio, _options in model.calls] == [(0, 480_000), (480_000, 560_000)]
+
+
+def test_one_clip_longer_than_the_cap_is_cut_at_the_encoder_limit() -> None:
+    model = FakeModel([])
+    entries = [{"start": 0, "end": 1_040_000}]
+    transcriber = FasterWhisperTranscriber(
+        "tiny",
+        device="cpu",
+        model_factory=Factory(model),
+        audio_loader=lambda _path: RecordingSamples(1_040_000),
+        speech_segmenter=lambda _samples: entries,
+    )
+
+    transcriber.transcribe(Path("audio.wav"))
+
+    # A 65 s clip is three windows of at most 30 s, the last one holding the remainder.
+    assert [audio[1:] for audio in model.detected] == [
+        (0, 480_000),
+        (480_000, 960_000),
+        (960_000, 1_040_000),
+    ]
+    assert all(stop - start <= 480_000 for _tag, start, stop in model.detected)
+
+
+def test_pass_two_decodes_each_window_with_its_own_bounded_hint_from_the_callback() -> None:
+    model = FakeModel([])
+
+    class CharacterTokenizer:
+        def encode(self, text: str) -> Any:
+            return SimpleNamespace(ids=list(text))
+
+    model.hf_tokenizer = CharacterTokenizer()
+    entries = [
+        {"start": 0, "end": 128_000},
+        {"start": 160_000, "end": 256_000},
+        {"start": 400_000, "end": 720_000},
+    ]
+    asked: list[tuple[int, int]] = []
+    terms = tuple(f"Term{index:03d}" for index in range(60))
+
+    def hints(start_ms: int, end_ms: int) -> tuple[str, ...]:
+        asked.append((start_ms, end_ms))
+        return terms
+
+    transcriber = FasterWhisperTranscriber(
+        "tiny",
+        device="cpu",
+        model_factory=Factory(model),
+        audio_loader=lambda _path: RecordingSamples(1_120_000),
+        speech_segmenter=lambda _samples: entries,
+    )
+
+    transcriber.transcribe(
+        Path("audio.wav"),
+        hotwords=("VideoWide",),
+        window_hotwords=hints,
+        pass_index=PASS_TWO,
+    )
+
+    assert asked == [(0, 16_000), (25_000, 45_000)]
+    assert len(model.calls) == 2
+    for _audio, options in model.calls:
+        hint = options["hotwords"]
+        assert hint is not None
+        # The video-wide list is not used when the callback answers: each window gets
+        # the callback's own terms, trimmed at a term boundary under the prompt budget.
+        assert "VideoWide" not in hint
+        assert len(" " + hint) <= 220
+        kept = hint.split(", ")
+        assert kept == list(terms[: len(kept)])
+        assert 0 < len(kept) < len(terms)
 
 
 class SliceLanguageModel(FakeModel):

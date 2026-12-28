@@ -116,12 +116,16 @@ class RescueTools(Protocol):
 
 
 class ListenAndTranslate:
-    """The two real tools over a whisper listener and a translator, for one target."""
+    """The two real tools over a whisper listener and a translator, for one target.
+
+    The translator is optional: a same-language target builds no translator, and its
+    rescue loop still listens and accepts, while a translate action answers None.
+    """
 
     def __init__(
         self,
         listener: Any,
-        translator: Any,
+        translator: Any = None,
         *,
         target_lang: str,
         context: str = "",
@@ -137,6 +141,8 @@ class ListenAndTranslate:
         return self._listener.listen(segment, language=language)
 
     def translate(self, segment: Segment, text: str) -> str | None:
+        if self._translator is None:
+            return None
         from subsmith.pipeline.translate import translate_text
 
         return translate_text(

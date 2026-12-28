@@ -45,6 +45,7 @@ from subsmith.pipeline.ass import write_ass
 from subsmith.pipeline.audit import (
     AUDIT_MEANING,
     AUDIT_RETRY_LIMIT,
+    AUDIT_UNCOVERED,
     FIX_TRANSLATED,
     AuditFlag,
     LanguageAuditor,
@@ -859,6 +860,12 @@ def _head(
                     "dropped": [span.to_dict() for span in routing.dropped],
                 },
             )
+    elif flagged:
+        # No repairer engine is wired (a non-whisper transcriber or no injected seam):
+        # each localizer flag keeps its latest text and becomes an unfixed meaning flag,
+        # which is what the rescue helper is offered.
+        for flag in flagged:
+            audit_flags.append(AuditFlag(flag.line_id, AUDIT_MEANING, flag.reason))
 
     # The final-output audit's language check: a line whose own audio fits another shipped
     # language better than its label is re-decoded in that language here, before the
@@ -1132,22 +1139,23 @@ def _tail(
     # left unfixed, with the audio (listen) and the translator (translate) as its two
     # tools. It runs after the automatic re-translation and before fit, so an accepted
     # text is what fit and write produce; a line the loop gives up on, or one whose
-    # model or tool fails, keeps the text the audit left and its flag unfixed.
-    if rescue_model is not None:
-        tools: RescueTools | None = rescue_tools
-        if tools is None and head.listener is not None and translator is not None:
-            tools = ListenAndTranslate(
-                head.listener,
-                translator,
-                target_lang=target_tag,
-                context=job.context,
-                glossary=head.glossary.pairs,
-            )
+    # model or tool fails, keeps the text the audit left and its flag unfixed. A
+    # same-language target builds no translator, and its tools still listen and accept.
+    rescue: RescueTools | None = rescue_tools
+    if rescue is None and head.listener is not None:
+        rescue = ListenAndTranslate(
+            head.listener,
+            translator,
+            target_lang=target_tag,
+            context=job.context,
+            glossary=head.glossary.pairs,
+        )
+    if rescue_model is not None and rescue is not None:
         pending = rescuable(audit_flags)
-        if tools is not None and pending:
+        if pending:
             with timing.timed("rescue_loop"):
                 accepted, outcomes = rescue_lines(
-                    kept, translation.translations, pending, tools=tools, model=rescue_model
+                    kept, translation.translations, pending, tools=rescue, model=rescue_model
                 )
             if accepted:
                 for line_id, text in accepted.items():
@@ -1199,8 +1207,60 @@ def _tail(
         report("fit")
 
     # The audit's coverage checks need the finished cues: every kept line must sit under a
-    # cue and every cue over a kept line. They add flags to `qa.json` and change nothing.
-    audit_flags.extend(audit_cues(kept, fitted.cues))
+    # cue and every cue over a kept line. Coverage flags left unfixed are offered to the
+    # rescue helper like the audit's meaning flags: an accepted text is fitted again, and
+    # the coverage check is re-run, so a flag records `rescued` only when the new text
+    # leaves the line under a cue.
+    coverage = audit_cues(kept, fitted.cues)
+    offered = rescuable(coverage)
+    if rescue_model is not None and rescue is not None and offered:
+        with timing.timed("rescue_loop"):
+            accepted, outcomes = rescue_lines(
+                kept, translation.translations, offered, tools=rescue, model=rescue_model
+            )
+        if accepted:
+            for line_id, text in accepted.items():
+                entries[line_id] = TranslationEntry(text=text, chunk=0, attempt=FALLBACK_ATTEMPT)
+            translation = TranslationResult(
+                source_lang=translation.source_lang,
+                target_lang=translation.target_lang,
+                entries=dict(entries),
+                chunks=translation.chunks,
+                calls=translation.calls + sum(outcome.steps for outcome in outcomes),
+                fingerprint=translation.fingerprint,
+            )
+            write_translated(work_dir / TRANSLATED_FILENAME, translation)
+            fingerprint = cue_fingerprint(
+                kept,
+                translation.translations,
+                policy,
+                fit_glossary,
+            )
+            with timing.timed("fit"):
+                fitted = fit_cues(
+                    kept,
+                    translation.translations,
+                    policy,
+                    condenser=condenser,
+                    glossary=fit_glossary,
+                )
+            write_json(
+                work_dir / CUES_FILENAME,
+                {
+                    "cues": [finished.to_dict() for finished in fitted.cues],
+                    "adjustments": [adjustment.to_dict() for adjustment in fitted.adjustments],
+                    "fingerprint": fingerprint,
+                },
+            )
+            fresh = audit_cues(kept, fitted.cues)
+            uncovered = {flag.line_id for flag in fresh if flag.kind == AUDIT_UNCOVERED}
+            rescued = tuple(
+                replace(flag, fix=FIX_RESCUED)
+                for flag in offered
+                if flag.line_id in accepted and flag.line_id not in uncovered
+            )
+            coverage = (*fresh, *rescued)
+    audit_flags.extend(coverage)
 
     stem = deliverable_stem(job.input_path, target.tag, deliverables.naming)
     written: dict[str, Path] = {}

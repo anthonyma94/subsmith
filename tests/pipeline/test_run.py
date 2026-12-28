@@ -1264,6 +1264,72 @@ def test_glossary_tsv_is_written_after_pass_one_with_a_header(source: Path, tmp_
     assert lines[1] == "일찍\tearly\tterm"
 
 
+class WindowHintPeeker:
+    """Wraps `FakeTranscriber` and keeps the `window_hotwords` callback pass two got."""
+
+    def __init__(self, inner: FakeTranscriber) -> None:
+        self.inner = inner
+        self.callbacks: list[Any] = []
+
+    @property
+    def device(self) -> str:
+        return self.inner.device
+
+    @property
+    def model(self) -> str:
+        return self.inner.model
+
+    def transcribe(
+        self,
+        audio_path: Path,
+        *,
+        hotwords: Sequence[str] = (),
+        window_hotwords: Any = None,
+        pass_index: int = PASS_ONE,
+        on_progress: Any = None,
+        on_phase: Any = None,
+    ) -> list[Segment]:
+        if pass_index == PASS_TWO:
+            self.callbacks.append(window_hotwords)
+        return self.inner.transcribe(
+            audio_path,
+            hotwords=hotwords,
+            pass_index=pass_index,
+            on_progress=on_progress,
+            on_phase=on_phase,
+        )
+
+
+def test_pass_two_is_handed_a_per_window_hotword_callback_from_the_merged_glossary(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path, context="TWICE is the group")
+    peeker = WindowHintPeeker(FakeTranscriber())
+    nominator = FakeNominator(
+        (
+            NominatedTerm("일찍", "early", "term", lines=(1,)),
+            NominatedTerm("TWICE", "", "term", lines=()),
+        )
+    )
+
+    run_job(
+        job,
+        transcriber=peeker,
+        translator=FakeTranslator(),
+        nominator=nominator,
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+    )
+
+    assert len(peeker.callbacks) == 1
+    callback = peeker.callbacks[0]
+    assert callback is not None
+    # The term placed on line 1 hints the window holding line 1; the context-only term
+    # is a hint in every window.
+    assert tuple(callback(0, 6000)) == ("일찍", "early", "TWICE")
+    assert tuple(callback(6000, 9000)) == ("TWICE",)
+
+
 def test_an_existing_glossary_in_the_job_directory_is_loaded_and_extended(
     source: Path, tmp_path: Path
 ) -> None:
@@ -2057,6 +2123,147 @@ def test_a_localizer_flag_the_repair_never_changes_is_offered_to_rescue(
     ]
     assert qa["audit"] == [
         {"id": 2, "kind": "meaning", "reason": "mis-heard name", "fix": "rescued"}
+    ]
+    assert result.srt_path is not None
+    assert "Rescued wording." in result.srt_path.read_text(encoding="utf-8")
+
+
+def test_without_a_repairer_a_localizer_flag_becomes_an_unfixed_meaning_flag_for_rescue(
+    source: Path, tmp_path: Path
+) -> None:
+    from subsmith.pipeline.rescue import RescueAction
+
+    job = make_job(source, tmp_path)
+    localizer = FakeLocalizer({2: "mis-heard name"})
+    rescue_model = FakeRescueModel([RescueAction(kind="accept", text="Rescued wording.")])
+
+    result = run_job(
+        job,
+        transcriber=FakeTranscriber(),
+        translator=FakeTranslator(),
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+        localizer=localizer,
+        rescue_model=rescue_model,
+        rescue_tools=FakeRescueTools(),
+    )
+
+    assert len(rescue_model.requests) == 1
+    assert rescue_model.requests[0].reason == "mis-heard name"
+    qa = read_json(result.qa_path)
+    assert qa["flagged"] == [
+        {"id": 2, "reason": "mis-heard name", "term": "", "rendering": "", "repair": ""}
+    ]
+    assert qa["audit"] == [
+        {"id": 2, "kind": "meaning", "reason": "mis-heard name", "fix": "rescued"}
+    ]
+    assert result.srt_path is not None
+    assert "Rescued wording." in result.srt_path.read_text(encoding="utf-8")
+
+
+def test_a_same_language_target_offers_its_unfixed_flag_to_rescue(
+    source: Path, tmp_path: Path
+) -> None:
+    from subsmith.pipeline.rescue import RescueAction
+
+    class KoreanModel:
+        """A recognition model whose one line is Korean speech."""
+
+        def detect_language(self, *, audio: Any) -> tuple[str, float, list[tuple[str, float]]]:
+            return "ko", 0.95, [("ko", 0.95)]
+
+        def transcribe(self, audio: Any, **options: object) -> tuple[Any, Any]:
+            raw = SimpleNamespace(
+                start=0.0,
+                end=1.0,
+                text=" 안녕하세요",
+                words=[SimpleNamespace(word=" 안녕하세요", start=0.0, end=1.0)],
+            )
+            return iter([raw]), SimpleNamespace(duration=1.0, language="ko")
+
+    class NoRepair:
+        def candidates(self, segment: Any, *, hotwords: Any = (), flag: Any = None) -> Any:
+            return ()
+
+    transcriber = FasterWhisperTranscriber(
+        "tiny",
+        device="cpu",
+        model_factory=lambda *args, **kwargs: KoreanModel(),
+        audio_loader=lambda _path: [0.0] * 16_000,
+        speech_segmenter=lambda samples: [{"start": 0, "end": len(samples)}],
+    )
+    rescue_model = FakeRescueModel([RescueAction(kind="accept", text="안녕히 가세요")])
+    job = make_job(source, tmp_path, source_lang="ko", target_lang="ko")
+
+    result = run_job(
+        job,
+        transcriber=transcriber,
+        translator=None,
+        pair=load_pair("ko", "ko"),
+        runner=FakeMediaRunner(),
+        labeller=FakeLabeller({1: "ko"}),
+        localizer=FakeLocalizer({1: "mis-heard name"}),
+        repairer=NoRepair(),
+        rescue_model=rescue_model,
+    )
+
+    # No translator exists for this target, and the listener still builds the rescue tools.
+    assert len(rescue_model.requests) == 1
+    assert rescue_model.requests[0].reason == "mis-heard name"
+    assert read_json(result.qa_path)["audit"] == [
+        {"id": 1, "kind": "meaning", "reason": "mis-heard name", "fix": "rescued"}
+    ]
+    assert result.srt_path == source.parent / "input.ko.srt"
+    assert result.srt_path is not None
+    assert "안녕히 가세요" in result.srt_path.read_text(encoding="utf-8")
+
+
+def test_a_coverage_flag_raised_after_fit_is_offered_to_rescue_and_refitted(
+    source: Path, tmp_path: Path, monkeypatch: Any
+) -> None:
+    from subsmith.pipeline import run as pipeline_run
+    from subsmith.pipeline.cues import FitResult
+    from subsmith.pipeline.cues import fit_cues as real_fit_cues
+    from subsmith.pipeline.rescue import RescueAction
+
+    job = make_job(source, tmp_path)
+    rescue_model = FakeRescueModel([RescueAction(kind="accept", text="Rescued wording.")])
+    texts_seen: list[str | None] = []
+
+    def fit_dropping_line_two(
+        segments: Any, translations: Any, policy: Any, *, condenser: Any = None, glossary: Any = ()
+    ) -> FitResult:
+        fitted = real_fit_cues(
+            segments, translations, policy, condenser=condenser, glossary=glossary
+        )
+        texts_seen.append(translations.get(2))
+        if len(texts_seen) == 1:
+            # The first fit leaves line 2 under no cue, as a dropped or condensed line does.
+            cues = tuple(cue for cue in fitted.cues if cue.id != 2)
+            return FitResult(cues=cues, adjustments=())
+        return fitted
+
+    monkeypatch.setattr(pipeline_run, "fit_cues", fit_dropping_line_two)
+    result = run_job(
+        job,
+        transcriber=FakeTranscriber(),
+        translator=FakeTranslator(dict(GOLDEN_TRANSLATIONS)),
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+        rescue_model=rescue_model,
+        rescue_tools=FakeRescueTools(),
+    )
+
+    assert len(rescue_model.requests) == 1
+    assert "reaches no subtitle cue" in rescue_model.requests[0].reason
+    assert texts_seen == ["Is something going on?", "Rescued wording."]
+    assert read_json(result.qa_path)["audit"] == [
+        {
+            "id": 2,
+            "kind": "uncovered",
+            "reason": "the line at 3400-4900 ms reaches no subtitle cue",
+            "fix": "rescued",
+        }
     ]
     assert result.srt_path is not None
     assert "Rescued wording." in result.srt_path.read_text(encoding="utf-8")

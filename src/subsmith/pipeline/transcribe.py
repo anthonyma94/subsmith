@@ -224,17 +224,24 @@ def _sentence_windows(
 ) -> list[tuple[tuple[int, int], list[tuple[int, int]]]]:
     """Pack voice-activity clips into sentence-shaped decode windows.
 
-    A window closes at the first pause once its span has reached `min_ms`; a single clip
-    stays whole up to `max_ms` (the encoder's 30 s input); a clip longer than that is never
-    cut here. Cuts land only at pauses between clips. Returns each window's span and the
-    clips it holds.
+    A window closes at the first pause once its span has reached `min_ms`; between clips
+    a window never grows past `max_ms` (the encoder's 30 s input), and a single clip
+    longer than `max_ms`, which continuous speech produces, is cut at that limit and
+    carried on in the next window. Returns each window's span and the clips it holds.
     """
-    windows: list[tuple[tuple[int, int], list[tuple[int, int]]]] = []
-    span: tuple[int, int] | None = None
-    held: list[tuple[int, int]] = []
+    pieces: list[tuple[int, int]] = []
     for start, end in clips:
         if end <= start:
             continue
+        cursor = start
+        while end - cursor > max_ms:
+            pieces.append((cursor, cursor + max_ms))
+            cursor += max_ms
+        pieces.append((cursor, end))
+    windows: list[tuple[tuple[int, int], list[tuple[int, int]]]] = []
+    span: tuple[int, int] | None = None
+    held: list[tuple[int, int]] = []
+    for start, end in pieces:
         if span is None:
             span, held = (start, end), [(start, end)]
             continue
