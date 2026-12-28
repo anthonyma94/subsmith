@@ -775,8 +775,8 @@ def test_the_onscreen_read_runs_while_translation_runs(tmp_path: Path) -> None:
         "transcribe",
         "glossary",
         "transcribe",
-        "onscreen",
         "translate",
+        "onscreen",
         "fit",
         "write",
     ]

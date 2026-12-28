@@ -490,17 +490,18 @@ def test_the_event_stream_names_each_stage_once_in_order(
     code, out, err = run_cli(home, [str(video), "--source", "ko"], capsys)
 
     assert code == 0, err
-    assert stages_of(out) == [
+    stages = stages_of(out)
+    assert stages[:5] == [
         "checking video streams",
         "extracting the audio",
         "transcribing the speech",
         "picking key terms",
         "rechecking with key terms",
-        "reading on-screen text",
-        "translating the subtitles",
-        "fitting subtitle timing",
-        "writing subtitle files",
     ]
+    # The on-screen read reports when it finishes beside translation, so the two may
+    # finish in either order.
+    assert sorted(stages[5:7]) == ["reading on-screen text", "translating the subtitles"]
+    assert stages[7:] == ["fitting subtitle timing", "writing subtitle files"]
     # The prelude line is printed before step 1 and carries no step count.
     assert out.splitlines()[0].startswith("subsmith-cli: preparing the run: checking the device")
     assert " 1/9 checking video streams:" in out
@@ -607,14 +608,14 @@ def test_three_targets_transcribe_once_and_write_one_deliverable_set_each(
     assert len(transcriber.calls) == len(single.calls)
     assert [call.pass_index for call in transcriber.calls] == [PASS_ONE, PASS_TWO]
     stages = stages_of(out)
-    assert stages[:6] == [
+    assert stages[:5] == [
         "checking video streams",
         "extracting the audio",
         "transcribing the speech",
         "picking key terms",
         "rechecking with key terms",
-        "reading on-screen text",
     ]
+    assert sorted(stages[5:7]) == ["reading on-screen text", "translating the subtitles"]
     assert len(stages) == 15
     for caption in (
         "translating the subtitles",
@@ -1245,6 +1246,34 @@ def test_one_sigint_finishes_the_stage_and_exits_130_with_a_resumable_job_direct
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX signal delivery")
+def test_one_sigint_during_translation_stops_before_the_output_audit(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """PR-001: translation's stage boundary frames the interrupt, not the on-screen join."""
+
+    class Interrupting(FakeTranslator):
+        def translate(self, request: Any) -> Any:
+            os.kill(os.getpid(), signal.SIGINT)
+            return super().translate(request)
+
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    reviewer = FakeReviewer()
+
+    code, _, err = run_cli(
+        home,
+        [str(video), "--source", "ko"],
+        capsys,
+        translator_for=lambda target: Interrupting(),
+        reviewer=reviewer,
+    )
+
+    assert code == 130
+    assert "interrupted" in err
+    assert reviewer.calls == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal delivery")
 def test_a_second_sigint_exits_without_waiting_for_the_stage(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1680,17 +1709,18 @@ def test_regenerate_runs_the_usual_workflow_without_asking(
         assert code == 0, err
         assert (case / "input.en.srt").is_file()
         assert (case / "input.en.ass").is_file()
-        assert stages_of(out) == [
+        assert stages_of(out)[:5] == [
             "checking video streams",
             "extracting the audio",
             "transcribing the speech",
             "picking key terms",
             "rechecking with key terms",
+        ]
+        assert sorted(stages_of(out)[5:7]) == [
             "reading on-screen text",
             "translating the subtitles",
-            "fitting subtitle timing",
-            "writing subtitle files",
         ]
+        assert stages_of(out)[7:] == ["fitting subtitle timing", "writing subtitle files"]
         assert any(call[0] == "ffmpeg" for call in runner.calls)
 
 

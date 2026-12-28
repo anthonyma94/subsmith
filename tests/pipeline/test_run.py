@@ -1231,7 +1231,8 @@ def test_a_job_reads_the_picture_and_puts_the_qa_block_in_the_report(
     assert block["cards"] == 1
     assert block["notes"] == []
     assert (result.job.job_dir / "onscreen.json").is_file()
-    assert stages.index("transcribe") < stages.index("onscreen") < stages.index("translate")
+    assert stages.index("transcribe") < stages.index("onscreen") < stages.index("fit")
+    assert stages.index("transcribe") < stages.index("translate") < stages.index("fit")
 
 
 def test_an_attribution_card_is_named_in_the_report_and_kept_out_of_translation(

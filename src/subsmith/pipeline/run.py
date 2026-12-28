@@ -315,9 +315,11 @@ class _Head:
 class _OnscreenRun:
     """The on-screen read started on its own thread and joined before QA is written.
 
-    The worker only produces the result (and its progress samples); the main thread calls
-    `collect` and reports the stage once, so stage callbacks stay on the run's own thread
-    while the read overlaps translation, review and rescue.
+    The worker produces the result, its progress samples and then its own stage report,
+    because the stage's elapsed time is its read duration, not the wait until the run
+    joins it. The report runs on the worker thread and is serialized with the run's other
+    stage reports by the view's lock; a failure leaves the stage unreported and is raised
+    by `wait`.
     """
 
     def __init__(
@@ -331,6 +333,7 @@ class _OnscreenRun:
         ocr: Any | None,
         frames: Any | None,
         on_progress: Callable[[int, int], None] | None,
+        report: Callable[[str], None],
     ) -> None:
         self._probe = probe
         self._segments = tuple(segments)
@@ -340,9 +343,9 @@ class _OnscreenRun:
         self._ocr = ocr
         self._frames = frames
         self._on_progress = on_progress
+        self._report = report
         self._result: OnscreenResult | None = None
         self._error: BaseException | None = None
-        self._reported = False
         self._started = False
         self._joined = False
         self._thread = threading.Thread(target=self._run, name="subsmith-onscreen", daemon=True)
@@ -364,6 +367,7 @@ class _OnscreenRun:
                     frames=self._frames,
                     on_progress=self._on_progress,
                 )
+            self._report("onscreen")
         except BaseException as error:
             self._error = error
 
@@ -375,14 +379,6 @@ class _OnscreenRun:
         if self._error is not None:
             raise self._error
         return self._result
-
-    def collect(self, report: Callable[[str], None]) -> OnscreenResult | None:
-        """Join, report the stage once when the read first completes on the main thread."""
-        result = self.wait()
-        if not self._reported:
-            report("onscreen")
-            self._reported = True
-        return result
 
     def close(self) -> None:
         """Join the worker without raising, for a run that is already failing."""
@@ -1097,7 +1093,6 @@ def _tail(
 
     translation: TranslationResult
     reuse = head.resumed
-    ran_translate = False
     if to_translate:
         if translator is None:
             raise RunError(f"the target {target_tag} needs a translator for this speech")
@@ -1114,6 +1109,11 @@ def _tail(
         )
         if loaded_translation is None:
             reuse = False
+            translate_progress = _progress_callback(on_progress, "translate", target_tag)
+            if translate_progress is not None:
+                # The start sample marks the step's own clock: translation runs beside the
+                # on-screen read, so its elapsed must not be measured from either join.
+                translate_progress(0, 0)
             with timing.timed("translate_chunks"):
                 translated = translate_segments(
                     to_translate,
@@ -1122,9 +1122,9 @@ def _tail(
                     output_path=work_dir / TRANSLATED_FILENAME,
                     context=job.context,
                     glossary=head.glossary.pairs,
-                    on_progress=_progress_callback(on_progress, "translate", target_tag),
+                    on_progress=translate_progress,
                 )
-            ran_translate = True
+            report("translate")
             entries.update(translated.entries)
             translation = TranslationResult(
                 source_lang=translated.source_lang,
@@ -1317,13 +1317,11 @@ def _tail(
                 _write_translated(translation)
 
     # The on-screen read has been running beside translation, review, re-translation and
-    # rescue; join it here, before fit and before the QA report exists. Its stage is
-    # reported ahead of translation so the documented stage order survives the overlap.
+    # rescue; join it here, before fit and before the QA report exists. Its own stage
+    # report was made by its worker when the read finished, so only the result is joined.
     onscreen_result: OnscreenResult | None = None
     if onscreen_job is not None:
-        onscreen_result = onscreen_job.collect(report)
-    if ran_translate:
-        report("translate")
+        onscreen_result = onscreen_job.wait()
 
     policy = CuePolicy(**cue.model_dump())
     fit_glossary = head.glossary.targets if to_translate else ()
@@ -1528,6 +1526,7 @@ def _start_onscreen(
     head: _Head,
     *,
     on_progress: ProgressSink | None,
+    on_stage: StageCallback | None,
 ) -> _OnscreenRun | None:
     """Build the on-screen worker for this job and start it; None with no stage."""
     if onscreen is None:
@@ -1535,6 +1534,11 @@ def _start_onscreen(
     ocr = onscreen.ocr
     if ocr is None and onscreen.ocr_for is not None and onscreen.engine != EngineName.OFF:
         ocr = onscreen.ocr_for(head.reference)
+    onscreen_progress = _progress_callback(on_progress, "onscreen")
+    if onscreen_progress is not None:
+        # The start sample opens the step's own clock before the read begins, so its
+        # elapsed is the read's duration even while translation runs beside it.
+        onscreen_progress(0, 0)
     run = _OnscreenRun(
         probe=head.probe,
         segments=head.kept,
@@ -1543,7 +1547,8 @@ def _start_onscreen(
         engine=onscreen.engine,
         ocr=ocr,
         frames=onscreen.frames,
-        on_progress=_progress_callback(on_progress, "onscreen"),
+        on_progress=onscreen_progress,
+        report=_reporter(on_stage),
     )
     run.start()
     return run
@@ -1642,7 +1647,9 @@ def run_targets(
                         pool=pool,
                         decode_gate=decode_gate,
                     )
-                    onscreen_run = _start_onscreen(onscreen, head, on_progress=on_progress)
+                    onscreen_run = _start_onscreen(
+                        onscreen, head, on_progress=on_progress, on_stage=on_stage
+                    )
                     shared = len(target_list) > 1
                     results: list[RunResult] = []
                     if checkpoint is not None:
@@ -1781,7 +1788,9 @@ def run_job(
                         pool=pool,
                         decode_gate=decode_gate,
                     )
-                    onscreen_run = _start_onscreen(onscreen, head, on_progress=on_progress)
+                    onscreen_run = _start_onscreen(
+                        onscreen, head, on_progress=on_progress, on_stage=on_stage
+                    )
                     routing = _route(
                         job,
                         head.segments,

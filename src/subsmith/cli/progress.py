@@ -344,7 +344,14 @@ class _Rate:
 
 
 class Progress:
-    """The step state machine: which step and phase are current, fraction and ETA."""
+    """The step state machine: which step and phase are current, fraction and ETA.
+
+    Each step keeps its own start time, phase and sample rate, so the on-screen read and
+    translation can report beside each other: translation's fraction and elapsed run from
+    its own start even while the on-screen step is still open. The current step is the
+    earliest pending one; a later step may finish first without ending the step still
+    running beside it.
+    """
 
     def __init__(self, plan: Sequence[Step], *, clock: Callable[[], float] = time.monotonic):
         if not plan:
@@ -354,9 +361,10 @@ class Progress:
         self._lock = threading.RLock()
         self._index = 0
         self._completed: set[int] = set()
-        self._step_started = clock()
-        self._phase: PhaseSpec | None = None
-        self._rate = _Rate()
+        self._sampled: set[int] = set()
+        self._started: dict[int, float] = {0: clock()}
+        self._phases: dict[int, PhaseSpec] = {}
+        self._rates: dict[int, _Rate] = {}
 
     @property
     def total(self) -> int:
@@ -384,22 +392,20 @@ class Progress:
             return index
         return None
 
-    def _reset_phase(self, phase: PhaseSpec | None) -> None:
-        self._phase = phase
-        self._rate.reset()
+    def _move_leader(self, now: float) -> None:
+        """Point at the earliest pending step; its clock starts now unless it already ran."""
+        while self._index < len(self._plan) and self._index in self._completed:
+            self._index += 1
+        if self._index < len(self._plan):
+            self._started.setdefault(self._index, now)
 
-    def _move_to(self, index: int, now: float) -> None:
-        if index != self._index:
-            # A stage reported ahead of the current step means the steps between were
-            # skipped; keep the step timer running rather than claiming they took no time.
-            self._index = index
-            self._reset_phase(None)
-
-    def _snapshot(self, *, done: bool, now: float, step: Step) -> Snapshot:
-        elapsed_ms = max(0, round((now - self._step_started) * _MS))
+    def _snapshot(self, *, done: bool, now: float, index: int) -> Snapshot:
+        step = self._plan[index]
+        started = self._started.get(index)
+        elapsed_ms = 0 if started is None else max(0, round((now - started) * _MS))
         if done:
             return Snapshot(
-                step=self._index + 1,
+                step=index + 1,
                 total=len(self._plan),
                 spec=step.spec,
                 target=step.target,
@@ -408,14 +414,15 @@ class Progress:
                 elapsed_ms=elapsed_ms,
                 done=True,
             )
+        rate = self._rates.get(index)
         return Snapshot(
-            step=self._index + 1,
+            step=index + 1,
             total=len(self._plan),
             spec=step.spec,
             target=step.target,
-            phase=self._phase,
-            fraction=self._rate.fraction,
-            eta_ms=self._rate.eta_ms,
+            phase=self._phases.get(index),
+            fraction=None if rate is None else rate.fraction,
+            eta_ms=None if rate is None else rate.eta_ms,
             elapsed_ms=elapsed_ms,
         )
 
@@ -430,51 +437,50 @@ class Progress:
     ) -> Snapshot | None:
         """Record a sample in `stage` (and in its named `phase`) and return the snapshot.
 
-        `phase` names the phase this sample belongs to; a different phase id starts that
-        phase from `estimating` with no carried fraction or ETA, and a phase with no
-        measurable unit stays indeterminate. `total` at or below zero means the source
-        could not say how large the step or phase is, so it stays indeterminate. A
-        fraction below the previous one inside one phase is clamped, never shown falling.
+        A sample from a step that is not the current one is kept in that step's own phase
+        and rate, so an overlapped stage (translation beside the on-screen read) builds its
+        fraction and ETA while the plan still shows the earlier step. `phase` names the
+        phase this sample belongs to; a different phase id starts that phase from
+        `estimating` with no carried fraction or ETA, and a phase with no measurable unit
+        stays indeterminate. `total` at or below zero means the source could not say how
+        large the step or phase is, so it stays indeterminate. A fraction below the previous
+        one inside one phase is clamped, never shown falling.
         """
         with self._lock:
             index = self._find(stage, pass_index)
             if index is None:
                 return None
-            step = self._plan[index]
-            spec = step.spec
+            spec = self._plan[index].spec
             now = self._clock()
-            # The on-screen read runs beside translation; while its step is still open a
-            # sample from a later step must not skip the step the plan is still showing.
-            if (
-                index > self._index
-                and self._index < len(self._plan)
-                and self._plan[self._index].spec == ONSCREEN
-                and self._index not in self._completed
-            ):
-                return None
-            self._move_to(index, now)
+            self._started.setdefault(index, now)
+            self._sampled.add(index)
             if spec.phases:
                 if phase is not None:
                     resolved = spec.phase(phase)
                     if resolved is None:
                         return None
-                    if self._phase is None or self._phase.id != resolved.id:
-                        self._reset_phase(resolved)
-                elif self._phase is None:
+                    known = self._phases.get(index)
+                    if known is None or known.id != resolved.id:
+                        self._phases[index] = resolved
+                        self._rates.pop(index, None)
+                elif index not in self._phases:
                     return None
-            if self._phase is not None and self._phase.unit is None:
-                self._rate.fraction = None
-                self._rate.eta_ms = None
+            sample_phase = self._phases.get(index)
+            rate = self._rates.setdefault(index, _Rate())
+            if sample_phase is not None and sample_phase.unit is None:
+                rate.fraction = None
+                rate.eta_ms = None
             else:
-                self._rate.observe(now, current, total)
-            return self._snapshot(done=False, now=now, step=step)
+                rate.observe(now, current, total)
+            return self._snapshot(done=False, now=now, index=self._index)
 
     def advance(self, stage: str) -> Snapshot | None:
         """Mark the next pending step of `stage` complete and return its final snapshot.
 
-        Reported stages arrive in plan order, so a stage that is not the current step means
-        the steps between were skipped (a resumed job directory reports only `write`); those
-        steps are dropped silently instead of inventing lines for work this run did not do.
+        A stage that arrives ahead of the current step completes its own step. A pending
+        step it passes that never received a sample was skipped (a resumed job directory
+        reports only `write`) and is dropped silently; one that did receive a sample is
+        still running beside it (the on-screen read beside translation) and stays current.
         The two recognition passes share one stage id and complete in pass order.
         """
         with self._lock:
@@ -482,14 +488,15 @@ class Progress:
             if index is None:
                 return None
             now = self._clock()
-            self._move_to(index, now)
-            step = self._plan[index]
-            snapshot = self._snapshot(done=True, now=now, step=step)
+            if index > self._index:
+                for skipped in range(self._index, index):
+                    if skipped not in self._completed and skipped not in self._sampled:
+                        self._completed.add(skipped)
+            self._started.setdefault(index, now)
+            snapshot = self._snapshot(done=True, now=now, index=index)
             self._completed.add(index)
-            self._index = index + 1
-            if self._index < len(self._plan):
-                self._step_started = now
-                self._reset_phase(None)
+            if self._index in self._completed:
+                self._move_leader(now)
             return snapshot
 
     def snapshot(self) -> Snapshot | None:
@@ -498,7 +505,7 @@ class Progress:
             if self._index >= len(self._plan):
                 return None
             now = self._clock()
-            return self._snapshot(done=False, now=now, step=self._plan[self._index])
+            return self._snapshot(done=False, now=now, index=self._index)
 
 
 class ProgressView:
