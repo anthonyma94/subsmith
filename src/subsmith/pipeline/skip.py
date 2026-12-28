@@ -10,10 +10,9 @@ The vocabulary is the language resolver's: the tag's language subtag, the profil
 declared aliases and its English name, matched on whole tokens. Nothing in this module
 names a language, so the rule answers for a profile added tomorrow.
 
-Evidence is part of the verdict, not a formatting detail. Every skip line carries the raw
-value that was read and the tag it resolved to (`language="eng" -> en`), because a silent
-skip is indistinguishable from a bug. `force` returns every target as missing while still
-recording what the rule saw, which is what `--force` means: process the file anyway.
+Evidence is part of the verdict, not a formatting detail. Every matched target carries the
+raw value that was read and the tag it resolved to (`language="eng" -> en`), because a
+silent match is indistinguishable from a bug.
 """
 
 from collections.abc import Sequence
@@ -66,13 +65,10 @@ class Decision:
     targets: tuple[LanguageProfile, ...]
     existing: tuple[Existing, ...] = ()
     near_misses: tuple[Existing, ...] = ()
-    forced: bool = False
 
     @property
     def missing(self) -> tuple[LanguageProfile, ...]:
-        """The targets a job still has to generate; `force` names every one of them."""
-        if self.forced:
-            return self.targets
+        """The targets a job still has to generate."""
         found = {str(match.target.tag) for match in self.existing}
         return tuple(target for target in self.targets if str(target.tag) not in found)
 
@@ -81,22 +77,12 @@ class Decision:
         """Whether the file has nothing left to generate."""
         return not self.missing and bool(self.existing)
 
-    def lines(self) -> tuple[str, ...]:
-        """One `skip` line per target already present, unless `force` overrode the rule."""
-        if self.forced:
-            return ()
-        return tuple(
-            f"skip {self.video} {match.target.tag}: {match.evidence.describe(match.target)}"
-            for match in self.existing
-        )
-
 
 def decide(
     video: str | Path,
     targets: Sequence[LanguageProfile],
     *,
     probe: Probe | None = None,
-    force: bool = False,
 ) -> Decision:
     """Which of `targets` the file already carries, with the evidence for each.
 
@@ -127,7 +113,6 @@ def decide(
         targets=tuple(targets),
         existing=tuple(found),
         near_misses=tuple(near),
-        forced=force,
     )
 
 

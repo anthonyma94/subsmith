@@ -29,5 +29,4 @@ WORKDIR /app
 RUN chmod -R a-w /opt/app
 VOLUME ["/app"]
 ENTRYPOINT ["subsmith-cli", "--home", "/app"]
-CMD ["watch"]
-HEALTHCHECK --interval=60s --timeout=10s CMD ["subsmith-cli", "--home", "/app", "status"]
+CMD ["--help"]

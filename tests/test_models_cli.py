@@ -261,7 +261,7 @@ def test_models_install_refuses_cleanly_for_missing_lock_unreachable_resolver_or
 def test_models_install_default_picks_the_server_build_on_an_nvidia_card(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """PR-007: the default install serves the server build watch auto asks for on a GPU."""
+    """PR-007: the default install serves the server build a GPU auto run asks for."""
     rows = (
         ("ppocrv5_mobile_det", "mobile", "det", "det_mobile.onnx"),
         ("ppocrv5_server_det", "server", "det", "det_server.onnx"),

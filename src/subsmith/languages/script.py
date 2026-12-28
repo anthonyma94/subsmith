@@ -1,9 +1,7 @@
 """Writing systems a language profile declares, and the test that a line is written in one.
 
 A stage that needs to know whether text is in a language's script reads the `script` slot
-off the profile rather than holding script ranges or language names of its own. Two
-profiles whose scripts are equal cannot be told apart by script, which is what the burned-in
-caption check reports as ambiguous.
+off the profile rather than holding script ranges or language names of its own.
 
 `covers` looks at letters only: digits, spaces and punctuation are neither evidence for nor
 against the script, and a line with no letter at all is not in any script.

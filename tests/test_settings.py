@@ -423,7 +423,7 @@ def test_settings_check_refuses_case_variant_duplicate_tables_and_keys(
     write_settings(
         home,
         '[translate]\nbase_url = "https://x.test/v1"\nmodel = "m"\n\n'
-        "[watch]\nsettle_s = 60\n\n[Watch]\nsettle_s = 1\n",
+        '[onscreen]\nengine = "off"\n\n[Onscreen]\nengine = "off"\n',
     )
     code, _, err = run_cli(["--home", str(home), "settings", "check"], capsys)
     assert code == 2
@@ -452,8 +452,8 @@ def test_settings_check_names_two_distinct_lines_for_an_implicit_case_variant(
     cases = [
         (
             '[translate]\nbase_url = "https://x.test/v1"\nmodel = "m"\n\n'
-            "[watch]\nsettle_s = 60\n\n[Watch.burned_in]\nenabled = true\n",
-            ":8: Watch: duplicate table: watch is also defined at line 5",
+            '[onscreen]\nengine = "off"\n\n[Onscreen.llm]\nmodel = "x"\n',
+            ":8: Onscreen: duplicate table: onscreen is also defined at line 5",
         ),
         (
             '[translate]\nbase_url = "https://x.test/v1"\nmodel = "m"\n\n'
@@ -462,9 +462,9 @@ def test_settings_check_names_two_distinct_lines_for_an_implicit_case_variant(
             ":8: language.EN: duplicate key: language.en is also set at line 5",
         ),
         (
-            'watch.settle_s = 60\n\n[translate]\nbase_url = "https://x.test/v1"\nmodel = "m"\n\n'
-            "[Watch]\nburned_in = true\n",
-            ":7: Watch: duplicate table: watch is also defined at line 1",
+            'onscreen.engine = "off"\n\n[translate]\nbase_url = "https://x.test/v1"\n'
+            'model = "m"\n\n[Onscreen]\nsample_fps = 1\n',
+            ":7: Onscreen: duplicate table: onscreen is also defined at line 1",
         ),
     ]
     for text, reported in cases:
@@ -601,33 +601,6 @@ def test_a_language_table_for_an_unshipped_tag_is_refused_naming_it(
     assert code == 2
     assert "language.zz" in err, err
     assert "'zz'" in err, err
-
-
-def test_an_unshipped_watch_source_language_is_refused_without_the_language_table_hint(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    home = tmp_path / "home"
-    write_settings(home, BASE + '\n[watch]\nsource_lang = "jp"\n')
-    code, _, err = run_cli(["--home", str(home), "settings", "check"], capsys)
-    assert code == 2
-    assert "watch.source_lang" in err, err
-    assert "'jp'" in err, err
-    assert "language table" not in err, err
-
-
-def test_watch_settings_load_without_a_source_language_and_warn_when_a_v0_2_one_is_present(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    home = tmp_path / "home"
-    write_settings(home, BASE + "\n[watch]\ninclude = []\n")
-    code, _, err = run_cli(["--home", str(home), "settings", "check"], capsys)
-    assert code == 0, err
-    assert err == ""
-
-    write_settings(home, BASE + '\n[watch]\nsource_lang = "ko"\n')
-    code, _, err = run_cli(["--home", str(home), "settings", "check"], capsys)
-    assert code == 0, err
-    assert "watch.source_lang is ignored" in err
 
 
 # --- the output table: the vendor warning ----------------------------------------------

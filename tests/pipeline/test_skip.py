@@ -3,8 +3,8 @@
 Each accepted sidecar style is recognised beside the video and inside `Subs/` or
 `Subtitles/`. An embedded track counts when its IETF tag, `language` element or title
 resolves to the target, text or bitmap; an untagged or unresolved stream does not. A
-`forced` or `commentary` track does not count, while `sdh` and `cc` do. Every skip logs the
-raw value and its interpretation, and `force` processes a file the rule would skip.
+`forced` or `commentary` track does not count, while `sdh` and `cc` do. Every matched
+target carries the raw value read and its interpretation.
 
 The shipped `en` profile is the target throughout, with one inline regional profile for
 the near-miss case: the rule reads its vocabulary from the profile it is handed.
@@ -20,8 +20,8 @@ from subsmith.languages.profiles import REGISTRY
 from subsmith.languages.profiles._defaults import CUE_DEFAULTS
 from subsmith.languages.script import LATIN
 from subsmith.languages.tags import Tag
+from subsmith.pipeline.skip import Decision, decide
 from subsmith.pipeline.types import Probe, Stream
-from subsmith.watch.skip import Decision, decide
 
 EN = REGISTRY.profile("en")
 KO = REGISTRY.profile("ko")
@@ -144,7 +144,7 @@ def test_a_sidecar_in_a_subtitle_folder_satisfies_the_target(tmp_path: Path) -> 
         decision = decide(video, [EN])
 
         assert decision.skip
-        assert str(sidecar) in decision.lines()[0]
+        assert str(sidecar) in decision.existing[0].evidence.describe(EN)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
@@ -162,7 +162,7 @@ def test_an_unreadable_subtitle_folder_is_a_miss_and_the_track_still_decides(
         folder.chmod(0o700)
 
     assert decision.skip
-    assert decision.lines() == (f'skip {video} en: embedded stream 3: language="eng" -> en',)
+    assert decision.existing[0].evidence.describe(EN) == ('embedded stream 3: language="eng" -> en')
 
 
 def test_an_embedded_track_satisfies_from_each_field_in_turn(tmp_path: Path) -> None:
@@ -178,7 +178,9 @@ def test_an_embedded_track_satisfies_from_each_field_in_turn(tmp_path: Path) -> 
         decision = decide(video, [EN], probe=make_probe(stream))
 
         assert decision.skip
-        assert decision.lines() == (f'skip {video} en: embedded stream 3: {field}="{value}" -> en',)
+        assert decision.existing[0].evidence.describe(EN) == (
+            f'embedded stream 3: {field}="{value}" -> en'
+        )
 
 
 def test_a_bitmap_track_still_satisfies_the_target(tmp_path: Path) -> None:
@@ -223,7 +225,7 @@ def test_a_bare_language_against_a_regional_target_is_a_near_miss(tmp_path: Path
 
     assert not decision.skip
     assert decision.missing == (PT_BR,)
-    assert decision.lines() == ()
+    assert decision.existing == ()
     assert len(decision.near_misses) == 1
     near = decision.near_misses[0]
     assert near.target == PT_BR
@@ -271,35 +273,16 @@ def test_every_skip_line_names_the_raw_value_and_its_interpretation(tmp_path: Pa
 
     decision = decide(video, [EN])
 
-    assert decision.lines() == (f'skip {video} en: sidecar {sidecar}: name="eng" -> en',)
+    assert decision.existing[0].evidence.describe(EN) == (f'sidecar {sidecar}: name="eng" -> en')
 
 
 def test_a_skip_line_names_the_target_and_leaves_the_other_target_missing(tmp_path: Path) -> None:
-    """the log line names the target that was skipped, not the video as a whole."""
+    """the evidence names the target that matched, not the video as a whole."""
     video = make_video(tmp_path)
     (tmp_path / "Movie.eng.srt").write_bytes(b"")
 
     decision = decide(video, [EN, KO])
 
     assert decision.missing == (KO,)
-    assert len(decision.lines()) == 1
-    assert " en:" in decision.lines()[0]
-
-
-def test_force_processes_a_file_the_rule_would_skip(tmp_path: Path) -> None:
-    """`--force` runs the job anyway and still records what the rule saw."""
-    video = make_video(tmp_path)
-    sidecar = tmp_path / "Movie.eng.srt"
-    sidecar.write_bytes(b"")
-
-    skipped = decide(video, [EN])
-    forced = decide(video, [EN], force=True)
-
-    assert skipped.skip
-    assert skipped.missing == ()
-    assert not forced.skip
-    assert forced.missing == (EN,)
-    assert forced.lines() == ()
-    assert len(forced.existing) == 1
-    assert forced.existing[0].evidence.raw == "eng"
-    assert forced.existing[0].evidence.field == "name"
+    assert len(decision.existing) == 1
+    assert decision.existing[0].target == EN
