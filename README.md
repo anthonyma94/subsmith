@@ -2,16 +2,15 @@
 
 ## What it is
 
-subsmith is a command line tool that turns a video file, or a directory of them, into
-timed and translated subtitle files. Speech recognition and on-screen text recognition
-run on your machine; translation goes to an OpenAI-compatible endpoint you configure.
+subsmith is a command line tool that turns video files into timed and translated subtitle
+files. Speech recognition and on-screen text recognition run on your machine; translation
+goes to an OpenAI-compatible endpoint you configure.
 
 ### Features
 
-- **Every operation has a verb.** `run`, `watch`, `settings`, `models`, `languages`,
-  `probe`, `inspect` and `status` are the whole surface, and every verb exits with named
-  exit codes. `run`, `languages`, `probe`, `inspect` and `status` accept `--json` for
-  machine-readable output.
+- **Every operation has a verb.** `run`, `settings`, `models`, `languages`, `probe`,
+  `inspect` and `help` are the whole surface, and every verb exits with named exit codes.
+  `run`, `languages`, `probe` and `inspect` accept `--json` for machine-readable output.
 - **A list of targets, no source language.** Probing and speech recognition run once per
   video; every decoded line is labelled with its language and routed, and translation,
   fitting and writing run once per target language.
@@ -19,9 +18,6 @@ run on your machine; translation goes to an OpenAI-compatible endpoint you confi
   `iso` or `plain` naming, and `output.location` writes beside the video or into a
   `Subs` folder. A deliverable is an `.srt` and a styled `.ass` file, selected by
   `output.format`.
-- **Watch mode with a skip rule.** `watch` follows configured glob patterns and generates
-  a subtitle only for a target language that is genuinely missing: no sidecar, no
-  embedded subtitle track in that language, and no burned-in captions in its script.
 - **On-screen text.** Local OCR reads text in the picture, discards dialogue captions,
   and translates what remains as timed text above the dialogue.
 - **Pinned models, verified on install.** `models install` downloads the on-screen
@@ -64,7 +60,8 @@ and `ghcr.io/anthonyma94/subsmith:cpu` / `:cuda` for the latest release. Both im
 one base stage and the same installed package: `Dockerfile.cpu` and `Dockerfile.cuda`
 differ only in comments, and neither bakes in the CUDA runtime. Both run `subsmith-cli
 --home /app`, keep runtime state under `/app/config`, `/app/data` and `/app/state`, and
-keep the installed code read-only under `/opt/app`. The default command is `watch`.
+keep the installed code read-only under `/opt/app`. The default command is `--help`, so a
+bare `docker run` prints the usage page and exits 0.
 
 Pull either image:
 
@@ -86,8 +83,9 @@ its own mount:
 ```bash
 mkdir -p /srv/subsmith
 docker run --rm -v /srv/subsmith:/app subsmith:cpu settings init
-# edit /srv/subsmith/config/settings.toml, then start the watcher
-docker run --rm -v /srv/subsmith:/app -v /srv/media:/media subsmith:cpu watch
+# edit /srv/subsmith/config/settings.toml, then run a video
+docker run --rm -v /srv/subsmith:/app -v /srv/media:/media subsmith:cpu \
+  run --target en /media/drama/episode.mkv
 ```
 
 The CUDA image takes the same arguments as `subsmith:cpu` above, with the tag replaced
@@ -268,18 +266,6 @@ Flags that change one run:
   `--json` it does not generate by default and the event names `--regenerate`.
 - `--json` emits one JSON object per event on stdout and moves human lines to stderr.
 
-### Watch a directory
-
-```bash
-subsmith-cli watch /media/drama
-```
-
-`watch.include` in the settings file holds absolute glob patterns to watch; a path given
-on the command line joins them for that run only and is never written back. `watch` uses
-`output.target_languages` and generates only for a target language the skip rule finds
-missing; the language of each spoken line is detected automatically. `--force` processes a
-video the skip rule would skip, and `--once` reconciles one pass and exits.
-
 ### Models and other verbs
 
 | command | what it does |
@@ -289,4 +275,3 @@ video the skip rule would skip, and `--once` reconciles one pass and exits.
 | `subsmith-cli languages` | Lists the shipped languages with their tags and names. Pass a language tag to filter to that one language, or `--json` for one object per language with `tag` and `name`. |
 | `subsmith-cli probe <video> --target en` | Prints a video's streams and the skip rule's verdict for each target without creating a job directory or extracting audio. |
 | `subsmith-cli inspect <job_dir>` | Reports each artifact of a job directory as valid, missing or invalid, and prints the fields of each target's `qa.json`. |
-| `subsmith-cli status` | Reports whether every watched root reconciled within two intervals, and exits non-zero when one is stale. |

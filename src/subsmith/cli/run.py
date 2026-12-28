@@ -97,12 +97,12 @@ from subsmith.pipeline.run import (
     StageProgress,
     run_targets,
 )
+from subsmith.pipeline.skip import Existing, decide
 from subsmith.pipeline.srt import SrtError, SrtExistsError
 from subsmith.pipeline.transcribe import FasterWhisperTranscriber, TranscriptionError
 from subsmith.pipeline.translate import ProviderRefusal, TranslationError
 from subsmith.pipeline.types import EngineName, FieldError, JobConfig, Segment
 from subsmith.settings import Settings, SettingsError, load_settings
-from subsmith.watch.skip import Existing, decide
 
 # Everything the pipeline itself can refuse: exit 1 with the reason, never a traceback.
 PIPELINE_ERRORS = (
@@ -595,9 +595,9 @@ def _embedded_matches(
     """The requested targets the video already carries as an embedded subtitle track.
 
     The probe runs once here, before any job directory exists, and the shared skip rule
-    answers, so `run` and `watch` cannot disagree about what a file carries. The reading
-    travels on to ingest, so the input is probed only once per run. Only an embedded match
-    is this question: an existing sidecar stays the write stage's `--overwrite` refusal.
+    answers. The reading travels on to ingest, so the input is probed only once per run.
+    Only an embedded match is this question: an existing sidecar stays the write stage's
+    `--overwrite` refusal.
     """
     path = job.input_path
     if not path.is_file():

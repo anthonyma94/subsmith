@@ -13,11 +13,9 @@ import json
 import os
 import re
 import shutil
-import signal
 import struct
 import subprocess
 import sys
-import time
 import zipfile
 from collections.abc import Sequence
 from pathlib import Path
@@ -63,33 +61,14 @@ target_languages = ["en"]
 
 [onscreen]
 engine = "off"
-
-[watch]
-source_lang = "ko"
-include = [{include}]
-events = "{events}"
-settle_s = 0
-reconcile_interval_s = {interval}
 """
 
 
-def write_home(
-    tmp_path: Path,
-    *,
-    include: Path | None = None,
-    events: str = "scan",
-    interval: int = 900,
-) -> Path:
+def write_home(tmp_path: Path) -> Path:
     home = tmp_path / "home"
-    include_text = json.dumps(str(include)) if include is not None else ""
-    text = SETTINGS.format(
-        include=include_text,
-        events=events,
-        interval=interval,
-    )
     path = home / "config" / "settings.toml"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    path.write_text(SETTINGS, encoding="utf-8")
     return home
 
 
@@ -114,15 +93,6 @@ def run_cli(
     code = main(["--home", str(home), *arguments], **kwargs)
     captured = capsys.readouterr()
     return code, captured.out, captured.err
-
-
-def watch_environment() -> dict[str, str]:
-    environment = dict(os.environ)
-    source = str(ROOT / "src")
-    existing = environment.get("PYTHONPATH")
-    environment["PYTHONPATH"] = f"{source}{os.pathsep}{existing}" if existing else source
-    environment["PYTHONDONTWRITEBYTECODE"] = "1"
-    return environment
 
 
 def verify_module() -> dict[str, Any]:
@@ -652,58 +622,6 @@ def test_a_cpu_fallback_warns_once_per_invocation_and_records_cpu_for_each_video
     assert devices == ["cpu", "cpu"]
 
 
-@pytest.mark.integration
-def test_cli_watch_exits_zero_on_sigterm_when_idle(tmp_path: Path) -> None:
-    if os.name == "nt":
-        pytest.skip("POSIX signal delivery")
-
-    media = tmp_path / "media"
-    media.mkdir()
-    home = write_home(tmp_path, include=media, events="auto")
-    process = subprocess.Popen(
-        [sys.executable, "-m", "subsmith.cli", "--home", str(home), "watch"],
-        env=watch_environment(),
-        cwd=tmp_path,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    try:
-        state_dir = home / "state" / "watch"
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline:
-            if state_dir.is_dir() and list(state_dir.glob("*.json")):
-                break
-            if process.poll() is not None:
-                break
-            time.sleep(0.05)
-        else:
-            pytest.fail("watch did not reconcile before the deadline")
-        if process.poll() is not None:
-            out, err = process.communicate(timeout=2)
-            pytest.fail(f"watch exited before SIGTERM with {process.returncode}: {err}")
-
-        sent = time.monotonic()
-        process.send_signal(signal.SIGTERM)
-        try:
-            code = process.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
-            pytest.fail("watch did not exit within two seconds of SIGTERM")
-        elapsed = time.monotonic() - sent
-        out, err = process.communicate(timeout=2)
-    finally:
-        if process.poll() is None:
-            process.kill()
-            process.wait()
-
-    assert code == 0, err
-    assert elapsed < 2.0
-    assert out.splitlines()[0].startswith("start ")
-    assert list(media.iterdir()) == []
-
-
 def test_same_dir_output_lands_beside_the_video_and_read_only_media_fails_with_one_message(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -756,40 +674,3 @@ def test_same_dir_output_lands_beside_the_video_and_read_only_media_fails_with_o
     assert str(locked / "locked.en.srt") in err
     assert "Traceback" not in err
     assert not (locked / "locked.en.srt").exists()
-
-
-@pytest.mark.integration
-def test_cli_watch_writes_only_under_home_when_the_working_directory_is_read_only(
-    tmp_path: Path,
-) -> None:
-    media = tmp_path / "media"
-    media.mkdir()
-    home = write_home(tmp_path, include=media)
-    working = tmp_path / "read-only-cwd"
-    working.mkdir()
-    outside_home = tmp_path / "outside-home"
-    environment = watch_environment()
-    environment["HOME"] = str(outside_home)
-    if os.name != "nt":
-        working.chmod(0o555)
-    completed = subprocess.run(
-        [sys.executable, "-m", "subsmith.cli", "--home", str(home), "watch", "--once"],
-        env=environment,
-        cwd=working,
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
-    try:
-        assert completed.returncode == 0, completed.stderr
-        assert completed.stdout.splitlines()[0].startswith("start ")
-        written = {path.relative_to(home).parts[0] for path in home.rglob("*") if path.is_file()}
-        assert "state" in written
-        assert written <= {"config", "data", "state"}
-        assert list(media.iterdir()) == []
-        assert list(working.iterdir()) == []
-        assert not outside_home.exists()
-    finally:
-        if os.name != "nt":
-            working.chmod(0o755)

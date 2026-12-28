@@ -9,13 +9,11 @@ from __future__ import annotations
 
 VERBS: tuple[str, ...] = (
     "run",
-    "watch",
     "settings",
     "models",
     "languages",
     "probe",
     "inspect",
-    "status",
     "help",
 )
 
@@ -24,13 +22,11 @@ usage: subsmith-cli [global flags] <verb> [options]
 
 verbs:
   run <video>...        transcribe and translate videos into subtitles
-  watch [path]...       subtitle new videos under watch.include as they arrive
   settings <command>    write, check or show settings.toml (init, check, show)
   models <command>      install or inspect model weights (dir, status, install)
   languages [tag]       list the shipped subtitle languages
   probe <video>         print a video's streams and the skip verdict, without a job
   inspect <job-dir>     check a job directory's artifacts and print its QA fields
-  status                report whether every watched root reconciled recently
   help [verb]           print this page, or one verb's help
 
 global flags (before the verb):
@@ -45,7 +41,6 @@ examples:
   subsmith-cli run --job job.json --overwrite
   subsmith-cli settings init
   subsmith-cli models install --lang ko
-  subsmith-cli watch --once
   subsmith-cli probe /media/drama/episode.mkv --target en
 
 exit codes:

@@ -1,23 +1,22 @@
 """The `subsmith-cli` entry point: global flags, then one verb or the help page.
 
-`run` turns a video or a job description into deliverables, `watch` keeps a directory
-tree subtitled in the background, `settings` writes, validates and prints the settings
-file, and `models` installs the weights a run needs. `languages` lists
-the shipped languages this build can run, `probe` reads a video's streams and skip verdict
-without a job, `inspect` reports a job directory's artifacts and QA fields, and `status`
-answers whether the watch loop is fresh. `--home <dir>` moves config, data and state under
-one directory, which is the container layout. `--verbose` widens the log to debug detail
-(third-party logs and per-step timings) and `--quiet` leaves errors and final paths only;
-all three come before the verb. `--version` prints the package version and exits 0 without
-importing a verb's modules, which is what a packaged build or a container image is checked
-with. `--help`, `-h` and the `help` verb print the top-level page, and `help <verb>` hands
-off to that verb's own parser.
+`run` turns a video or a job description into deliverables, `settings` writes, validates
+and prints the settings file, and `models` installs the weights a run needs. `languages`
+lists the shipped languages this build can run, `probe` reads a video's streams and skip
+verdict without a job, and `inspect` reports a job directory's artifacts and QA fields.
+`--home <dir>` moves config, data and state under one directory, which is the container
+layout. `--verbose` widens the log to debug detail (third-party logs and per-step timings)
+and `--quiet` leaves errors and final paths only; all three come before the verb.
+`--version` prints the package version and exits 0 without importing a verb's modules,
+which is what a packaged build or a container image is checked with. `--help`, `-h` and
+the `help` verb print the top-level page, and `help <verb>` hands off to that verb's own
+parser.
 
 The verbs are imported inside the dispatch so that the settings and model commands do not
 load the pipeline's heavy modules: a machine is provisioned and a file validated without
-importing a recogniser. For `run`, `watch` and `models` the layout is resolved and the
-Hugging Face cache (`HF_HOME`, `<data>/models/hf`) is set before third-party logging is
-configured, because the hub reads that variable once when it is first imported.
+importing a recogniser. For `run` and `models` the layout is resolved and the Hugging Face
+cache (`HF_HOME`, `<data>/models/hf`) is set before third-party logging is configured,
+because the hub reads that variable once when it is first imported.
 """
 
 from __future__ import annotations
@@ -48,8 +47,8 @@ from subsmith.pipeline.protocols import (
 TranslatorFactory = Callable[[LanguageProfile], Translator]
 
 # The verbs that may import onnxruntime or the Hugging Face hub, so third-party logging is
-# configured for them at dispatch and stays untouched for the fast status verbs.
-THIRD_PARTY_VERBS: frozenset[str] = frozenset({"run", "watch", "models"})
+# configured for them at dispatch and stays untouched for the fast read-only verbs.
+THIRD_PARTY_VERBS: frozenset[str] = frozenset({"run", "models"})
 
 # A verb invocation asking for its own help loads no model and writes nothing.
 HELP_FLAGS: frozenset[str] = frozenset({"--help", "-h"})
@@ -87,10 +86,9 @@ def _prepare_verb(
     `huggingface_hub` reads `HF_HOME` into its `constants` when the package is first
     imported and ignores later changes, so for a verb that can load a model the cache has
     to be set before `configure_third_party` imports the hub, and the same order runs for
-    `run`, `watch` and `models`. The resolved layout is handed to the verb, which is also
-    the `--home` layout a watch child passes on. A help request loads nothing and leaves
-    the data directory alone; a help flag after a `--` separator is an operand and still
-    configures the cache and logging.
+    `run` and `models`. The resolved layout is handed to the verb. A help request loads
+    nothing and leaves the data directory alone; a help flag after a `--` separator is an
+    operand and still configures the cache and logging.
     """
     if verb not in THIRD_PARTY_VERBS or _is_help_request(arguments):
         return paths
@@ -198,10 +196,6 @@ def _dispatch(
             runner=runner,
             registry=registry,
         )
-    if verb == "status":
-        from subsmith.cli.status import main as status_main
-
-        return status_main(arguments, paths=layout, environ=environ)
     if verb == "run":
         _use_thread_write_lock()
         from subsmith.cli.run import main as run_main
@@ -222,16 +216,6 @@ def _dispatch(
             picker=picker,
             reviewer=reviewer,
             rescue_model=rescue_model,
-        )
-    if verb == "watch":
-        _use_thread_write_lock()
-        from subsmith.cli.watch import main as watch_main
-
-        return watch_main(
-            arguments,
-            paths=layout,
-            environ=environ,
-            registry=registry,
         )
     raise AssertionError(f"unrouted verb: {verb}")
 
