@@ -28,6 +28,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Protocol
 
+from subsmith.pipeline.concurrency import DecodeGate, decode_section
 from subsmith.pipeline.localization import LineFlag
 from subsmith.pipeline.repair import words_within
 from subsmith.pipeline.types import Cue, Segment, Word
@@ -132,12 +133,14 @@ def _overlaps(first_start: int, first_end: int, second_start: int, second_end: i
 def audit_language(
     segments: Sequence[Segment],
     auditor: LanguageAuditor | None,
+    *,
+    decode_gate: DecodeGate | None = None,
 ) -> tuple[tuple[AuditFlag, ...], tuple[Segment, ...]]:
     """Re-decode each line whose own audio fits another language better than its label.
 
     Returns the `language` flags and the replacement segments (same id and span, the new
     language, text and words clamped to the span). A failing auditor leaves the line as it
-    is and records no flag.
+    is and records no flag. `decode_gate` serialises the decodes on the shared model.
     """
     if auditor is None:
         return (), ()
@@ -145,7 +148,8 @@ def audit_language(
     replacements: list[Segment] = []
     for segment in segments:
         try:
-            finding = auditor.better(segment)
+            with decode_section(decode_gate):
+                finding = auditor.better(segment)
         except Exception:
             finding = None
         if finding is None:

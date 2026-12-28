@@ -22,6 +22,7 @@ from subsmith.pipeline.audit import (
     AUDIT_UNCOVERED,
     AuditFlag,
 )
+from subsmith.pipeline.concurrency import DecodeGate, WorkPool, decode_section
 from subsmith.pipeline.types import Segment
 
 # Actions one line may take before the loop stops and keeps what the line had.
@@ -176,6 +177,8 @@ def rescue_lines(
     tools: RescueTools,
     model: RescueModel,
     max_steps: int = RESCUE_MAX_STEPS,
+    pool: WorkPool | None = None,
+    decode_gate: DecodeGate | None = None,
 ) -> tuple[dict[int, str], tuple[RescueOutcome, ...]]:
     """Run one bounded loop per rescuable flagged line; return accepted texts and outcomes.
 
@@ -184,12 +187,14 @@ def rescue_lines(
     one, gives up, exhausts `max_steps`, or fails; only accepted, differing, non-blank
     texts reach the returned map. Lines are independent: one line's failure never stops
     the next. A model or tool exception ends that line's loop and keeps the line as it
-    was.
+    was. With a `pool`, the loops run concurrently and results merge in input line order;
+    `decode_gate` serialises their `listen` decodes on the shared model.
     """
     by_id = {segment.id: segment for segment in segments}
     accepted: dict[int, str] = {}
     outcomes: list[RescueOutcome] = []
     seen: set[int] = set()
+    work: list[tuple[Segment, AuditFlag]] = []
     for flag in rescuable(flags):
         line_id = flag.line_id
         if line_id in seen:
@@ -198,6 +203,11 @@ def rescue_lines(
         segment = by_id.get(line_id)
         if segment is None:
             continue
+        work.append((segment, flag))
+
+    def run_line(item: tuple[Segment, AuditFlag]) -> RescueOutcome:
+        segment, flag = item
+        line_id = flag.line_id
         current = str(texts.get(line_id, "")).strip() or segment.text.strip()
         observations: list[tuple[str, str]] = []
         chosen: str | None = None
@@ -222,7 +232,7 @@ def rescue_lines(
                 break
             if action.kind == ACTION_LISTEN:
                 try:
-                    with timing.timed("rescue_listen"):
+                    with timing.timed("rescue_listen"), decode_section(decode_gate):
                         heard = tools.listen(segment, language=action.language or "")
                 except Exception:
                     heard = None
@@ -245,17 +255,23 @@ def rescue_lines(
             if candidate and candidate != current.strip():
                 chosen = candidate
             break
-        if chosen is not None:
-            accepted[line_id] = chosen
-        outcomes.append(
-            RescueOutcome(
-                line_id=line_id,
-                steps=steps,
-                accepted=chosen is not None,
-                text=chosen or current,
-                observations=tuple(observations),
-            )
+        accepted_text = chosen
+        return RescueOutcome(
+            line_id=line_id,
+            steps=steps,
+            accepted=accepted_text is not None,
+            text=accepted_text or current,
+            observations=tuple(observations),
         )
+
+    if pool is None:
+        finished = [run_line(item) for item in work]
+    else:
+        finished = pool.map_ordered(work, run_line)
+    for outcome in finished:
+        outcomes.append(outcome)
+        if outcome.accepted:
+            accepted[outcome.line_id] = outcome.text
     return accepted, tuple(outcomes)
 
 

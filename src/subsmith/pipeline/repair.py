@@ -16,6 +16,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Protocol
 
+from subsmith.pipeline.concurrency import DecodeGate, decode_section
 from subsmith.pipeline.localization import LineFlag
 from subsmith.pipeline.types import Segment, Word
 
@@ -86,16 +87,20 @@ def repair_flagged(
     picker: MeaningPicker | None,
     context: str = "",
     hotwords: Sequence[str] = (),
+    decode_gate: DecodeGate | None = None,
 ) -> tuple[Segment, RepairOutcome | None]:
     """Try to repair one flagged line; return the segment to keep and the outcome.
 
     With no differing candidate the original stands and the outcome is None (nothing
     changed). With differing candidates and a picker, the picker's choice is accepted only
     if it differs from the original text. With differing candidates and no picker, the
-    original stands too: a repair without a meaning check is not accepted.
+    original stands too: a repair without a meaning check is not accepted. `decode_gate`
+    serialises the candidate decodes on the shared model while another line's gateway
+    calls overlap.
     """
     try:
-        candidates = tuple(repairer.candidates(segment, hotwords=hotwords, flag=flag))
+        with decode_section(decode_gate):
+            candidates = tuple(repairer.candidates(segment, hotwords=hotwords, flag=flag))
     except Exception:
         return segment, None
     if not candidates:

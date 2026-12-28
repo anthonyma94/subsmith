@@ -19,6 +19,8 @@ nothing.
 from __future__ import annotations
 
 import json
+import random
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -26,6 +28,14 @@ from typing import Any, Protocol
 from subsmith.languages.profile import LanguageProfile
 from subsmith.pipeline import timing
 from subsmith.pipeline.audit import AuditRejected, AuditUnavailable
+from subsmith.pipeline.concurrency import (
+    RATE_LIMIT_RETRIES,
+    SERVER_ERROR_RETRIES,
+    backoff_seconds,
+    default_now,
+    limiter_for,
+    retry_after_seconds,
+)
 from subsmith.pipeline.glossary import MAX_TERMS, GlossaryError, NominatedTerm, NominatorError
 from subsmith.pipeline.labelling import (
     OTHER_LANGUAGE,
@@ -167,6 +177,27 @@ REFUSAL_MARKERS: tuple[str, ...] = (
 )
 
 
+def _retry_after(error: BaseException) -> str | None:
+    """The reply's `Retry-After` header value, case-insensitively, or None."""
+    response = getattr(error, "response", None)
+    headers = getattr(response, "headers", None)
+    if headers is None:
+        headers = getattr(error, "headers", None)
+    if headers is None:
+        return None
+    try:
+        value = headers.get("retry-after")
+        if value is not None:
+            return str(value)
+        for name in ("Retry-After", "RETRY-AFTER"):
+            value = headers.get(name)
+            if value is not None:
+                return str(value)
+    except AttributeError:
+        return None
+    return None
+
+
 def _status_code(error: BaseException) -> int | None:
     """The HTTP status an SDK exception carries, kept off the response object when absent."""
     candidate = getattr(error, "status_code", None)
@@ -225,6 +256,9 @@ class OpenAIChatClient:
     model: str
     timeout_s: float = DEFAULT_TIMEOUT_S
     client_factory: Callable[..., Any] | None = field(default=None, repr=False, compare=False)
+    sleep: Callable[[float], None] = field(default=time.sleep, repr=False, compare=False)
+    now: Callable[[], float] = field(default=default_now, repr=False, compare=False)
+    jitter: Callable[[], float] = field(default=random.random, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         for name in ("base_url", "api_key", "model"):
@@ -245,7 +279,14 @@ class OpenAIChatClient:
         response_format: Mapping[str, str] | None = None,
         temperature: float = DEFAULT_TEMPERATURE,
     ) -> str:
-        """Send one completion request and return the assistant content."""
+        """Send one completion request and return the assistant content.
+
+        The request holds one slot of this provider endpoint's limiter. A 429 or 5xx
+        reply lowers the limiter's allowance and is retried after `Retry-After` when the
+        reply carries one, otherwise after a jittered exponential backoff, bounded by the
+        retry constants; an exhausted retry raises the `RequestFailed` the caller saw
+        before. Any other status is not retried.
+        """
         request: dict[str, Any] = {
             "model": self.model,
             "messages": [dict(message) for message in messages],
@@ -253,20 +294,48 @@ class OpenAIChatClient:
         }
         if response_format is not None:
             request["response_format"] = dict(response_format)
-        try:
-            client = self._client()
-            response = client.chat.completions.create(**request)
-            content = response.choices[0].message.content
-        except RequestFailed:
-            raise
-        except Exception as error:  # the SDK boundary: nothing under it is ours to trust
-            refusal = content_refusal(error)
-            if refusal is not None:
-                raise ProviderRefusal(refusal, call="chat") from error
-            raise RequestFailed(f"request to {self.base_url} failed: {error}") from error
+        limiter = limiter_for(self.base_url)
+        rate_limited_retries = 0
+        server_error_retries = 0
+        while True:
+            try:
+                with limiter.slot():
+                    client = self._client()
+                    response = client.chat.completions.create(**request)
+                    content = response.choices[0].message.content
+            except RequestFailed:
+                raise
+            except Exception as error:  # the SDK boundary: nothing under it is ours to trust
+                refusal = content_refusal(error)
+                if refusal is not None:
+                    raise ProviderRefusal(refusal, call="chat") from error
+                status = _status_code(error)
+                if status == 429:
+                    limiter.rate_limited()
+                    if rate_limited_retries < RATE_LIMIT_RETRIES:
+                        self._wait(error, attempt=rate_limited_retries)
+                        rate_limited_retries += 1
+                        continue
+                    raise RequestFailed(f"request to {self.base_url} failed: {error}") from error
+                if status is not None and 500 <= status <= 599:
+                    limiter.server_error()
+                    if server_error_retries < SERVER_ERROR_RETRIES:
+                        self._wait(error, attempt=server_error_retries)
+                        server_error_retries += 1
+                        continue
+                    raise RequestFailed(f"request to {self.base_url} failed: {error}") from error
+                raise RequestFailed(f"request to {self.base_url} failed: {error}") from error
+            limiter.success()
+            break
         if not isinstance(content, str) or not content.strip():
             raise RequestFailed(f"{self.base_url} returned an empty message")
         return content
+
+    def _wait(self, error: BaseException, *, attempt: int) -> None:
+        """Sleep the server's `Retry-After` when present, else the jittered backoff."""
+        header = retry_after_seconds(_retry_after(error), now=self.now())
+        delay = header if header is not None else backoff_seconds(attempt, rng=self.jitter)
+        self.sleep(delay)
 
     def _client(self) -> Any:
         if self.client_factory is not None:
@@ -277,7 +346,12 @@ class OpenAIChatClient:
             import openai
         except ImportError as error:
             raise RequestFailed("the openai package is not installed") from error
-        return openai.OpenAI(base_url=self.base_url, api_key=self.api_key, timeout=self.timeout_s)
+        return openai.OpenAI(
+            base_url=self.base_url,
+            api_key=self.api_key,
+            timeout=self.timeout_s,
+            max_retries=0,
+        )
 
 
 def chat_client_from_settings(

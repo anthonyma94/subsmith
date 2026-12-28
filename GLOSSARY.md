@@ -206,6 +206,20 @@ resume and for the cue table, never a deliverable.
 
 Where: `src/subsmith/pipeline/output.py`
 
+## decode gate
+
+The one lock a run holds around the whisper decodes of its shared speech model that happen
+beside other work: the candidate decode of a per-line repair chain, the listen decode of a
+per-line rescue chain and the output audit's language re-decode. The repair and rescue
+chains run in the work pool, so their gateway calls overlap other lines while those decodes
+take turns; the language re-decode is one serial loop in the head, after the repair pool
+has joined and before the on-screen read starts, so it makes no gateway call and its decodes
+overlap nothing. The two recognition passes are not gated. One gate is built per run;
+`decode_section` takes it when a run supplied one, and a pure caller without a run needs
+no lock.
+
+Where: `src/subsmith/pipeline/concurrency.py` (`DecodeGate`, `decode_section`)
+
 ## decode window
 
 One span of audio handed to the recogniser as a single decode. The sentence-window builder
@@ -342,6 +356,20 @@ the still's own header, so no frame is written to disk.
 
 Where: `src/subsmith/onscreen/sampling.py` (`FrameSource`),
 `src/subsmith/onscreen/frames.py` (`FfmpegFrameSource`)
+
+## gateway retry
+
+The retry the chat client owns for one request. A 429 reply halves the provider limiter's
+allowance and is tried up to three times; a 5xx reply lowers it by one and is tried up to
+two times. A reply carrying `Retry-After` waits that long, in seconds or as an HTTP-date
+(a past date waits zero); an absent or unreadable header falls back to full jitter over a
+one second base doubling per attempt, capped at 60 seconds. The limiter slot is released
+while waiting, an exhausted retry raises the request failure, and any other status is not
+retried. The openai SDK's own retries are disabled, so this policy is the only retry layer.
+
+Where: `src/subsmith/pipeline/openai_client.py` (`OpenAIChatClient`),
+`src/subsmith/pipeline/concurrency.py` (`retry_after_seconds`, `backoff_seconds`,
+`RATE_LIMIT_RETRIES`, `SERVER_ERROR_RETRIES`)
 
 ## glossary
 
@@ -595,8 +623,10 @@ missing from the job and why. A sampled second whose frame could not be decoded,
 what a picture that ends before its container produces, is skipped rather than fatal: the
 block names those seconds in its notes. A picture that yields no frame at any sampled
 second is refused by name instead, and no file is written.
-A job runs the stage when it is given one, between the glossary pass's merge and translation,
-and merges the stage's QA block into `qa.json`; a job with no stage writes neither the file
+A job runs the stage when it is given one: the read starts on its own thread after the head
+and runs beside translation, the output audit and the rescue loop, reports its stage when
+the read finishes, and is joined before fit and before `qa.json` is written, where the
+stage's QA block is merged into `qa.json`; a job with no stage writes neither the file
 nor the block. The profile the stage reads the picture with is the language of the routed
 kept speech whose label carries the most kept lines (the earliest line breaking a tie), or
 the first target when no kept line carries one; that profile's recognisers read the text
@@ -713,11 +743,29 @@ never falls inside one phase. Its sources are model download bytes written to di
 the combined size of the whisper files (one byte bar per fetch, each byte counted once),
 recognition segment ends against the media duration, on-screen frames against the sample
 count and translation chunks against the planned count; probe, extract, fit and write are
-fast, and the single-call glossary step is indeterminate. A terminal gets one line rewritten
-with `\r`; piped stdout and `--json` get a line per finished step, phase change or throttle.
+fast, and the single-call glossary step is indeterminate. Each step keeps its own start
+time, phase and sample rate: a stage that runs beside another (translation beside the
+on-screen read) records its samples in its own step without moving the current one, and
+each completes with its own elapsed when its work finishes, in either order. The current
+step is the earliest pending one; a pending step that never reported a sample is dropped
+when a later stage arrives, as a resumed job's skipped steps are. A terminal gets one line
+rewritten with `\r`; piped stdout and `--json` get a line per finished step, phase change or
+throttle.
 
 Where: `src/subsmith/cli/progress.py` (`StepSpec`, `PhaseSpec`, `Progress`, `ProgressView`),
 `src/subsmith/cli/run.py` (`_execute`), `src/subsmith/models.py` (`_progress_meter`)
+
+## provider limiter
+
+The adaptive in-flight allowance for one provider endpoint, keyed by its base URL and reset
+at the start of each run. It starts at five in-flight requests, grants one more slot after
+every four consecutive successes up to ten, halves the allowance on a 429 and lowers it by
+one on a 5xx (floor one); any reduction restarts the success run. A request waits for a
+slot while the allowance is full, releases it while it waits to retry, and a reduction
+never returns capacity in one jump.
+
+Where: `src/subsmith/pipeline/concurrency.py` (`ProviderLimiter`, `limiter_for`,
+`reset_limiters`)
 
 ## provider refusal
 
@@ -903,12 +951,13 @@ Where: `src/subsmith/pipeline/run.py` (`_same_job_snapshot`, `_head`, `_tail`),
 
 ## retry
 
-One second request within the same chunk, carrying the validator's own words about what was
-wrong. If that fails, each id in the rejected chunk is asked for alone. An id that still
-fails keeps its source text, is counted as untranslated in `qa.json`, and the job moves on
-to the fit stage.
+Two layers, and neither is the openai SDK's own. Within one chunk, a second request carries
+the validator's own words about what was wrong; if that fails, each id in the rejected
+chunk is asked for alone, an id that still fails keeps its source text, is counted as
+untranslated in `qa.json`, and the job moves on to the fit stage. At the transport, a 429
+or 5xx reply is tried again under the gateway retry policy.
 
-Where: `src/subsmith/pipeline/translate.py`
+Where: `src/subsmith/pipeline/translate.py`, `src/subsmith/pipeline/openai_client.py`
 
 ## run
 
@@ -1176,3 +1225,12 @@ One recognized word with its own start and end time in milliseconds. Word times,
 times, are the boundary every cue edge derives from.
 
 Where: `src/subsmith/pipeline/types.py` (`Word`)
+
+## work pool
+
+The bounded thread pool one run builds to carry its independent per-line chains, at ten
+workers. Results come back in input order whatever order the workers finish in, and a
+failing worker raises the error the serial loop over the same items would have raised
+first, with no partial merge.
+
+Where: `src/subsmith/pipeline/concurrency.py` (`WorkPool`, `map_ordered`, `POOL_WORKERS`)

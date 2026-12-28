@@ -12,8 +12,10 @@ answer. Orchestration (chunks, retries, per-id fallback) lives in `test_translat
 """
 
 import json
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx2
@@ -429,6 +431,44 @@ def test_an_empty_answer_is_a_request_failure() -> None:
         client.complete(({"role": "user", "content": "{}"},), response_format=JSON_OBJECT)
 
 
+def test_the_production_sdk_client_is_built_without_its_own_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PR-002: the gateway retry is the only retry layer, so the SDK must not retry itself."""
+    recorded: dict[str, Any] = {}
+
+    class StubSDK:
+        def __init__(self) -> None:
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+        def _create(self, **_request: Any) -> Any:
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content='{"1": "one"}'))]
+            )
+
+    sdk = StubSDK()
+
+    def build(**kwargs: Any) -> Any:
+        recorded.update(kwargs)
+        return sdk
+
+    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(OpenAI=build))
+    client = OpenAIChatClient(
+        base_url="http://127.0.0.1:8080/v1",
+        api_key="test-key",
+        model="test-model",
+        timeout_s=30.0,
+    )
+
+    content = client.complete(({"role": "user", "content": "{}"},), response_format=JSON_OBJECT)
+
+    assert content == '{"1": "one"}'
+    assert recorded["max_retries"] == 0
+    assert recorded["base_url"] == "http://127.0.0.1:8080/v1"
+    assert recorded["api_key"] == "test-key"
+    assert recorded["timeout"] == 30.0
+
+
 # --- a provider refusal on content policy stops the run -------------------------------
 
 
@@ -450,6 +490,9 @@ def test_only_a_content_policy_answer_is_a_refusal() -> None:
             api_key="test-key",
             model="test-model",
             client_factory=sdk_factory(handler),
+            sleep=lambda _delay: None,
+            now=lambda: 0.0,
+            jitter=lambda: 0.0,
         )
 
         with pytest.raises(ProviderRefusal if refused else RequestFailed):

@@ -293,6 +293,68 @@ def test_an_indeterminate_step_has_no_fraction_and_no_eta() -> None:
     assert render_line(glossary) == "subsmith-cli: 4/8 picking key terms: estimating 0s"
 
 
+def test_translation_keeps_its_progress_and_elapsed_while_the_onscreen_step_is_open() -> None:
+    """PR-001: an overlapped translate step reports its own fraction, ETA and elapsed."""
+    clock = FakeClock()
+    progress = Progress(one_target_plan(onscreen=True), clock=clock)
+    for stage in ("probe", "extract", "transcribe", "glossary", "transcribe"):
+        progress.advance(stage)
+    progress.update("translate", 0, 4)
+    clock.advance(1.0)
+    progress.update("onscreen", 1, 10)
+    clock.advance(1.0)
+    sample = progress.update("translate", 1, 4)
+    assert sample is not None
+    assert sample.stage_id == "onscreen"
+    clock.advance(2.0)
+    progress.update("translate", 2, 4)
+
+    onscreen_done = progress.advance("onscreen")
+    assert onscreen_done is not None
+    assert (onscreen_done.spec.id, onscreen_done.elapsed_ms) == ("onscreen", 4_000)
+    current = progress.snapshot()
+    assert current is not None
+    assert (current.spec.id, current.fraction, current.eta_ms, current.elapsed_ms) == (
+        "translate",
+        0.5,
+        4_000,
+        4_000,
+    )
+    clock.advance(2.0)
+    progress.update("translate", 4, 4)
+    translate_done = progress.advance("translate")
+    assert translate_done is not None
+    assert (translate_done.spec.id, translate_done.elapsed_ms) == ("translate", 6_000)
+
+
+def test_a_translation_finishing_first_leaves_the_onscreen_step_open_with_its_own_clock() -> None:
+    """PR-001: a later step completes without closing the earlier step running beside it."""
+    clock = FakeClock()
+    progress = Progress(one_target_plan(onscreen=True), clock=clock)
+    for stage in ("probe", "extract", "transcribe", "glossary", "transcribe"):
+        progress.advance(stage)
+    clock.advance(1.0)
+    progress.update("onscreen", 1, 10)
+    progress.update("translate", 1, 2)
+    clock.advance(2.0)
+    progress.update("translate", 2, 2)
+
+    translate_done = progress.advance("translate")
+    assert translate_done is not None
+    assert (translate_done.spec.id, translate_done.elapsed_ms) == ("translate", 2_000)
+    current = progress.current
+    assert current is not None
+    assert current.spec.id == "onscreen"
+    clock.advance(2.0)
+
+    onscreen_done = progress.advance("onscreen")
+    assert onscreen_done is not None
+    assert (onscreen_done.spec.id, onscreen_done.elapsed_ms) == ("onscreen", 5_000)
+    following = progress.current
+    assert following is not None
+    assert following.spec.id == "fit"
+
+
 def test_the_piped_view_prints_one_caption_line_per_finished_step_and_phase_change() -> None:
     clock = FakeClock()
     progress = Progress(one_target_plan(), clock=clock)
@@ -662,6 +724,8 @@ def test_a_notice_breaks_the_live_progress_line_and_the_next_sample_redraws_belo
         ticker=False,
     )
     view.start()
+    for stage in ("probe", "extract", "transcribe", "glossary", "transcribe"):
+        view.advance(stage)
     clock.advance(1.0)
     view.update("onscreen", 5, 10)
     view.notice("subsmith-cli: reading on-screen text: installed rec.onnx")
