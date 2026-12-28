@@ -208,12 +208,13 @@ Where: `src/subsmith/pipeline/output.py`
 ## decode window
 
 One span of audio handed to the recogniser as a single decode. The sentence-window builder
-merges voice-activity clips that touch or overlap, closes a window at the first pause once
-its span has reached ten seconds, keeps a window within the thirty-second encoder read, and
-cuts a single speech run longer than that at the cap. A window is decoded at temperature 0
-only in the language its own detection names over the whole span, and pass two receives its
-own hotword hint from the glossary rows whose line ids fall in the window, plus the
-context-only rows, trimmed to the prompt token budget.
+merges voice-activity clips that touch or overlap only up to the thirty-second encoder read
+(it closes a merged run at the cap and opens the next clip as a new clip, so no clip is
+cut), closes a window at the first pause once its span has reached ten seconds, and keeps
+every window within that cap. A window is decoded at temperature 0 only in the language its
+own detection names over the whole span, and pass two receives its own hotword hint from
+the glossary rows whose line ids fall in the window, plus the context-only rows, trimmed to
+the prompt token budget.
 
 Where: `src/subsmith/pipeline/transcribe.py` (`_sentence_windows`, `_merge_clips`,
 `FasterWhisperTranscriber`)

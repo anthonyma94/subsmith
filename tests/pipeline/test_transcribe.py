@@ -368,26 +368,20 @@ def test_continuous_speech_longer_than_the_cap_becomes_cap_sized_windows() -> No
     assert [audio[1:] for audio, _options in model.calls] == [(0, 480_000), (480_000, 560_000)]
 
 
-def test_one_clip_longer_than_the_cap_is_cut_at_the_encoder_limit() -> None:
-    model = FakeModel([])
-    entries = [{"start": 0, "end": 1_040_000}]
-    transcriber = FasterWhisperTranscriber(
-        "tiny",
-        device="cpu",
-        model_factory=Factory(model),
-        audio_loader=lambda _path: RecordingSamples(1_040_000),
-        speech_segmenter=lambda _samples: entries,
-    )
+def test_touching_clips_merge_only_up_to_the_decode_clip_cap() -> None:
+    from subsmith.pipeline.transcribe import _merge_clips
 
-    transcriber.transcribe(Path("audio.wav"))
-
-    # A 65 s clip is three windows of at most 30 s, the last one holding the remainder.
-    assert [audio[1:] for audio in model.detected] == [
-        (0, 480_000),
-        (480_000, 960_000),
-        (960_000, 1_040_000),
+    # A continuous speech run closes at the cap and the next clip opens a new one, so no
+    # merged clip outgrows the encoder read and no input clip is cut.
+    assert _merge_clips([(0, 10_000), (10_000, 20_000), (20_000, 30_000), (30_000, 35_000)]) == [
+        (0, 30_000),
+        (30_000, 35_000),
     ]
-    assert all(stop - start <= 480_000 for _tag, start, stop in model.detected)
+    assert _merge_clips([(0, 20_000), (20_000, 40_000)]) == [(0, 20_000), (20_000, 40_000)]
+    assert _merge_clips([(0, 10_000), (10_000, 12_000), (13_000, 14_000)]) == [
+        (0, 12_000),
+        (13_000, 14_000),
+    ]
 
 
 def test_pass_two_decodes_each_window_with_its_own_bounded_hint_from_the_callback() -> None:

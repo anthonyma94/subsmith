@@ -203,13 +203,20 @@ def _chunked_vad_entries(
     return entries
 
 
-def _merge_clips(clips: Sequence[tuple[int, int]]) -> list[tuple[int, int]]:
-    """Merge touching or overlapping clips across chunk boundaries, in time order."""
+def _merge_clips(
+    clips: Sequence[tuple[int, int]], *, max_ms: int = DECODE_CLIP_MS
+) -> list[tuple[int, int]]:
+    """Merge touching or overlapping clips across chunk boundaries, up to `max_ms`.
+
+    A speech run longer than the encoder read is closed at the cap and the next clip
+    opens a new clip, so no merged clip exceeds `max_ms` and no voice-activity clip is
+    cut. The chunked VAD's own speech-run cap keeps a single clip within `max_ms`.
+    """
     merged: list[tuple[int, int]] = []
     for start, end in sorted(clips):
         if end <= start:
             continue
-        if merged and start <= merged[-1][1]:
+        if merged and start <= merged[-1][1] and max(merged[-1][1], end) - merged[-1][0] <= max_ms:
             merged[-1] = (merged[-1][0], max(merged[-1][1], end))
         else:
             merged.append((start, end))
@@ -224,24 +231,17 @@ def _sentence_windows(
 ) -> list[tuple[tuple[int, int], list[tuple[int, int]]]]:
     """Pack voice-activity clips into sentence-shaped decode windows.
 
-    A window closes at the first pause once its span has reached `min_ms`; between clips
-    a window never grows past `max_ms` (the encoder's 30 s input), and a single clip
-    longer than `max_ms`, which continuous speech produces, is cut at that limit and
-    carried on in the next window. Returns each window's span and the clips it holds.
+    A window closes at the first pause once its span has reached `min_ms`; a single clip
+    stays whole up to `max_ms` (the encoder's 30 s input) and is never cut here, and a
+    window never grows past `max_ms` between clips. Cuts land only at pauses between
+    clips. Returns each window's span and the clips it holds.
     """
-    pieces: list[tuple[int, int]] = []
-    for start, end in clips:
-        if end <= start:
-            continue
-        cursor = start
-        while end - cursor > max_ms:
-            pieces.append((cursor, cursor + max_ms))
-            cursor += max_ms
-        pieces.append((cursor, end))
     windows: list[tuple[tuple[int, int], list[tuple[int, int]]]] = []
     span: tuple[int, int] | None = None
     held: list[tuple[int, int]] = []
-    for start, end in pieces:
+    for start, end in clips:
+        if end <= start:
+            continue
         if span is None:
             span, held = (start, end), [(start, end)]
             continue
