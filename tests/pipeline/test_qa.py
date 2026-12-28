@@ -98,6 +98,34 @@ def test_qa_json_carries_every_listed_field_and_validates_against_the_schema(
     assert validated.to_dict() == report
 
 
+def test_qa_json_reports_localization_flags_and_round_trips() -> None:
+    report = measure_qa(
+        [],
+        (),
+        device="cpu",
+        model="tiny",
+        source_tag="ko",
+        target_tag="en",
+        flagged=((2, "mis-heard name", "ジヒョ", "Jihyo", "back"),),
+    )
+    assert report["flagged"] == [
+        {
+            "id": 2,
+            "reason": "mis-heard name",
+            "term": "ジヒョ",
+            "rendering": "Jihyo",
+            "repair": "back",
+        }
+    ]
+    assert QaReport.from_dict(report).to_dict() == report
+
+    # No flags: the field is absent, so older reports and the unchanged schema agree.
+    plain = measure_qa([], (), device="cpu", model="tiny", source_tag="ko", target_tag="en")
+    assert "flagged" not in plain
+    with pytest.raises(FieldError, match="flagged"):
+        QaReport.from_dict({**report, "flagged": [{"id": 2}]})
+
+
 def test_the_schema_refuses_a_report_that_does_not_match_it() -> None:
     report = measure_qa([], (), device="cpu", model="tiny", source_tag="ko", target_tag="en")
     missing = {key: value for key, value in report.items() if key != "source_tag"}

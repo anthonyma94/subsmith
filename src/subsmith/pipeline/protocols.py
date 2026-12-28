@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from subsmith.pipeline.glossary import NominatedTerm
 from subsmith.pipeline.interpretation import SpeechRun
@@ -41,12 +41,17 @@ class TranslationUnit:
 
     id: int
     text: str
+    language: str = ""
 
     def __post_init__(self) -> None:
         if isinstance(self.id, bool) or not isinstance(self.id, int) or self.id < 0:
             raise FieldError(f"translation unit id must be a non-negative int, got {self.id!r}")
         if not isinstance(self.text, str) or not self.text.strip():
             raise FieldError(f"translation unit {self.id} has no text")
+        if self.language and (
+            not isinstance(self.language, str) or any(ch.isspace() for ch in self.language)
+        ):
+            raise FieldError(f"translation unit {self.id} language must be a single token")
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,9 +59,9 @@ class TranslationRequest:
     """One chunk of cues plus everything the prompt composer supplies.
 
     `feedback` carries the validator's error on a retry, which is the only difference
-    between the first attempt and the retry that follows it. `source_lang` is the label
-    of every line in this chunk, so one request is always one source language into one
-    target.
+    between the first attempt and the retry that follows it. `source_lang` is the chunk's
+    source labels joined with `+` (one tag when the chunk is one language); a mixed chunk
+    names every source language in its prompt and each unit carries its own `language`.
     """
 
     units: tuple[TranslationUnit, ...]
@@ -131,6 +136,7 @@ class Transcriber(Protocol):
         audio_path: Path,
         *,
         hotwords: Sequence[str] = (),
+        window_hotwords: Callable[[int, int], Sequence[str]] | None = None,
         pass_index: int = PASS_ONE,
         on_progress: ProgressCallback | None = None,
         on_phase: PhaseCallback | None = None,
@@ -138,7 +144,10 @@ class Transcriber(Protocol):
         """Recognize `audio_path` once and return segments carrying word times.
 
         `pass_index` labels which pass produced the output: `PASS_ONE` is raw,
-        `PASS_TWO` runs with `hotwords` from the glossary. `on_phase` names each phase
+        `PASS_TWO` runs with `hotwords` from the glossary; when `window_hotwords` is given
+        it answers the hints for each decode window's span (the nominator's per-window
+        list) and `hotwords` is used only for a window it does not cover. `on_phase` names
+        each phase
         this pass enters (`downloading`, `loading`, `recognizing`), and `on_progress`
         reports samples inside the current phase.
         """
@@ -195,6 +204,24 @@ class Translator(Protocol):
         ...
 
 
+class LineLocalizer(Protocol):
+    """Flag the recognised lines that are clearly wrong against the job's context.
+
+    A checker only flags; it never rewrites a line. The answer maps flagged segment ids to
+    a short reason, and an unavailable or unusable endpoint leaves the run unflagged.
+    """
+
+    def check(
+        self,
+        segments: Sequence[Segment],
+        *,
+        context: str = "",
+        translations: Mapping[int, str] | None = None,
+    ) -> Sequence[Any]:
+        """Return one LineFlag per flagged line; empty when nothing is wrong."""
+        ...
+
+
 class TermNominator(Protocol):
     """Candidate extraction for the glossary, behind a seam.
 
@@ -223,6 +250,7 @@ __all__ = [
     "TRANSCRIBE_PHASES",
     "LanguageDetector",
     "LanguageLabeller",
+    "LineLocalizer",
     "PhaseCallback",
     "ProgressCallback",
     "TermNominator",

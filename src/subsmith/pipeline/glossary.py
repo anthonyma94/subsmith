@@ -91,9 +91,16 @@ class GlossaryEntry:
 
 @dataclass(frozen=True, slots=True)
 class Glossary:
-    """The whole working file. Order is the order terms were first seen."""
+    """The whole working file. Order is the order terms were first seen.
+
+    `hints` holds, per nominated term, the transcript line ids where it is spoken and the
+    spellings to hint a window with (term, rendering, and the rendering when the term is
+    in another script). It is not written to the file and is empty for a glossary loaded
+    from disk.
+    """
 
     entries: tuple[GlossaryEntry, ...] = ()
+    hints: tuple[tuple[tuple[int, ...], tuple[str, ...]], ...] = ()
 
     def __post_init__(self) -> None:
         entries = tuple(self.entries)
@@ -107,6 +114,7 @@ class Glossary:
                 raise GlossaryError(f"glossary repeats the source term {entry.source_term!r}")
             seen.add(entry.source_term)
         object.__setattr__(self, "entries", entries)
+        object.__setattr__(self, "hints", tuple(self.hints))
 
     def __len__(self) -> int:
         return len(self.entries)
@@ -127,23 +135,80 @@ class Glossary:
     def targets(self) -> tuple[str, ...]:
         return tuple(target for _, target in self.pairs)
 
+    def hotwords_for_window(
+        self,
+        start_ms: int,
+        end_ms: int,
+        segments: Sequence[object],
+    ) -> tuple[str, ...]:
+        """The hotword spellings for one decode window, from the nominator's line ids.
+
+        A window gets the terms whose `lines` include a segment starting inside
+        [start_ms, end_ms), plus every term with no lines at all (a term the context names
+        and the transcript never placed). Terms are expanded with their rendering
+        spellings so the recogniser can write the name in its own script (ワンス and ONCE
+        beside each other). A window with no term gets an empty tuple: no hints.
+        """
+        starts = {
+            getattr(segment, "id", None): getattr(segment, "start_ms", None) for segment in segments
+        }
+        chosen: list[str] = []
+        for line_ids, spellings in self.hints:
+            if not line_ids:
+                chosen.extend(spellings)
+                continue
+            if any(
+                (position := starts.get(line_id)) is not None and start_ms <= position < end_ms
+                for line_id in line_ids
+            ):
+                chosen.extend(spellings)
+        return tuple(dict.fromkeys(chosen))
+
 
 @dataclass(frozen=True, slots=True)
 class NominatedTerm:
-    """One term an endpoint proposed, with the rendering it proposed for it."""
+    """One term an endpoint proposed, with the rendering and where it is spoken.
+
+    `term` is the correct spelling in the spoken language; `heard` is the wrong spelling
+    the transcript shows for it (empty when the transcript wrote it right or never wrote
+    it); `lines` are the transcript line ids where the term is spoken, heard right or
+    wrong.
+    """
 
     term: str
     rendering: str = ""
     kind: str = ""
+    heard: str = ""
+    lines: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
-        for name in ("term", "rendering", "kind"):
+        for name in ("term", "rendering", "kind", "heard"):
             _check_field(getattr(self, name), name)
         if not self.term.strip():
             raise GlossaryError("a nominated term must not be blank")
+        ids = tuple(self.lines)
+        for value in ids:
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise GlossaryError(
+                    f"nominated term lines must be non-negative ints, got {value!r}"
+                )
         object.__setattr__(self, "term", self.term.strip())
         object.__setattr__(self, "rendering", self.rendering.strip())
         object.__setattr__(self, "kind", self.kind.strip())
+        object.__setattr__(self, "heard", self.heard.strip())
+        object.__setattr__(self, "lines", ids)
+
+
+def hint_spellings(term: str, rendering: str) -> tuple[str, ...]:
+    """The spellings a window hint carries for one term: the spoken form, the rendering,
+    and the rendering when the term is written in another script (ワンス -> ONCE)."""
+    values = [term, rendering]
+    if rendering and term and rendering.casefold() != term.casefold():
+        latin_term = all(ord(ch) < 0x2E80 for ch in term if ch.isalpha())
+        latin_rendering = all(ord(ch) < 0x2E80 for ch in rendering if ch.isalpha())
+        if latin_rendering and not latin_term:
+            values.append(rendering)
+    return tuple(dict.fromkeys(value for value in values if value))
 
 
 def merge_glossary(
@@ -151,19 +216,26 @@ def merge_glossary(
     nominated: Sequence[NominatedTerm],
     *,
     transcript: str,
+    context: str = "",
 ) -> Glossary:
-    """Append literal terms without touching a row that already exists.
+    """Append literal and context-named terms without touching a row that already exists.
 
     A term is normalised to NFC and deduplicated casefolded, so two spellings of one word
-    do not become two rows. The literal check is what makes an endpoint answer safe: a term
-    the model invented cannot enter the file. The cap keeps the prompt block readable, not
-    because a longer list would be wrong.
+    do not become two rows. A term enters the file when it occurs literally in the
+    transcript, or when the job context names it (so a venue or a person the recogniser
+    mis-heard, or never spelled at all, can still get a row and a hotword); a term in
+    neither is refused. Context terms come first so a token-bounded hotword list keeps
+    them. A row whose rendering equals another row's source term is refused: the
+    translator would then read one name as another. The cap keeps the prompt block
+    readable, not because a longer list would be wrong.
     """
     joined = unicodedata.normalize("NFC", transcript).casefold()
+    context_folded = unicodedata.normalize("NFC", context).casefold()
     known = {
         unicodedata.normalize("NFC", entry.source_term).casefold() for entry in existing.entries
     }
-    added: list[GlossaryEntry] = []
+    named_entries: list[GlossaryEntry] = []
+    literal_entries: list[GlossaryEntry] = []
     for item in nominated:
         if not isinstance(item, NominatedTerm):
             raise GlossaryError(f"nominated terms must be NominatedTerm, got {type(item).__name__}")
@@ -171,19 +243,42 @@ def merge_glossary(
         if not term or len(term) > MAX_TERM_CHARS:
             continue
         key = term.casefold()
-        if key in known or key not in joined:
+        if key in known:
+            continue
+        heard = unicodedata.normalize("NFC", item.heard).strip().casefold()
+        literal = key in joined or (bool(heard) and heard in joined)
+        named = bool(context_folded) and key in context_folded
+        if not literal and not named:
             continue
         known.add(key)
-        added.append(
-            GlossaryEntry(
-                source_term=term,
-                target_term=unicodedata.normalize("NFC", item.rendering),
-                note=item.kind,
-            )
+        entry = GlossaryEntry(
+            source_term=term,
+            target_term=unicodedata.normalize("NFC", item.rendering),
+            note=item.kind,
         )
-        if len(added) >= MAX_TERMS:
+        if named and not literal:
+            named_entries.append(entry)
+        else:
+            literal_entries.append(entry)
+    ordered = [*named_entries, *literal_entries]
+    sources = {e.source_term.casefold() for e in existing.entries} | {
+        e.source_term.casefold() for e in ordered
+    }
+    guarded: list[GlossaryEntry] = []
+    for entry in ordered:
+        target = entry.target_term.casefold()
+        if target and target in sources and target != entry.source_term.casefold():
+            continue
+        guarded.append(entry)
+        if len(guarded) >= MAX_TERMS:
             break
-    return Glossary(entries=(*existing.entries, *added))
+    kept_terms = {entry.source_term.casefold() for entry in guarded}
+    hints = tuple(
+        (tuple(item.lines), hint_spellings(item.term, item.rendering))
+        for item in nominated
+        if isinstance(item, NominatedTerm) and item.term.casefold() in kept_terms
+    )
+    return Glossary(entries=(*existing.entries, *guarded), hints=hints)
 
 
 def write_glossary(path: Path, glossary: Glossary) -> Path:

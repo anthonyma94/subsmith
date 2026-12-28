@@ -157,6 +157,7 @@ def measure_qa(
     offset_ms: int = 0,
     glossary_warning: str = "",
     dropped: Sequence[DroppedSpan] = (),
+    flagged: Sequence[tuple[int, str, str, str, str]] = (),
 ) -> dict[str, Any]:
     """Every field of the report, computed from the artifacts they describe."""
     cue_list = tuple(cues)
@@ -192,7 +193,22 @@ def measure_qa(
         "source_tag": source_tag,
         "target_tag": target_tag,
         "dropped": [span.to_dict() for span in dropped],
-    }
+    } | (
+        {
+            "flagged": [
+                {
+                    "id": segment_id,
+                    "reason": reason,
+                    "term": term,
+                    "rendering": rendering,
+                    "repair": chosen,
+                }
+                for segment_id, reason, term, rendering, chosen in flagged
+            ]
+        }
+        if flagged
+        else {}
+    )
 
 
 def load_segments(

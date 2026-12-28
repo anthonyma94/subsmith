@@ -159,3 +159,91 @@ def test_hotwords_and_prompt_pairs_use_only_the_consumable_terms() -> None:
     assert glossary.hotwords == ("Minjun", "Seoul")
     assert glossary.pairs == (("Minjun", "민준"),)
     assert glossary.targets == ("민준",)
+
+
+# --- finding 03: context-named terms and the rendering guard ---------------------------
+
+
+def test_a_context_named_term_enters_the_glossary_even_when_the_transcript_misspells_it() -> None:
+    context = "TWICE THIS IS FOR WORLD TOUR IN JAPAN MUFG; ジヒョ (Jihyo) introduces herself"
+    merged = merge_glossary(
+        Glossary(),
+        (NominatedTerm("MUFG", "MUFG", "place"), NominatedTerm("ジヒョ", "Jihyo", "person")),
+        transcript="はい、千代です。",
+        context=context,
+    )
+    assert [entry.source_term for entry in merged.entries] == ["MUFG", "ジヒョ"]
+
+
+def test_a_term_named_by_neither_transcript_nor_context_is_still_dropped() -> None:
+    merged = merge_glossary(
+        Glossary(),
+        (NominatedTerm("Seoul", "서울"),),
+        transcript="I met Minjun at the station.",
+        context="a variety show in a studio",
+    )
+    assert merged == Glossary()
+
+
+def test_context_terms_come_before_transcript_terms() -> None:
+    merged = merge_glossary(
+        Glossary(),
+        (NominatedTerm("Minjun", "민준", "person"), NominatedTerm("MUFG", "MUFG", "place")),
+        transcript="I met Minjun.",
+        context="the MUFG stadium",
+    )
+    assert [entry.source_term for entry in merged.entries] == ["MUFG", "Minjun"]
+
+
+def test_a_row_whose_rendering_equals_another_rows_source_term_is_refused() -> None:
+    merged = merge_glossary(
+        Glossary(),
+        (NominatedTerm("千代", "Jihyo", "person"), NominatedTerm("Jihyo", "ジヒョ", "person")),
+        transcript="千代です。",
+    )
+    assert [entry.source_term for entry in merged.entries] == ["千代"]
+    assert merged.entries[0].target_term == "Jihyo"
+
+
+# --- step A: nominator carries heard/lines; hints per window ---------------------------
+
+
+def test_a_misheard_term_enters_when_its_heard_spelling_is_in_the_transcript() -> None:
+    merged = merge_glossary(
+        Glossary(),
+        (NominatedTerm("ジヒョ", "Jihyo", "person", heard="千代", lines=(12,)),),
+        transcript="みなさんこんにちは、TWICEの千代です",
+    )
+    assert [entry.source_term for entry in merged.entries] == ["ジヒョ"]
+    assert merged.hints == (((12,), ("ジヒョ", "Jihyo")),)
+
+
+def test_hints_carry_the_rendering_beside_a_foreign_script_term() -> None:
+    from subsmith.pipeline.glossary import hint_spellings
+
+    assert hint_spellings("ワンス", "ONCE") == ("ワンス", "ONCE")
+    assert hint_spellings("MUFG", "MUFG") == ("MUFG",)
+    assert hint_spellings("도쿄", "Tokyo") == ("도쿄", "Tokyo")
+
+
+def test_each_window_gets_only_the_terms_spoken_in_it_plus_context_terms() -> None:
+    from subsmith.pipeline.types import Segment
+
+    merged = merge_glossary(
+        Glossary(),
+        (
+            NominatedTerm("ジヒョ", "Jihyo", "person", heard="千代", lines=(3,)),
+            NominatedTerm("ワンス", "ONCE", "term", heard="温州", lines=(2,)),
+            NominatedTerm("MUFG", "MUFG", "org"),
+        ),
+        transcript="はい、温州のみなさん みなさんこんにちは、TWICEの千代です",
+        context="TWICE at MUFG stadium",
+    )
+    segments = (
+        Segment(1, 0, 1_000, "x", language="ja"),
+        Segment(2, 5_000, 6_000, "y", language="ja"),
+        Segment(3, 9_000, 10_000, "z", language="ja"),
+    )
+    assert merged.hotwords_for_window(4_000, 7_000, segments) == ("ワンス", "ONCE", "MUFG")
+    assert merged.hotwords_for_window(8_000, 11_000, segments) == ("ジヒョ", "Jihyo", "MUFG")
+    assert merged.hotwords_for_window(1_000, 2_000, segments) == ("MUFG",)

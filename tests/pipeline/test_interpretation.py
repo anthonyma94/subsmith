@@ -1,10 +1,10 @@
-"""Language routing: keep shipped non-target lines, drop target and unsupported ones.
+"""Language routing: keep every decoded line, write target and unsupported lines as spoken.
 
 The rule lives in `pipeline/interpretation.py`: every decoded line carries one language
-label, a line in a target language is dropped with reason `target language`, a line in a
-language with no shipped profile is dropped with reason `unsupported language`, and a
-shipped non-target line is kept and translated into every differing target. Adjacent
-dropped lines of one language merge into one span, and a file whose speech has no shipped
+label and every line is kept. A shipped non-target line is translated into every differing
+target; a target-language line and a line in a language with no shipped profile are
+written as spoken and reported under `dropped` with reason `kept` when the file is mixed
+(more than one label, or a label outside the targets). A file whose speech has no shipped
 profile is refused naming the detected languages. The tests drive the pure rule and the
 job boundary with fake speech, labelling and translation seams.
 """
@@ -19,8 +19,8 @@ import pytest
 from subsmith.languages import load_pair
 from subsmith.languages.profiles import REGISTRY
 from subsmith.pipeline.interpretation import (
+    DROP_REASON_KEPT,
     DROP_REASON_TARGET,
-    DROP_REASON_UNSUPPORTED,
     DroppedSpan,
     InterpretationError,
     Routing,
@@ -47,28 +47,28 @@ SHIPPED = ("en", "ja", "ko")
 # --- the pure rule --------------------------------------------------------------------
 
 
-def test_a_target_line_is_dropped_and_a_shipped_non_target_line_is_kept() -> None:
+def test_a_target_line_is_kept_and_reported_and_a_shipped_non_target_line_is_translated() -> None:
     segments = (
         Segment(1, 1_000, 2_000, "The interview starts.", language="en"),
         Segment(2, 3_000, 4_000, "오늘은 진짜 일찍 왔네요.", language="ko"),
     )
     result = route_lines(segments, targets=("en",), shipped=SHIPPED)
-    assert [segment.id for segment in result.kept] == [2]
-    assert result.dropped == (DroppedSpan(1_000, 2_000, "en", DROP_REASON_TARGET),)
+    assert [segment.id for segment in result.kept] == [1, 2]
+    assert result.dropped == (DroppedSpan(1_000, 2_000, "en", DROP_REASON_KEPT),)
     assert result.same_language is False
 
 
-def test_an_unsupported_language_line_is_dropped_with_its_reason() -> None:
+def test_an_unsupported_language_line_is_kept_written_as_spoken_and_reported() -> None:
     segments = (
         Segment(1, 0, 1_000, "Bonjour tout le monde.", language="fr"),
         Segment(2, 2_000, 3_000, "오늘은 진짜 일찍 왔네요.", language="ko"),
     )
     result = route_lines(segments, targets=("en",), shipped=SHIPPED)
-    assert [segment.id for segment in result.kept] == [2]
-    assert result.dropped == (DroppedSpan(0, 1_000, "fr", DROP_REASON_UNSUPPORTED),)
+    assert [segment.id for segment in result.kept] == [1, 2]
+    assert result.dropped == (DroppedSpan(0, 1_000, "fr", DROP_REASON_KEPT),)
 
 
-def test_adjacent_dropped_lines_of_one_language_merge_into_one_span() -> None:
+def test_adjacent_spoken_only_lines_of_one_language_merge_into_one_span() -> None:
     segments = (
         Segment(1, 1_000, 2_000, "First English line.", language="en"),
         Segment(2, 2_100, 3_000, "Second English line.", language="en"),
@@ -76,11 +76,11 @@ def test_adjacent_dropped_lines_of_one_language_merge_into_one_span() -> None:
         Segment(4, 5_000, 6_000, "Third English line.", language="en"),
     )
     result = route_lines(segments, targets=("en",), shipped=SHIPPED)
-    # The two adjacent English lines are one span; the one after the kept Korean line is
-    # another, because a kept line sits between them.
+    # The two adjacent English lines are one span; the one after the Korean line is
+    # another, because the Korean line sits between them.
     assert result.dropped == (
-        DroppedSpan(1_000, 3_000, "en", DROP_REASON_TARGET),
-        DroppedSpan(5_000, 6_000, "en", DROP_REASON_TARGET),
+        DroppedSpan(1_000, 3_000, "en", DROP_REASON_KEPT),
+        DroppedSpan(5_000, 6_000, "en", DROP_REASON_KEPT),
     )
 
 
@@ -130,6 +130,30 @@ def test_a_routing_with_a_same_language_flag_is_reachable_from_the_rule() -> Non
     segment = Segment(1, 0, 500, "spoken", language="ko")
     routing = route_lines((segment,), targets=("ko",), shipped=SHIPPED)
     assert routing == Routing(kept=(segment,), dropped=(), same_language=True)
+
+
+def test_a_mixed_file_reports_every_spoken_only_line_with_reason_kept() -> None:
+    segments = (
+        Segment(1, 0, 800, "The interview starts.", language="en"),
+        Segment(2, 1_000, 1_800, "Bonjour tout le monde.", language="fr"),
+        Segment(3, 2_000, 2_800, "오늘은 진짜 일찍 왔네요.", language="ko"),
+    )
+    result = route_lines(segments, targets=("en",), shipped=SHIPPED)
+    assert [segment.id for segment in result.kept] == [1, 2, 3]
+    assert result.dropped == (
+        DroppedSpan(0, 800, "en", DROP_REASON_KEPT),
+        DroppedSpan(1_000, 1_800, "fr", DROP_REASON_KEPT),
+    )
+    assert result.same_language is False
+
+
+def test_a_file_whose_speech_has_no_shipped_label_is_refused_naming_it() -> None:
+    segments = (
+        Segment(1, 0, 800, "Bonjour tout le monde.", language="fr"),
+        Segment(2, 1_000, 1_800, "Hola a todos.", language="es"),
+    )
+    with pytest.raises(InterpretationError, match="es, fr"):
+        route_lines(segments, targets=("en",), shipped=SHIPPED)
 
 
 # --- the job: routing at the boundary -------------------------------------------------
@@ -241,7 +265,7 @@ def srt_text(result: RunResult) -> str:
     return result.srt_path.read_text(encoding="utf-8")
 
 
-def test_an_unsupported_language_line_is_dropped_in_the_report_and_kept_out_of_the_srt(
+def test_an_unsupported_language_line_is_written_as_spoken_and_reported(
     tmp_path: Path,
 ) -> None:
     segments = (
@@ -267,22 +291,25 @@ def test_an_unsupported_language_line_is_dropped_in_the_report_and_kept_out_of_t
             language="ko",
         ),
     )
-    result, _, _ = run_mixed(
+    result, _, translator = run_mixed(
         tmp_path,
         segments=segments,
         labels={1: "other", 2: "ko"},
     )
-    assert result.dropped == (DroppedSpan(1_000, 2_000, "other", DROP_REASON_UNSUPPORTED),)
+    assert result.dropped == (DroppedSpan(1_000, 2_000, "other", DROP_REASON_KEPT),)
     qa = json.loads(result.qa_path.read_text(encoding="utf-8"))
     assert qa["dropped"] == [
         {
             "start_ms": 1_000,
             "end_ms": 2_000,
             "language": "other",
-            "reason": "unsupported language",
+            "reason": "kept",
         }
     ]
-    assert "Bonjour" not in srt_text(result)
+    body = srt_text(result)
+    assert "Bonjour" in body
+    assert GOLDEN_TRANSLATIONS[2] in body
+    assert [unit.id for request in translator.requests for unit in request.units] == [2]
 
 
 def test_every_decoded_line_carries_its_language_label_and_hangul_sits_next_to_english(
@@ -300,7 +327,7 @@ def test_every_decoded_line_carries_its_language_label_and_hangul_sits_next_to_e
     # Korean line is what survived routing into the translated cue.
     assert "오늘은 진짜 일찍 왔네요." in {row["text"] for row in rows}
     assert "The interview starts now." in {row["text"] for row in rows}
-    assert [segment.language for segment in result.segments] == ["ko"]
+    assert [segment.language for segment in result.segments] == ["en", "ko", "en"]
 
 
 def test_each_target_routes_on_its_own_tag_and_translates_the_others_language(
@@ -328,12 +355,12 @@ def test_each_target_routes_on_its_own_tag_and_translates_the_others_language(
     assert [request.source_lang for request in translators["en"].requests] == ["ko"]
     assert all(request.target_lang == "en" for request in translators["en"].requests)
     assert all(request.target_lang == "ja" for request in translators["ja"].requests)
-    assert [request.source_lang for request in translators["ja"].requests] == ["en", "ko"]
+    assert [request.source_lang for request in translators["ja"].requests] == ["en+ko"]
     assert [unit.text for request in translators["ja"].requests for unit in request.units] == [
         "The interview starts now.",
         "오늘은 진짜 일찍 왔네요.",
     ]
-    assert result.targets[0].dropped == (DroppedSpan(1_000, 1_900, "en", DROP_REASON_TARGET),)
+    assert result.targets[0].dropped == (DroppedSpan(1_000, 1_900, "en", DROP_REASON_KEPT),)
     assert result.targets[1].dropped == ()
     english_srt = result.targets[0].srt_path
     japanese_srt = result.targets[1].srt_path
@@ -342,33 +369,33 @@ def test_each_target_routes_on_its_own_tag_and_translates_the_others_language(
     english_body = english_srt.read_text(encoding="utf-8")
     japanese_body = japanese_srt.read_text(encoding="utf-8")
     assert "You really came early today." in english_body
-    assert "The interview starts now." not in english_body
+    assert "The interview starts now." in english_body
     assert "インタビューは今始まります。" in japanese_body
     assert "今日は本当に早く来ましたね。" in japanese_body
 
 
-def test_target_language_lines_are_dropped_reported_and_absent_from_the_srt(
-    tmp_path: Path,
-) -> None:
+def test_target_language_lines_are_written_as_spoken_and_reported(tmp_path: Path) -> None:
     result, labeller, translator = run_mixed(
         tmp_path,
         segments=MIXED_SEGMENTS,
         labels={1: "en", 2: "ko", 3: "en"},
     )
     # The Korean line was translated into English; the two English lines were not asked
-    # for at all and are listed in qa.json as target-language drops.
+    # for at all, are written as spoken and are listed in qa.json with reason `kept`.
     assert [request.source_lang for request in translator.requests] == ["ko"]
     assert result.dropped == (
-        DroppedSpan(1_000, 1_900, "en", DROP_REASON_TARGET),
-        DroppedSpan(5_000, 6_000, "en", DROP_REASON_TARGET),
+        DroppedSpan(1_000, 1_900, "en", DROP_REASON_KEPT),
+        DroppedSpan(5_000, 6_000, "en", DROP_REASON_KEPT),
     )
     body = srt_text(result)
     assert "오늘은" not in body
     assert GOLDEN_TRANSLATIONS[2] in body
+    assert "The interview starts now." in body
+    assert "Thanks for coming." in body
     qa = json.loads(result.qa_path.read_text(encoding="utf-8"))
     assert qa["dropped"] == [
-        {"start_ms": 1_000, "end_ms": 1_900, "language": "en", "reason": "target language"},
-        {"start_ms": 5_000, "end_ms": 6_000, "language": "en", "reason": "target language"},
+        {"start_ms": 1_000, "end_ms": 1_900, "language": "en", "reason": "kept"},
+        {"start_ms": 5_000, "end_ms": 6_000, "language": "en", "reason": "kept"},
     ]
     assert labeller.calls[0]["segments"] == MIXED_SEGMENTS
 
@@ -414,7 +441,7 @@ def test_a_failed_gateway_falls_back_to_the_speech_run_detector_with_the_same_ro
     assert fallback.dropped == gateway.dropped
     assert fallback.fit.cues == gateway.fit.cues
     assert srt_text(fallback) == srt_text(gateway)
-    assert [segment.language for segment in fallback.segments] == ["ko"]
+    assert [segment.language for segment in fallback.segments] == ["en", "ko", "en"]
     assert [request.source_lang for request in fallback_translator.requests] == ["ko"]
     assert [request.source_lang for request in gateway_translator.requests] == ["ko"]
 
@@ -433,26 +460,35 @@ def test_an_invalid_labeller_reply_falls_back_instead_of_being_trusted(tmp_path:
         detector=FakeLanguageDetector(runs),
     )
     assert result.dropped == (
-        DroppedSpan(1_000, 1_900, "en", DROP_REASON_TARGET),
-        DroppedSpan(5_000, 6_000, "en", DROP_REASON_TARGET),
+        DroppedSpan(1_000, 1_900, "en", DROP_REASON_KEPT),
+        DroppedSpan(5_000, 6_000, "en", DROP_REASON_KEPT),
     )
     assert [request.source_lang for request in translator.requests] == ["ko"]
 
 
-def test_a_file_spoken_in_english_then_korean_keeps_the_korean_and_drops_the_english(
+def test_a_file_spoken_in_english_then_korean_translates_the_korean_and_keeps_the_english(
     tmp_path: Path,
 ) -> None:
-    # English speech followed by Korean speech inside one speech run: the Korean line is
-    # kept and translated while both English lines are dropped as target language.
+    # English speech followed by Korean speech: the Korean line is translated while the
+    # two English lines are written as spoken.
     result, _, translator = run_mixed(
         tmp_path,
         segments=MIXED_SEGMENTS,
         labels={1: "en", 2: "ko", 3: "en"},
     )
-    assert [cue.text for cue in result.fit.cues] == [GOLDEN_TRANSLATIONS[2]]
-    assert "The interview starts now." not in srt_text(result)
-    assert "Thanks for coming." not in srt_text(result)
-    assert [segment.text for segment in result.segments] == ["오늘은 진짜 일찍 왔네요."]
+    assert [cue.text for cue in result.fit.cues] == [
+        "The interview starts now.",
+        GOLDEN_TRANSLATIONS[2],
+        "Thanks for coming.",
+    ]
+    body = srt_text(result)
+    assert "The interview starts now." in body
+    assert "Thanks for coming." in body
+    assert [segment.text for segment in result.segments] == [
+        "The interview starts now.",
+        "오늘은 진짜 일찍 왔네요.",
+        "Thanks for coming.",
+    ]
     assert [unit.text for request in translator.requests for unit in request.units] == [
         "오늘은 진짜 일찍 왔네요."
     ]
@@ -496,7 +532,7 @@ def test_alternating_two_shipped_non_target_languages_yields_cues_for_both(
         labels={1: "ja", 2: "ko", 3: "ko", 4: "ja"},
         translator=translator,
     )
-    assert [request.source_lang for request in translator.requests] == ["ja", "ko", "ja"]
+    assert [request.source_lang for request in translator.requests] == ["ja+ko"]
     body = srt_text(result)
     for line in canned.values():
         assert line in body
@@ -596,8 +632,8 @@ def test_a_resumed_job_keeps_the_dropped_spans_without_labelling_again(tmp_path:
     )
     assert resumed.dropped == first.dropped
     assert json.loads(resumed.qa_path.read_text(encoding="utf-8"))["dropped"] == [
-        DroppedSpan(1_000, 1_900, "en", DROP_REASON_TARGET).to_dict(),
-        DroppedSpan(5_000, 6_000, "en", DROP_REASON_TARGET).to_dict(),
+        DroppedSpan(1_000, 1_900, "en", DROP_REASON_KEPT).to_dict(),
+        DroppedSpan(5_000, 6_000, "en", DROP_REASON_KEPT).to_dict(),
     ]
     assert transcriber.calls == []
     assert labeller.calls == []

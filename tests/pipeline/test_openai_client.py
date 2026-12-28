@@ -34,6 +34,7 @@ from subsmith.pipeline.openai_client import (
 )
 from subsmith.pipeline.protocols import TranslationRequest, TranslationUnit
 from subsmith.pipeline.translate import ProviderRefusal, RequestFailed, ResponseRejected
+from subsmith.pipeline.types import FieldError
 from subsmith.settings import load_settings
 from tests.fakes import GOLDEN_SEGMENTS, GOLDEN_TRANSLATIONS
 
@@ -44,6 +45,10 @@ def ko() -> LanguageProfile:
 
 def en() -> LanguageProfile:
     return load_pair("ko", "en").target
+
+
+def ja() -> LanguageProfile:
+    return load_pair("ja", "en").source
 
 
 def json_reply(pairs: Mapping[int, str]) -> str:
@@ -449,6 +454,87 @@ def test_only_a_content_policy_answer_is_a_refusal() -> None:
 
         with pytest.raises(ProviderRefusal if refused else RequestFailed):
             client.complete(({"role": "user", "content": "{}"},), response_format=JSON_OBJECT)
+
+
+def test_a_mixed_request_names_both_sources_and_tags_each_line_with_its_language() -> None:
+    from subsmith.pipeline.protocols import TranslationUnit
+
+    client = ScriptedChatClient([json.dumps({"1": "hi", "2": "hello"}, ensure_ascii=False)])
+    translator = OpenAITranslator(client=client, target=en(), sources={"ko": ko(), "ja": ja()})
+    request = TranslationRequest(
+        units=(
+            TranslationUnit(1, "안녕", language="ko"),
+            TranslationUnit(2, "やあ", language="ja"),
+        ),
+        source_lang="ja+ko",
+        target_lang="en",
+    )
+
+    translator.translate(request)
+
+    system = client.system_prompts[0]
+    assert "## Source languages" in system
+    assert "from Japanese [ja] and Korean [ko]" in system
+    assert "lang" in system
+    payload = json.loads(client.user_payloads[0])
+    assert payload == {"1": {"lang": "ko", "text": "안녕"}, "2": {"lang": "ja", "text": "やあ"}}
+
+
+def test_a_single_language_request_sends_plain_text_lines() -> None:
+    from subsmith.pipeline.protocols import TranslationUnit
+
+    client = ScriptedChatClient([json.dumps({"1": "hi"}, ensure_ascii=False)])
+    translator = OpenAITranslator(client=client, target=en(), sources={"ko": ko()})
+    request = TranslationRequest(
+        units=(TranslationUnit(1, "안녕", language="ko"),),
+        source_lang="ko",
+        target_lang="en",
+    )
+
+    translator.translate(request)
+
+    assert "## Source language:" in client.system_prompts[0]
+    assert json.loads(client.user_payloads[0]) == {"1": "안녕"}
+
+
+def test_a_source_tag_with_no_shipped_profile_is_refused_by_name() -> None:
+    from subsmith.pipeline.protocols import TranslationUnit
+
+    client = ScriptedChatClient([json.dumps({"1": "hello"}, ensure_ascii=False)])
+    translator = OpenAITranslator(client=client, target=en(), sources={"ko": ko()})
+    request = TranslationRequest(
+        units=(TranslationUnit(1, "bonjour", language="fr"),),
+        source_lang="fr",
+        target_lang="en",
+    )
+
+    with pytest.raises(FieldError, match="no source profile for 'fr'"):
+        translator.translate(request)
+
+
+def test_the_nominator_reads_heard_spellings_and_line_ids() -> None:
+    from subsmith.pipeline.openai_client import OpenAITermNominator
+
+    reply = json.dumps(
+        {
+            "terms": [
+                {
+                    "term": "ジヒョ",
+                    "heard": "千代",
+                    "lines": [12, "12"],
+                    "rendering": "Jihyo",
+                    "kind": "person",
+                }
+            ]
+        },
+        ensure_ascii=False,
+    )
+    client = ScriptedChatClient([reply])
+    terms = OpenAITermNominator(client=client).nominate(GOLDEN_SEGMENTS)
+
+    assert terms[0].term == "ジヒョ"
+    assert terms[0].heard == "千代"
+    assert terms[0].lines == (12,)
 
 
 def test_a_refusal_names_the_call_it_came_from() -> None:

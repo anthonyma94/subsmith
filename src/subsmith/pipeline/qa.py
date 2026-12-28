@@ -168,7 +168,7 @@ QA_FIELDS: tuple[str, ...] = (
     "dropped",
 )
 
-OPTIONAL_QA_FIELDS: tuple[str, ...] = ("onscreen",)
+OPTIONAL_QA_FIELDS: tuple[str, ...] = ("onscreen", "flagged")
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,6 +196,7 @@ class QaReport:
     target_tag: str
     dropped: tuple[DroppedSpan, ...] = ()
     onscreen: OnscreenReport | None = None
+    flagged: tuple[tuple[int, str, str, str, str], ...] = ()
 
     def __post_init__(self) -> None:
         for name in (
@@ -225,6 +226,20 @@ class QaReport:
                     f"qa.dropped[{index}] must be a DroppedSpan, got {type(span).__name__}"
                 )
         object.__setattr__(self, "dropped", dropped)
+        flagged = tuple(self.flagged)
+        for index, item in enumerate(flagged):
+            if (
+                not isinstance(item, tuple)
+                or len(item) != 5
+                or isinstance(item[0], bool)
+                or not isinstance(item[0], int)
+                or not all(isinstance(part, str) for part in item[1:])
+            ):
+                raise FieldError(
+                    f"qa.flagged[{index}] must be (int, reason, term, rendering, chosen),"
+                    f" got {item!r}"
+                )
+        object.__setattr__(self, "flagged", flagged)
         if self.onscreen is not None and not isinstance(self.onscreen, OnscreenReport):
             raise FieldError(
                 f"qa.onscreen must be an OnscreenReport, got {type(self.onscreen).__name__}"
@@ -255,6 +270,17 @@ class QaReport:
         }
         if self.onscreen is not None:
             payload["onscreen"] = self.onscreen.to_dict()
+        if self.flagged:
+            payload["flagged"] = [
+                {
+                    "id": segment_id,
+                    "reason": reason,
+                    "term": term,
+                    "rendering": rendering,
+                    "repair": chosen,
+                }
+                for segment_id, reason, term, rendering, chosen in self.flagged
+            ]
         return payload
 
     @classmethod
@@ -280,6 +306,32 @@ class QaReport:
                     f"{where}.onscreen must be an object, got {type(raw_onscreen).__name__}"
                 )
             onscreen = OnscreenReport.from_dict(raw_onscreen, f"{where}.onscreen")
+        raw_flagged = data.get("flagged", [])
+        if not isinstance(raw_flagged, list):
+            raise FieldError(f"{where}.flagged must be a list, got {type(raw_flagged).__name__}")
+        flagged: list[tuple[int, str, str, str, str]] = []
+        for index, item in enumerate(raw_flagged):
+            allowed = {"id", "reason", "term", "rendering", "repair"}
+            if not isinstance(item, Mapping) or "id" not in item or "reason" not in item:
+                raise FieldError(f"{where}.flagged[{index}] must be an object with id and reason")
+            unknown = sorted(set(item) - allowed)
+            if unknown:
+                raise FieldError(
+                    f"{where}.flagged[{index}] has unknown field(s): {', '.join(unknown)}"
+                )
+            flagged.append(
+                (
+                    _int(item["id"], f"{where}.flagged[{index}].id"),
+                    _text(item["reason"], f"{where}.flagged[{index}].reason"),
+                    _text(item.get("term", ""), f"{where}.flagged[{index}].term", blank=True),
+                    _text(
+                        item.get("rendering", ""),
+                        f"{where}.flagged[{index}].rendering",
+                        blank=True,
+                    ),
+                    _text(item.get("repair", ""), f"{where}.flagged[{index}].repair", blank=True),
+                )
+            )
         return cls(
             cue_count=data["cue_count"],
             covered_duration_ms=data["covered_duration_ms"],
@@ -302,6 +354,7 @@ class QaReport:
             target_tag=data["target_tag"],
             dropped=tuple(dropped_spans),
             onscreen=onscreen,
+            flagged=tuple(flagged),
         )
 
 

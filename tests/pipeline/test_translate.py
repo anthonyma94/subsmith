@@ -68,7 +68,10 @@ def run(
 # --- a glossary row reaches the chunk whose text mentions it --------------------------
 
 
-def test_a_glossary_row_reaches_the_chunk_whose_text_mentions_it(tmp_path: Path) -> None:
+def test_every_glossary_row_reaches_every_chunk(tmp_path: Path) -> None:
+    # GL3.3: every glossary row with a rendering is in every chunk's prompt, whether or not
+    # the chunk's text spells the term (a homophone the recogniser spelled differently is
+    # exactly the row a chunk needs).
     pairs = (("Minjun", "Min-jun"), ("Seoul", "Seoul"))
     mentions = [
         Segment(1, 0, 800, "Minjun arrived early.", language="ko"),
@@ -81,8 +84,8 @@ def test_a_glossary_row_reaches_the_chunk_whose_text_mentions_it(tmp_path: Path)
 
     assert len(translator.requests) == 2
     assert [request.glossary for request in translator.requests] == [
-        (("Minjun", "Min-jun"),),
-        (("Seoul", "Seoul"),),
+        (("Minjun", "Min-jun"), ("Seoul", "Seoul")),
+        (("Minjun", "Min-jun"), ("Seoul", "Seoul")),
     ]
 
 
@@ -103,7 +106,7 @@ def test_chunks_split_at_the_given_size_and_carry_ids_and_text_only() -> None:
     assert [unit.text for unit in golden.units] == [segment.text for segment in GOLDEN_SEGMENTS]
 
 
-def test_each_chunk_carries_one_source_language_when_the_line_labels_change() -> None:
+def test_chunks_are_cut_in_transcript_order_and_name_every_source_language() -> None:
     mixed = [
         Segment(1, 0, 800, "one", language="ko"),
         Segment(2, 1_000, 1_800, "two", language="ko"),
@@ -113,10 +116,9 @@ def test_each_chunk_carries_one_source_language_when_the_line_labels_change() ->
     chunks = chunk_segments(mixed, size=10)
 
     assert [(chunk.language, chunk.ids) for chunk in chunks] == [
-        ("ko", (1, 2)),
-        ("ja", (3,)),
-        ("ko", (4,)),
+        ("ja+ko", (1, 2, 3, 4)),
     ]
+    assert [unit.language for unit in chunks[0].units] == ["ko", "ko", "ja", "ko"]
 
 
 # --- refusals, one FieldError per unusable segment list -------------------------------

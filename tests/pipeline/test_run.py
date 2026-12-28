@@ -54,6 +54,7 @@ from tests.fakes import (
     GOLDEN_SEGMENTS_PASS_TWO,
     GOLDEN_TRANSLATIONS,
     FakeLabeller,
+    FakeLocalizer,
     FakeMediaRunner,
     FakeNominator,
     FakeTranscriber,
@@ -576,6 +577,53 @@ def test_editing_the_working_glossary_reruns_translate_and_fit(
     assert result.srt_path is not None
 
 
+def test_the_localization_check_is_asked_before_translation_and_its_flags_land_in_qa(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path)
+    localizer = FakeLocalizer({2: "mis-heard name"})
+
+    result = run_job(
+        job,
+        transcriber=FakeTranscriber(),
+        translator=FakeTranslator(),
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+        localizer=localizer,
+    )
+
+    assert len(localizer.calls) == 1
+    call = localizer.calls[0]
+    segments = call["segments"]
+    assert isinstance(segments, tuple)
+    assert [segment.id for segment in segments] == [1, 2, 3]
+    # The check runs on the recognised lines, before any translation exists.
+    assert call["translations"] == {}
+    assert read_json(result.qa_path)["flagged"] == [
+        {"id": 2, "reason": "mis-heard name", "term": "", "rendering": "", "repair": ""}
+    ]
+    assert result.flagged == ((2, "mis-heard name", "", "", ""),)
+
+
+def test_an_unavailable_localization_check_leaves_the_run_unflagged(
+    source: Path, tmp_path: Path
+) -> None:
+    from subsmith.pipeline.localization import LocalizationUnavailable
+
+    job = make_job(source, tmp_path)
+    result = run_job(
+        job,
+        transcriber=FakeTranscriber(),
+        translator=FakeTranslator(),
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+        localizer=FakeLocalizer(error=LocalizationUnavailable("gateway down")),
+    )
+
+    assert "flagged" not in read_json(result.qa_path)
+    assert result.srt_path is not None
+
+
 def test_changing_the_cue_policy_reruns_only_fit(source: Path, tmp_path: Path) -> None:
     job = make_job(source, tmp_path)
     pair = load_pair("ko", "en")
@@ -889,6 +937,7 @@ class GlossaryPeeker:
         audio_path: Path,
         *,
         hotwords: Sequence[str] = (),
+        window_hotwords: Any = None,
         pass_index: int = PASS_ONE,
         on_progress: Any = None,
         on_phase: Any = None,
@@ -1042,10 +1091,10 @@ def test_a_pass_two_with_a_different_segment_count_is_not_merged_word_by_word() 
     assert disagreements == ()
 
 
-def test_a_pass_two_with_the_same_count_but_different_spans_is_not_merged() -> None:
-    # Two passes can return the same number of lines while cutting them at different
-    # times. Pairing them by index would give one line the language label of another,
-    # so the first pass is kept whole and nothing is reported as a paired disagreement.
+def test_a_pass_two_with_the_same_count_but_different_spans_is_paired_by_overlap() -> None:
+    # Two passes cut lines at slightly different times. The lines are paired by greatest
+    # time overlap, not by index, so one line's language label never attaches to another
+    # line's text; an unchanged line keeps pass one's text and is not a disagreement.
     shifted = (
         *GOLDEN_SEGMENTS[:-1],
         replace(GOLDEN_SEGMENTS[-1], end_ms=GOLDEN_SEGMENTS[-1].end_ms + 20),
@@ -1053,6 +1102,26 @@ def test_a_pass_two_with_the_same_count_but_different_spans_is_not_merged() -> N
     assert len(shifted) == len(GOLDEN_SEGMENTS)
     merged, disagreements = merge_passes(GOLDEN_SEGMENTS, shifted)
     assert merged == GOLDEN_SEGMENTS
+    assert disagreements == ()
+
+
+def test_a_hint_echo_or_a_wrong_script_pass_two_line_is_not_taken() -> None:
+    first = replace(GOLDEN_SEGMENTS[0], text="今日は本当に早く来ましたね。")
+    echo = replace(first, text="TWICE ONCE 今日は本当に早く来ましたね。")
+    merged, disagreements = merge_passes((first,), (echo,), hotwords=("TWICE", "ONCE"))
+    assert merged[0].text == first.text
+    assert disagreements == ()
+
+    latin = replace(first, text="Today I really came early.")
+    merged, disagreements = merge_passes((first,), (latin,))
+    assert merged[0].text == first.text
+    assert disagreements == ()
+
+
+def test_a_pass_two_line_with_no_overlapping_segment_keeps_pass_one() -> None:
+    far = replace(GOLDEN_SEGMENTS[0], id=99, start_ms=30_000, end_ms=31_000, words=())
+    merged, disagreements = merge_passes(GOLDEN_SEGMENTS[:1], (far,))
+    assert merged == GOLDEN_SEGMENTS[:1]
     assert disagreements == ()
 
 

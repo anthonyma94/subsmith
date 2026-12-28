@@ -107,3 +107,28 @@ def test_a_profile_without_the_fragment_for_its_role_is_refused() -> None:
     ]:
         with pytest.raises(PromptError, match=f"{role}_rules"):
             compose_prompt(section_source, section_target)
+
+
+def test_a_mixed_source_chunk_names_every_language_and_tags_each_line() -> None:
+    from subsmith.pipeline.prompt import TAGGED_RULE
+
+    other = profile("cc", "Other", source_rules="OTHER_MARK")
+    prompt = compose_prompt([source(), other], target())
+
+    assert "from Source [aa] and Other [cc] into Target [bb]" in prompt
+    assert "## Source languages" in prompt
+    assert "### Source [aa]" in prompt and SOURCE_MARK in prompt
+    assert "### Other [cc]" in prompt and "OTHER_MARK" in prompt
+    assert TAGGED_RULE in prompt
+    assert "## Source language:" not in prompt
+
+
+def test_a_single_source_profile_still_composes_the_one_language_prompt() -> None:
+    prompt = compose_prompt([source()], target())
+    assert "## Source language: Source [aa]" in prompt
+    assert "## Source languages" not in prompt
+
+
+def test_an_empty_source_list_is_refused() -> None:
+    with pytest.raises(PromptError, match="at least one source profile"):
+        compose_prompt([], target())

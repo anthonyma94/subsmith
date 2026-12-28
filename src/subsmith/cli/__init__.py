@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Callable, Mapping, Sequence
+from typing import Any
 
 from subsmith import __version__
 from subsmith.cli import log
@@ -38,6 +39,7 @@ from subsmith.pipeline.ingest import Runner
 from subsmith.pipeline.protocols import (
     LanguageDetector,
     LanguageLabeller,
+    LineLocalizer,
     TermNominator,
     Transcriber,
     Translator,
@@ -163,6 +165,8 @@ def _dispatch(
     registry: LanguageRegistry,
     labeller: LanguageLabeller | None,
     detector: LanguageDetector | None,
+    localizer: LineLocalizer | None = None,
+    picker: Any = None,
 ) -> int:
     """Route one verb to its module. The caller has already checked the verb name."""
     layout = paths if paths is not None else app_paths()
@@ -212,6 +216,8 @@ def _dispatch(
             registry=registry,
             labeller=labeller,
             detector=detector,
+            localizer=localizer,
+            picker=picker,
         )
     if verb == "watch":
         _use_thread_write_lock()
@@ -240,6 +246,8 @@ def _help(
     registry: LanguageRegistry,
     labeller: LanguageLabeller | None,
     detector: LanguageDetector | None,
+    localizer: LineLocalizer | None = None,
+    picker: Any = None,
 ) -> int:
     """Print the top-level page, or hand `help <verb> [subverb]` to that verb's parser."""
     if not arguments:
@@ -276,6 +284,8 @@ def _help(
             registry=registry,
             labeller=labeller,
             detector=detector,
+            localizer=localizer,
+            picker=picker,
         )
     except SystemExit as exit_request:
         # `settings` and `models` let argparse's `--help` exit 0; every verb's help is
@@ -296,6 +306,8 @@ def main(
     registry: LanguageRegistry = REGISTRY,
     labeller: LanguageLabeller | None = None,
     detector: LanguageDetector | None = None,
+    localizer: LineLocalizer | None = None,
+    picker: Any = None,
 ) -> int:
     """Run one verb. The seams exist so each verb's wiring is testable without its world."""
     arguments = list(sys.argv[1:] if argv is None else argv)
@@ -325,6 +337,8 @@ def main(
             registry=registry,
             labeller=labeller,
             detector=detector,
+            localizer=localizer,
+            picker=picker,
         )
     verb = arguments[0] if arguments else None
     if verb is None or verb not in VERBS:
@@ -352,6 +366,8 @@ def main(
         registry=registry,
         labeller=labeller,
         detector=detector,
+        localizer=localizer,
+        picker=picker,
     )
 
 

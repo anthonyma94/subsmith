@@ -20,7 +20,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TextIO
+from typing import Any, TextIO
 
 from subsmith.cli import log
 from subsmith.cli.interrupts import InterruptGuard
@@ -66,10 +66,13 @@ from subsmith.pipeline.ingest import (
 )
 from subsmith.pipeline.interpretation import DroppedSpan, InterpretationError
 from subsmith.pipeline.labelling import LabellerUnavailable
+from subsmith.pipeline.localization import LocalizationUnavailable
 from subsmith.pipeline.naming import Location, NameStyle, deliverable_directory
 from subsmith.pipeline.openai_client import (
     OpenAIChatClient,
     OpenAILanguageLabeller,
+    OpenAILineLocalizer,
+    OpenAIMeaningPicker,
     OpenAITermNominator,
     OpenAITranslator,
     chat_client_from_settings,
@@ -78,6 +81,7 @@ from subsmith.pipeline.output import OutputError
 from subsmith.pipeline.protocols import (
     LanguageDetector,
     LanguageLabeller,
+    LineLocalizer,
     TermNominator,
     Transcriber,
     Translator,
@@ -298,6 +302,51 @@ class _LazyLabeller:
             raise LabellerUnavailable(str(error)) from error
         return OpenAILanguageLabeller(client=client, allowed=self._allowed).label(
             segments, context=context
+        )
+
+
+class _LazyLocalizer:
+    """The gateway line checker over the slot, building its client when first asked."""
+
+    def __init__(self, slot: _ClientSlot) -> None:
+        self._slot = slot
+
+    def check(
+        self,
+        segments: Sequence[Segment],
+        *,
+        context: str = "",
+        translations: Mapping[int, str] | None = None,
+    ) -> Sequence[Any]:
+        try:
+            client = self._slot.get()
+        except FieldError as error:
+            raise LocalizationUnavailable(str(error)) from error
+        return OpenAILineLocalizer(client=client).check(
+            segments, context=context, translations=translations
+        )
+
+
+class _LazyPicker:
+    """The gateway meaning picker over the slot, building its client when first asked."""
+
+    def __init__(self, slot: _ClientSlot) -> None:
+        self._slot = slot
+
+    def pick(
+        self,
+        segment: Segment,
+        candidates: Sequence[Any],
+        *,
+        context: str = "",
+        hotwords: Sequence[str] = (),
+    ) -> int | None:
+        try:
+            client = self._slot.get()
+        except FieldError:
+            return None
+        return OpenAIMeaningPicker(client=client).pick(
+            segment, candidates, context=context, hotwords=hotwords
         )
 
 
@@ -621,6 +670,8 @@ def _execute(
     warn_cpu_fallback: bool = True,
     labeller: LanguageLabeller | None = None,
     detector: LanguageDetector | None = None,
+    localizer: LineLocalizer | None = None,
+    picker: Any = None,
 ) -> bool:
     """Resolve the targets, wire the stages and run one job into its deliverables.
 
@@ -654,6 +705,7 @@ def _execute(
     )
     prelude.start(PRELUDE_DEVICE)
     identifying: LanguageDetector | None
+    slot: _ClientSlot | None = None
     try:
         if transcriber is not None:
             engine = transcriber
@@ -669,7 +721,7 @@ def _execute(
                         prepared.cuda_failure, prepared.cuda_attempted
                     )
                 warned = True
-        if translator_for is None or labeller is None or nominator is None:
+        if translator_for is None or labeller is None or nominator is None or localizer is None:
             slot = _ClientSlot(settings)
             if translator_for is None:
                 translator_for = _translator_factory(slot, profiles)
@@ -692,6 +744,10 @@ def _execute(
             )
     finally:
         prelude.close()
+    if localizer is None:
+        localizer = _LazyLocalizer(slot if slot is not None else _ClientSlot(settings))
+    if picker is None:
+        picker = _LazyPicker(slot if slot is not None else _ClientSlot(settings))
     if fallback_line is not None:
         print(fallback_line, file=sys.stderr)
     # A line's language is unknown until it is labelled, so the plan names a translate
@@ -729,6 +785,8 @@ def _execute(
             reading=reading,
             labeller=labeller,
             detector=identifying,
+            localizer=localizer,
+            picker=picker,
             language_tag_for=registry.tag_for_whisper,
             on_progress=_progress_printer(view),
         )
@@ -762,6 +820,8 @@ def main(
     registry: LanguageRegistry = REGISTRY,
     labeller: LanguageLabeller | None = None,
     detector: LanguageDetector | None = None,
+    localizer: LineLocalizer | None = None,
+    picker: Any = None,
     clock: Callable[[], float] = time.monotonic,
 ) -> int:
     """Run `run` and return the exit code the lane maps.
@@ -794,6 +854,8 @@ def main(
                 registry=registry,
                 labeller=labeller,
                 detector=detector,
+                localizer=localizer,
+                picker=picker,
             )
     except KeyboardInterrupt:
         return _interrupted()
@@ -840,6 +902,8 @@ def _run(
     registry: LanguageRegistry,
     labeller: LanguageLabeller | None,
     detector: LanguageDetector | None,
+    localizer: LineLocalizer | None = None,
+    picker: Any = None,
 ) -> bool:
     """Run every named job and report whether at least one video was processed."""
     if options.job is not None and options.videos:
@@ -903,6 +967,8 @@ def _run(
             warn_cpu_fallback=not warned_cpu_fallback,
             labeller=labeller,
             detector=detector,
+            localizer=localizer,
+            picker=picker,
         )
         warned_cpu_fallback = warned_cpu_fallback or printed_warning
         # The last target checkpoint ran inside the pipeline, after that target's wrote

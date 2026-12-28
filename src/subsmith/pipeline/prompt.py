@@ -63,8 +63,15 @@ def _previous_lines(lines: Sequence[str]) -> list[str]:
     return rendered
 
 
+TAGGED_RULE = (
+    'Each source line arrives as an object with a "lang" key naming the language it is '
+    "written in; translate each line from the language named for it into the target "
+    "language. Lines must keep their ids."
+)
+
+
 def compose_prompt(
-    source: LanguageProfile,
+    source: LanguageProfile | Sequence[LanguageProfile],
     target: LanguageProfile,
     *,
     context: str = "",
@@ -73,25 +80,47 @@ def compose_prompt(
 ) -> str:
     """Compose the translation prompt for one request.
 
-    Order is fixed: base rules, source fragment, target fragment, scene context,
+    `source` is one profile, or several for a chunk that mixes source languages (each
+    line then carries its own `lang` key and every source language's rules are named).
+    Order is fixed: base rules, source fragment(s), target fragment, scene context,
     glossary, previous lines. A profile that lacks the fragment its role needs is
     refused here as well as in `load_pair`, so a hand-built profile cannot drop a rule.
     """
-    if not source.prompt.source_rules.strip():
-        raise PromptError(f"{source.tag} has no prompt.source_rules for a source profile")
+    sources = [source] if isinstance(source, LanguageProfile) else list(source)
+    if not sources:
+        raise PromptError("a translation prompt needs at least one source profile")
+    for item in sources:
+        if not item.prompt.source_rules.strip():
+            raise PromptError(f"{item.tag} has no prompt.source_rules for a source profile")
     if not target.prompt.target_rules.strip():
         raise PromptError(f"{target.tag} has no prompt.target_rules for a target profile")
 
-    source_heading = f"## Source language: {source.name} [{source.display}]"
     target_heading = f"## Target language: {target.name} [{target.display}]"
-    blocks = [
-        "## Base rules\n"
-        f"You are translating subtitles from {source.name} [{source.display}] into"
-        f" {target.name} [{target.display}].\n"
-        f"{BASE_RULES.strip()}",
-        f"{source_heading}\n{source.prompt.source_rules.strip()}",
-        f"{target_heading}\n{target.prompt.target_rules.strip()}",
-    ]
+    if len(sources) == 1:
+        one = sources[0]
+        heading = f"## Source language: {one.name} [{one.display}]"
+        blocks = [
+            "## Base rules\n"
+            f"You are translating subtitles from {one.name} [{one.display}] into"
+            f" {target.name} [{target.display}].\n"
+            f"{BASE_RULES.strip()}",
+            f"{heading}\n{one.prompt.source_rules.strip()}",
+            f"{target_heading}\n{target.prompt.target_rules.strip()}",
+        ]
+    else:
+        names = " and ".join(f"{item.name} [{item.display}]" for item in sources)
+        rules = "\n\n".join(
+            f"### {item.name} [{item.display}]\n{item.prompt.source_rules.strip()}"
+            for item in sources
+        )
+        blocks = [
+            "## Base rules\n"
+            f"You are translating subtitles from {names} into"
+            f" {target.name} [{target.display}].\n"
+            f"{BASE_RULES.strip()}\n{TAGGED_RULE}",
+            f"## Source languages\n{rules}",
+            f"{target_heading}\n{target.prompt.target_rules.strip()}",
+        ]
 
     if context.strip():
         blocks.append(f"## Scene context\n{context.strip()}")
@@ -116,4 +145,10 @@ def compose_prompt(
     return "\n\n".join(blocks) + "\n"
 
 
-__all__ = ["BASE_RULES", "PREVIOUS_LINE_LIMIT", "PromptError", "compose_prompt"]
+__all__ = [
+    "BASE_RULES",
+    "PREVIOUS_LINE_LIMIT",
+    "TAGGED_RULE",
+    "PromptError",
+    "compose_prompt",
+]

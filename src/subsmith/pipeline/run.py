@@ -64,6 +64,7 @@ from subsmith.pipeline.labelling import (
     detector_labels,
     validate_labels,
 )
+from subsmith.pipeline.localization import LineFlag, LocalizationError
 from subsmith.pipeline.naming import NameStyle, deliverable_stem
 from subsmith.pipeline.output import (
     CUES_FILENAME,
@@ -79,6 +80,7 @@ from subsmith.pipeline.output import (
 from subsmith.pipeline.protocols import (
     LanguageDetector,
     LanguageLabeller,
+    LineLocalizer,
     PhaseCallback,
     ProgressCallback,
     TermNominator,
@@ -86,7 +88,9 @@ from subsmith.pipeline.protocols import (
     Translator,
 )
 from subsmith.pipeline.qa import write_qa
+from subsmith.pipeline.repair import MeaningPicker, Repairer, RepairOutcome, repair_flagged
 from subsmith.pipeline.srt import write_srt
+from subsmith.pipeline.transcribe import FasterWhisperRepairer, FasterWhisperTranscriber
 from subsmith.pipeline.translate import (
     TRANSLATED_FILENAME,
     TranslationEntry,
@@ -206,6 +210,7 @@ class RunResult:
     ass_path: Path | None = None
     work_dir: Path | None = None
     dropped: tuple[DroppedSpan, ...] = ()
+    flagged: tuple[tuple[int, str, str, str, str], ...] = ()
 
     @property
     def deliverables(self) -> tuple[Path, ...]:
@@ -253,32 +258,85 @@ class _Head:
     device: str
     model: str
     resumed: bool
+    flagged: tuple[LineFlag, ...] = ()
+    repairs: tuple[RepairOutcome, ...] = ()
+
+
+def _overlaps(first: Segment, second: Segment) -> int:
+    """The overlap of two segments in milliseconds, zero when they do not overlap."""
+    return max(0, min(first.end_ms, second.end_ms) - max(first.start_ms, second.start_ms))
+
+
+def _plausible_correction(first: Segment, second: Segment, hotwords: Sequence[str]) -> bool:
+    """Whether pass two's text is a correction worth taking over pass one's.
+
+    Pass two was decoded with the glossary as hints. On non-speech or very short windows
+    the decoder sometimes writes the hint string itself into a line, or collapses every
+    word onto one time; neither is a correction. A line that carries two or more glossary
+    terms verbatim is a hint echo, a line whose words share one end time is collapsed, and
+    an all-Latin line replacing a line that carried kana or hangul is the recogniser
+    spelling the sounds out in the wrong script.
+    """
+    text = second.text.strip()
+    if not text or text == first.text.strip():
+        return False
+    folded = text.casefold()
+    hits = sum(1 for term in hotwords if term and term.casefold() in folded)
+    if hits >= 2:
+        return False
+    if len(second.words) >= 3:
+        ends = {word.end_ms for word in second.words}
+        if len(ends) == 1:
+            return False
+
+    def has_kana_or_hangul(value: str) -> bool:
+        return any("\u3040" <= ch <= "\u30ff" or "\uac00" <= ch <= "\ud7af" for ch in value)
+
+    return has_kana_or_hangul(text) or not has_kana_or_hangul(first.text)
 
 
 def merge_passes(
-    pass_one: Sequence[Segment], pass_two: Sequence[Segment]
+    pass_one: Sequence[Segment],
+    pass_two: Sequence[Segment],
+    *,
+    hotwords: Sequence[str] = (),
 ) -> tuple[tuple[Segment, ...], tuple[int, ...]]:
-    """Keep agreement, take the glossary pass's spelling on a disagreement.
+    """Take the glossary pass's text where it overlaps a line and looks like a correction.
 
-    Two passes over the same audio can segment differently. There is no honest way to
-    pair those lists, so the first pass is kept as a whole and the mismatch is left
-    unmerged rather than guessed at: the same length with different spans is a different
-    segmentation too, and pairing it by index would attach one line's language label to
-    another line's text.
+    The two passes segment differently, so lines are paired by greatest time overlap, not
+    by index. A paired line keeps pass one's timing and language label (the label came
+    from pass one's text and the timings are the ones every cue edge derives from) and
+    takes pass two's wording only when `_plausible_correction` accepts it; the overlap must
+    cover at least half of the shorter segment. A line with no overlapping pass-two segment
+    keeps pass one's text.
     """
-    if len(pass_one) != len(pass_two):
+    if not pass_two:
         return tuple(pass_one), ()
-    for first, second in zip(pass_one, pass_two, strict=True):
-        if (first.start_ms, first.end_ms) != (second.start_ms, second.end_ms):
-            return tuple(pass_one), ()
     kept: list[Segment] = []
     disagreements: list[int] = []
-    for first, second in zip(pass_one, pass_two, strict=True):
-        if first.text == second.text:
+    used: set[int] = set()
+    for first in pass_one:
+        best: Segment | None = None
+        best_overlap = 0
+        for second in pass_two:
+            if second.id in used:
+                continue
+            overlap = _overlaps(first, second)
+            if overlap > best_overlap:
+                best, best_overlap = second, overlap
+        if best is None:
             kept.append(first)
+            continue
+        used.add(best.id)
+        shorter = max(1, min(first.end_ms - first.start_ms, best.end_ms - best.start_ms))
+        if best_overlap * 2 < shorter:
+            kept.append(first)
+            continue
+        if _plausible_correction(first, best, hotwords):
+            kept.append(replace(first, text=best.text, pass_index=best.pass_index))
+            disagreements.append(first.id)
         else:
-            kept.append(replace(second, language=first.language))
-            disagreements.append(second.id)
+            kept.append(first)
     return tuple(kept), tuple(disagreements)
 
 
@@ -453,11 +511,19 @@ def _route(
         raise InterpretationError(f"{job.input_path}: {error}") from error
 
 
-def _needs_translation(kept: Sequence[Segment], targets: Sequence[str]) -> bool:
-    """Whether any kept line is translated into at least one target."""
+def _needs_translation(
+    kept: Sequence[Segment], targets: Sequence[str], shipped: Sequence[str] = ()
+) -> bool:
+    """Whether any kept line is translated into at least one target.
+
+    A line is translated only when its label names a shipped profile and differs from the
+    target; a target-language line and an unsupported label are written as spoken.
+    """
     target_set = {tag.strip().lower() for tag in targets}
+    shipped_set = {tag.strip().lower() for tag in shipped}
     return any(
-        (segment.language or "").strip().lower() != target
+        (segment.language or "").strip().lower() in shipped_set
+        and (segment.language or "").strip().lower() != target
         for segment in kept
         for target in target_set
     )
@@ -483,7 +549,7 @@ def _reference_profile(
     first_seen: dict[str, int] = {}
     for index, segment in enumerate(kept):
         label = (segment.language or "").strip().lower()
-        if not label:
+        if not label or label not in profiles:
             continue
         counts[label] = counts.get(label, 0) + 1
         first_seen.setdefault(label, index)
@@ -508,6 +574,8 @@ def _head(
     reading: MediaReading | None = None,
     labeller: LanguageLabeller | None = None,
     detector: LanguageDetector | None = None,
+    localizer: LineLocalizer | None = None,
+    picker: MeaningPicker | None = None,
     language_tag_for: Callable[[str], str | None] | None = None,
     on_progress: ProgressSink | None = None,
 ) -> _Head:
@@ -604,18 +672,27 @@ def _head(
                 f"the working {GLOSSARY_FILENAME} could not be read and was rebuilt:"
                 f" {glossary_problem}"
             )
+        target_set = {tag.strip().lower() for tag in targets}
+        shipped_set = {tag.strip().lower() for tag in shipped}
+
+        def _translatable(segment: Segment) -> bool:
+            label = (segment.language or "").strip().lower()
+            return label in shipped_set and label not in target_set
+
+        translatable = tuple(segment for segment in first_routing.kept if _translatable(segment))
         nominated: Sequence[NominatedTerm] = ()
-        if nominator is not None and _needs_translation(first_routing.kept, targets):
+        if nominator is not None and _needs_translation(first_routing.kept, targets, shipped):
             try:
-                nominated = tuple(nominator.nominate(first_routing.kept, context=job.context))
+                nominated = tuple(nominator.nominate(translatable, context=job.context))
             except NominatorError as error:
                 warnings.append(str(error))
         glossary_warning = "; ".join(warnings)
-        kept_transcript = " ".join(segment.text for segment in first_routing.kept)
+        kept_transcript = " ".join(segment.text for segment in translatable)
         glossary = merge_glossary(
             glossary,
             nominated,
             transcript=kept_transcript,
+            context=job.context,
         )
         write_glossary(glossary_path, glossary)
         report("glossary")
@@ -624,16 +701,23 @@ def _head(
         # hotword for that pass, as the glossary property documents.
         hotwords = glossary.hotwords
         second_progress, second_phase = _transcribe_callbacks(on_progress, PASS_TWO)
+
+        def _window_hotwords(start_ms: int, end_ms: int) -> tuple[str, ...]:
+            return glossary.hotwords_for_window(start_ms, end_ms, labelled_first)
+
         second_pass = tuple(
             transcriber.transcribe(
                 ingested.audio.path,
                 hotwords=hotwords,
+                window_hotwords=_window_hotwords,
                 pass_index=PASS_TWO,
                 on_progress=second_progress,
                 on_phase=second_phase,
             )
         )
-        segments, disagreements = merge_passes(labelled_first, second_pass)
+        segments, disagreements = merge_passes(
+            labelled_first, second_pass, hotwords=glossary.hotwords
+        )
         routing = _route(job, segments, targets=targets, shipped=shipped)
         # Commit the merged segments before the completion event: a caller's stage
         # callback may stop the run on a pending interrupt, and the finished recognition
@@ -650,6 +734,51 @@ def _head(
         report("transcribe")
     assert glossary is not None
     assert routing is not None
+
+    # The localization check and the repair of its flagged lines run here, on the kept
+    # recognised lines, before translation: a repaired line is what gets translated.
+    repairer: Repairer | None = None
+    if isinstance(transcriber, FasterWhisperTranscriber):
+        repairer = FasterWhisperRepairer(transcriber)
+    flagged: list[LineFlag] = []
+    repairs: list[RepairOutcome] = []
+    if localizer is not None and routing.kept:
+        try:
+            flagged = list(localizer.check(routing.kept, context=job.context))
+        except LocalizationError:
+            flagged = []
+    if flagged and repairer is not None:
+        repaired_kept = list(routing.kept)
+        by_id = {segment.id: index for index, segment in enumerate(repaired_kept)}
+        for flag in flagged:
+            index = by_id.get(flag.line_id)
+            if index is None:
+                continue
+            segment = repaired_kept[index]
+            hotwords = glossary.hotwords_for_window(segment.start_ms, segment.end_ms, routing.kept)
+            new_segment, outcome = repair_flagged(
+                segment,
+                flag=flag,
+                repairer=repairer,
+                picker=picker,
+                context=job.context,
+                hotwords=hotwords,
+            )
+            if outcome is not None:
+                repaired_kept[index] = new_segment
+                repairs.append(outcome)
+        if repairs:
+            segments = tuple(repaired_kept)
+            routing = _route(job, segments, targets=targets, shipped=shipped)
+            write_json(
+                job_dir / SEGMENTS_FILENAME,
+                {
+                    "segments": [segment.to_dict() for segment in segments],
+                    "disagreements": list(disagreements),
+                    "glossary_warning": glossary_warning,
+                    "dropped": [span.to_dict() for span in routing.dropped],
+                },
+            )
 
     # The picture's text is read once the speech that classifies it exists, and before
     # translation, which is where the cards it keeps would go next. The profile is the
@@ -686,6 +815,8 @@ def _head(
         device=transcriber.device,
         model=transcriber.model,
         resumed=resumed,
+        flagged=tuple(flagged),
+        repairs=tuple(repairs),
     )
 
 
@@ -718,12 +849,14 @@ def _tail(
         ) from error
 
     kept = routing.kept
-    to_translate = tuple(
-        segment for segment in kept if (segment.language or "").strip().lower() != target_tag
-    )
-    spoken = tuple(
-        segment for segment in kept if (segment.language or "").strip().lower() == target_tag
-    )
+    shipped_set = {tag.strip().lower() for tag in head.shipped}
+
+    def _translatable(segment: Segment) -> bool:
+        label = (segment.language or "").strip().lower()
+        return label in shipped_set and label != target_tag
+
+    to_translate = tuple(segment for segment in kept if _translatable(segment))
+    spoken = tuple(segment for segment in kept if not _translatable(segment))
     entries: dict[int, TranslationEntry] = {
         segment.id: TranslationEntry(text=segment.text, chunk=0, attempt=0) for segment in spoken
     }
@@ -837,6 +970,17 @@ def _tail(
         except OSError as error:
             raise RunError(f"cannot write deliverable {destination}: {error}") from error
 
+    repair_by_id = {outcome.line_id: outcome for outcome in head.repairs}
+    flagged: tuple[tuple[int, str, str, str, str], ...] = tuple(
+        (
+            flag.line_id,
+            flag.reason,
+            flag.term,
+            flag.rendering,
+            repair_by_id[flag.line_id].chosen if flag.line_id in repair_by_id else "",
+        )
+        for flag in head.flagged
+    )
     qa: dict[str, Any] = measure_qa(
         fitted.cues,
         kept,
@@ -851,6 +995,7 @@ def _tail(
         offset_ms=head.probe.start_offset_ms,
         glossary_warning=head.glossary_warning,
         dropped=routing.dropped,
+        flagged=flagged,
     )
     if head.onscreen is not None:
         block = head.onscreen.qa.to_dict()
@@ -879,6 +1024,7 @@ def _tail(
         ass_path=written.get("ass"),
         work_dir=work_dir,
         dropped=routing.dropped,
+        flagged=flagged,
     )
 
 
@@ -922,6 +1068,8 @@ def run_targets(
     reading: MediaReading | None = None,
     labeller: LanguageLabeller | None = None,
     detector: LanguageDetector | None = None,
+    localizer: LineLocalizer | None = None,
+    picker: MeaningPicker | None = None,
     language_tag_for: Callable[[str], str | None] | None = None,
     on_progress: ProgressSink | None = None,
 ) -> RunSet:
@@ -974,6 +1122,8 @@ def run_targets(
                 reading=reading,
                 labeller=labeller,
                 detector=detector,
+                localizer=localizer,
+                picker=picker,
                 language_tag_for=language_tag_for,
                 on_progress=on_progress,
             )
@@ -985,7 +1135,7 @@ def run_targets(
                 tag = str(target.tag)
                 routing = _route(job, head.segments, targets=(tag,), shipped=head.shipped)
                 translator: Translator | None = None
-                if _needs_translation(routing.kept, (tag,)):
+                if _needs_translation(routing.kept, (tag,), head.shipped):
                     if translator_for is None:
                         raise RunError(
                             f"the target {tag} needs a translator for the speech in this file"
@@ -1041,6 +1191,8 @@ def run_job(
     reading: MediaReading | None = None,
     labeller: LanguageLabeller | None = None,
     detector: LanguageDetector | None = None,
+    localizer: LineLocalizer | None = None,
+    picker: MeaningPicker | None = None,
     language_tag_for: Callable[[str], str | None] | None = None,
     on_progress: ProgressSink | None = None,
 ) -> RunResult:
@@ -1083,6 +1235,8 @@ def run_job(
                 reading=reading,
                 labeller=labeller,
                 detector=detector,
+                localizer=localizer,
+                picker=picker,
                 language_tag_for=language_tag_for,
                 on_progress=on_progress,
             )

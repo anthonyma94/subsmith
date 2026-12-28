@@ -2,8 +2,9 @@
 
 The adapter owns four decisions a real run depends on: which device it resolves to, how
 a recognizer's float seconds become the word times every cue edge comes from, where each
-decode window starts and ends (merged voice-activity clips and language switches), and what
-it asks the model for (multilingual detection per window, beam, word timestamps, hotwords).
+decode window starts and ends (sentence windows packed from fresh-state voice-activity
+clips), and what it asks the model for (the window's own language, beam, word timestamps,
+hotwords, the window's inner clips as clip_timestamps pairs, a per-line language re-read).
 
 No test here imports faster-whisper or loads weights: `model_factory` stands in for
 `WhisperModel`, `audio_loader` for the decoded samples and `speech_segmenter` for the
@@ -216,18 +217,19 @@ def test_the_request_decodes_each_speech_clip_unforced_with_word_timings_and_hot
     transcriber.transcribe(Path("audio.wav"), hotwords=("Minjun", "Seoul"))
 
     audio, options = model.calls[0]
-    # The decoded samples are handed to the decoder as an array over the clips cut here.
-    assert len(audio) == FAKE_SAMPLES
-    # No language is forced onto the decoder: multilingual mode detects the language of
-    # each decode clip instead of one language over the whole file.
-    assert "language" not in options
-    assert options["multilingual"] is True
+    # The window's own span is handed to the decoder as one slice of samples; no
+    # clip_timestamps pairs (finding 02's span decode, not finding 06's clip pieces).
+    assert len(audio) == 32_000
+    # The window is decoded in the language its own detection named over the whole span.
+    assert options["language"] == "ko"
+    assert "multilingual" not in options
+    # Temperature 0 only: the retry ladder is gone.
+    assert options["temperature"] == [0.0]
     assert options["word_timestamps"] is True
     assert options["beam_size"] == 5
     assert options["condition_on_previous_text"] is False
     assert options["hotwords"] == "Minjun, Seoul"
-    # The voice-activity clip is the decode window; the decoder does not filter again.
-    assert options["clip_timestamps"] == [1.0, 3.0]
+    assert "clip_timestamps" not in options
     assert options["vad_filter"] is False
 
     _, no_hotwords = transcribe_once([raw_segment(0.0, 1.0, " hi", (" hi", 0.0, 1.0))])
@@ -280,7 +282,7 @@ def detecting_transcriber(
     return transcriber, loaded, segmented
 
 
-def test_voice_activity_clips_within_the_window_cap_merge_into_one_decode_window() -> None:
+def test_voice_activity_clips_within_the_window_cap_pack_into_one_sentence_window() -> None:
     model = FakeModel([])
     entries = [
         {"start": 0, "end": 16_000},
@@ -297,18 +299,21 @@ def test_voice_activity_clips_within_the_window_cap_merge_into_one_decode_window
     transcriber.transcribe(Path("audio.wav"))
 
     _, options = model.calls[0]
-    assert options["multilingual"] is True
-    assert "language" not in options
-    # The two pause-separated utterances fit in one 30 s candidate window, so they pay
-    # one detection and one decode window instead of a 30 s-padded encoder pass each.
+    # Two clips 4 s apart, together 4 s of span, stay one sentence window (under the 10 s
+    # minimum it closes only at the next pause or the 30 s cap).
     assert len(model.detected) == 1
-    assert options["clip_timestamps"] == [0.0, 4.0]
+    assert len(model.calls) == 1
+    assert "clip_timestamps" not in options
+    assert len(model.calls[0][0]) == 64_000
 
 
-def test_candidate_windows_break_at_the_decode_clip_cap() -> None:
+def test_sentence_windows_close_at_a_pause_once_ten_seconds_and_break_at_the_cap() -> None:
     model = FakeModel([])
+    # 0-8 s and 9-16 s: span reaches 16 s at the first pause after 10 s, so one window;
+    # 25-45 s and 50-70 s: each is 20 s, merging would span 45 s > 30 s, so two windows.
     entries = [
-        {"start": 0, "end": 320_000},
+        {"start": 0, "end": 128_000},
+        {"start": 144_000, "end": 256_000},
         {"start": 400_000, "end": 720_000},
         {"start": 800_000, "end": 1_120_000},
     ]
@@ -322,58 +327,76 @@ def test_candidate_windows_break_at_the_decode_clip_cap() -> None:
 
     transcriber.transcribe(Path("audio.wav"))
 
-    _, options = model.calls[0]
-    # Merging any two 20 s utterances with its pause spans more than 30 s, so each is its
-    # own candidate window and gets one detection.
-    assert len(model.detected) == 3
-    assert options["clip_timestamps"] == [0.0, 20.0, 25.0, 45.0, 50.0, 70.0]
+    assert len(model.calls) == 3
+    assert [audio[1:] for audio in model.detected] == [
+        (0, 256_000),
+        (400_000, 720_000),
+        (800_000, 1_120_000),
+    ]
+    first = model.calls[0][1]
+    assert "clip_timestamps" not in first
+    assert model.calls[0][0][1:] == (0, 256_000)
 
 
-class RegionModel(FakeModel):
-    """A fake whose language detection names the half of a 10 s clip it is asked about.
+class SliceLanguageModel(FakeModel):
+    """A fake whose detection answers by the audio slice it is asked about.
 
-    A clip spanning the 5 s boundary is reported uncertain, so the adapter bisects it
-    and asks each half again.
+    `language` and `confidence` are the window's answer; `by_slice` maps (start_s, end_s)
+    of the slice in samples to (language, confidence). A slice not in the map answers the
+    window's language. `rereads` maps a slice to the segments a forced re-read returns.
     """
 
-    def __init__(self) -> None:
-        super().__init__([raw_segment(0.0, 1.0, " hi", (" hi", 0.0, 1.0))])
-        self.split_at = 80_000
+    def __init__(
+        self,
+        *,
+        language: str = "ja",
+        confidence: float = 0.9,
+        by_slice: dict[tuple[int, int], tuple[str, float]] | None = None,
+        rereads: dict[tuple[int, int], list[Any]] | None = None,
+        segments: list[Any] | None = None,
+    ) -> None:
+        super().__init__(
+            segments if segments is not None else [raw_segment(0.0, 1.0, " hi", (" hi", 0.0, 1.0))],
+            language=language,
+            confidence=confidence,
+        )
+        self.by_slice = dict(by_slice or {})
+        self.rereads = dict(rereads or {})
+        self.forced: list[dict[str, Any]] = []
 
     def detect_language(self, *, audio: Any) -> tuple[str, float, list[tuple[str, float]]]:
         self.detected.append(audio)
         _tag, start, stop = audio
-        if start < self.split_at < stop:
-            return "ko", 0.6, [("ko", 0.6), ("en", 0.4)]
-        language = "ko" if stop <= self.split_at else "en"
-        return language, 0.95, [(language, 0.95)]
+        language, confidence = self.by_slice.get((start, stop), (self.language, self.confidence))
+        return language, confidence, [(language, confidence)]
+
+    def transcribe(self, audio: Any, **options: Any) -> tuple[Any, Any]:
+        self.calls.append((audio, options))
+        _tag, start, stop = audio
+        if (start, stop) in self.rereads:
+            # A per-line re-read of a slice: its answer comes from `rereads`.
+            self.forced.append(options)
+            return iter(self.rereads[(start, stop)]), SimpleNamespace(
+                duration=self.duration, language=options.get("language", "en")
+            )
+        return iter(self.segments), SimpleNamespace(duration=self.duration, language="en")
 
 
-def test_a_merged_candidate_spanning_a_language_change_is_split_at_its_pause() -> None:
-    model = RegionModel()
-    entries = [
-        {"start": 0, "end": 80_000},
-        {"start": 80_000, "end": 160_000},
-    ]
-    transcriber = FasterWhisperTranscriber(
-        "tiny",
-        device="cpu",
-        model_factory=Factory(model),
-        audio_loader=lambda _path: RecordingSamples(160_000),
-        speech_segmenter=lambda _samples: entries,
+def slice_model(
+    *,
+    window_language: str = "ja",
+    window_confidence: float = 0.9,
+    by_slice: dict[tuple[int, int], tuple[str, float]] | None = None,
+    rereads: dict[tuple[int, int], list[Any]] | None = None,
+    segments: list[Any] | None = None,
+) -> tuple[FasterWhisperTranscriber, SliceLanguageModel]:
+    model = SliceLanguageModel(
+        language=window_language,
+        confidence=window_confidence,
+        by_slice=by_slice,
+        rereads=rereads,
+        segments=segments,
     )
-
-    transcriber.transcribe(Path("audio.wav"))
-
-    _, options = model.calls[0]
-    # The two pause clips merge into one 10 s candidate; its detection is uncertain, so it
-    # is split at the pause at 5 s and each side is detected once more.
-    assert len(model.detected) == 3
-    assert options["clip_timestamps"] == [0.0, 5.0, 5.0, 10.0]
-
-
-def test_a_single_clip_with_an_uncertain_language_is_bisected_in_half() -> None:
-    model = RegionModel()
     entries = [{"start": 0, "end": 160_000}]
     transcriber = FasterWhisperTranscriber(
         "tiny",
@@ -382,104 +405,90 @@ def test_a_single_clip_with_an_uncertain_language_is_bisected_in_half() -> None:
         audio_loader=lambda _path: RecordingSamples(160_000),
         speech_segmenter=lambda _samples: entries,
     )
-
-    transcriber.transcribe(Path("audio.wav"))
-
-    _, options = model.calls[0]
-    # No pause inside the 10 s clip, so the uncertain detection bisects it at 5 s.
-    assert options["clip_timestamps"] == [0.0, 5.0, 5.0, 10.0]
+    return transcriber, model
 
 
-class SameLanguageModel(FakeModel):
-    """A fake that names one language uncertainly over a whole span and confidently per piece.
-
-    Every detection returns `ko`; a span of `uncertain_ms` or more is reported at 0.5
-    confidence and a shorter one at 0.95, so a split whose pieces agree on the language
-    can be recognised as one window again.
-    """
-
-    def __init__(self, *, uncertain_ms: int) -> None:
-        super().__init__([raw_segment(0.0, 1.0, " hi", (" hi", 0.0, 1.0))])
-        self.uncertain_ms = uncertain_ms
-
-    def detect_language(self, *, audio: Any) -> tuple[str, float, list[tuple[str, float]]]:
-        self.detected.append(audio)
-        _tag, start, stop = audio
-        if (stop - start) * 1000 // 16_000 >= self.uncertain_ms:
-            return "ko", 0.5, [("ko", 0.5), ("en", 0.5)]
-        return "ko", 0.95, [("ko", 0.95)]
-
-
-def test_same_language_pieces_from_a_pause_split_merge_back_into_one_window() -> None:
-    model = SameLanguageModel(uncertain_ms=6_000)
-    entries = [
-        {"start": 0, "end": 64_000},
-        {"start": 80_000, "end": 128_000},
-    ]
-    transcriber = FasterWhisperTranscriber(
-        "tiny",
-        device="cpu",
-        model_factory=Factory(model),
-        audio_loader=lambda _path: RecordingSamples(128_000),
-        speech_segmenter=lambda _samples: entries,
+def test_a_line_whose_own_slice_names_another_language_confidently_is_reread_in_it() -> None:
+    # Window 0-10 s read as ja; segment 4-5 s is Korean speech: its own slice detects ko at
+    # 0.92, so the slice is decoded again forced ko and the re-read text replaces it.
+    transcriber, model = slice_model(
+        window_language="ja",
+        by_slice={(64_000, 80_000): ("ko", 0.92)},
+        rereads={(64_000, 80_000): [raw_segment(0.0, 1.0, " 안녕", (" 안녕", 0.0, 0.95))]},
+        segments=[
+            raw_segment(0.0, 4.0, " こんにちは", (" こんにちは", 0.0, 3.9)),
+            raw_segment(4.0, 5.0, " こんにちは?", (" こんにちは?", 4.0, 4.9)),
+        ],
     )
 
-    transcriber.transcribe(Path("audio.wav"))
+    segments = transcriber.transcribe(Path("audio.wav"))
 
-    _, options = model.calls[0]
-    # The 8 s candidate is uncertain, so it splits at the 1 s pause into 0-4 s and
-    # 5-8 s; both pieces detect as ko at 0.95, so the merge restores the single
-    # candidate window instead of decoding the same language twice.
-    assert [audio[1:] for audio in model.detected] == [
-        (0, 128_000),
-        (0, 64_000),
-        (80_000, 128_000),
-    ]
-    assert len(model.calls) == 1
-    assert options["clip_timestamps"] == [0.0, 8.0]
+    assert [segment.text for segment in segments] == ["こんにちは", "안녕"]
+    assert [segment.language for segment in segments] == [None, "ko"]
+    assert (segments[1].start_ms, segments[1].end_ms) == (4_000, 5_000)
+    # One forced call, for the mismatched slice only.
+    assert [options["language"] for options in model.forced] == ["ko"]
 
 
-def test_same_language_halves_of_a_bisected_clip_merge_back_into_one_window() -> None:
-    model = SameLanguageModel(uncertain_ms=3_000)
-    entries = [{"start": 0, "end": 64_000}]
-    transcriber = FasterWhisperTranscriber(
-        "tiny",
-        device="cpu",
-        model_factory=Factory(model),
-        audio_loader=lambda _path: RecordingSamples(64_000),
-        speech_segmenter=lambda _samples: entries,
+def test_a_low_confidence_disagreement_keeps_the_window_language_and_rereads_nothing() -> None:
+    # The slice answers en at 0.40, below the threshold: no re-read, the line stays as the
+    # window read it.
+    transcriber, model = slice_model(
+        window_language="ja",
+        by_slice={(64_000, 80_000): ("en", 0.40)},
+        segments=[raw_segment(4.0, 5.0, " こんにちは", (" こんにちは", 4.0, 4.9))],
     )
 
-    transcriber.transcribe(Path("audio.wav"))
+    segments = transcriber.transcribe(Path("audio.wav"))
 
-    _, options = model.calls[0]
-    # The 4 s clip has no pause to cut at, so the uncertain detection bisects it at 2 s;
-    # both halves detect as ko at 0.95 and merge back, so no cue edge is split at the
-    # artificial midpoint.
-    assert [audio[1:] for audio in model.detected] == [
-        (0, 64_000),
-        (0, 32_000),
-        (32_000, 64_000),
-    ]
-    assert len(model.calls) == 1
-    assert options["clip_timestamps"] == [0.0, 4.0]
+    assert [segment.text for segment in segments] == ["こんにちは"]
+    assert model.forced == []
 
 
-def test_an_uncertain_clip_shorter_than_the_split_minimum_is_decoded_as_detected() -> None:
-    model = FakeModel([], language="ko", confidence=0.5)
-    entries = [{"start": 0, "end": 32_000}]
-    transcriber = FasterWhisperTranscriber(
-        "tiny",
-        device="cpu",
-        model_factory=Factory(model),
-        audio_loader=lambda _path: RecordingSamples(32_000),
-        speech_segmenter=lambda _samples: entries,
+def test_a_run_of_one_repeated_character_is_cut_to_eight_copies() -> None:
+    from subsmith.pipeline.transcribe import _truncate_repeated_characters
+
+    assert _truncate_repeated_characters("오" * 224) == "오" * 8
+    assert _truncate_repeated_characters("오 " * 40 + "뭔데 뭔데?") == "오" * 8 + " 뭔데 뭔데?"
+    # Human repetitions stay untouched: laughter, a drawn-out vowel, an intense word.
+    assert _truncate_repeated_characters("ㅋㅋㅋ あああ Noooo!") == "ㅋㅋㅋ あああ Noooo!"
+    assert _truncate_repeated_characters("fine") == "fine"
+
+
+def test_a_degenerate_repeated_run_in_decoded_text_is_truncated() -> None:
+    segments, _ = transcribe_once(
+        [
+            raw_segment(
+                0.0,
+                2.0,
+                " " + "오" * 60 + " 뭔데?",
+                (" 오", 0.0, 1.0),
+                (" 뭔데?", 1.0, 2.0),
+            )
+        ]
     )
+    assert segments[0].text == "오" * 8 + " 뭔데?"
 
-    transcriber.transcribe(Path("audio.wav"))
 
-    _, options = model.calls[0]
-    assert options["clip_timestamps"] == [0.0, 2.0]
+def test_a_hotword_list_over_the_prompt_budget_is_trimmed_at_a_term_boundary() -> None:
+    from subsmith.pipeline.transcribe import _bounded_hotwords
+
+    class Tokenizer:
+        def encode(self, text: str) -> Any:
+            # one token per 4 characters, like a byte-level BPE on short terms
+            return SimpleNamespace(ids=[text[i : i + 4] for i in range(0, len(text), 4)])
+
+    model = SimpleNamespace(hf_tokenizer=Tokenizer())
+    # two tokens per term (5 chars -> 2 chunks) + comma/space -> roughly 3 tokens per term
+    terms = tuple(f"term{index:03d}" for index in range(150))
+    trimmed = _bounded_hotwords(model, terms)
+    assert trimmed is not None
+    kept = trimmed.split(", ")
+    assert 0 < len(kept) < len(terms)
+    assert kept == list(terms[: len(kept)])  # a prefix, cut at a term boundary
+    assert len(Tokenizer().encode(" " + trimmed).ids) <= 220
+    assert _bounded_hotwords(model, ("ONCE", "TWICE")) == "ONCE, TWICE"
+    assert _bounded_hotwords(model, ()) is None
 
 
 def test_silent_audio_yields_no_segment_and_no_decode_call() -> None:

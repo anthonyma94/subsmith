@@ -17,6 +17,7 @@ from typing import Any, Literal
 from subsmith.pipeline.glossary import NominatedTerm, NominatorError
 from subsmith.pipeline.interpretation import SpeechRun
 from subsmith.pipeline.labelling import LabellingError
+from subsmith.pipeline.localization import LineFlag
 from subsmith.pipeline.protocols import (
     PHASE_DOWNLOADING,
     PHASE_LOADING,
@@ -220,6 +221,7 @@ class FakeTranscriber:
         audio_path: Path,
         *,
         hotwords: Sequence[str] = (),
+        window_hotwords: Callable[[int, int], Sequence[str]] | None = None,
         pass_index: int = PASS_ONE,
         on_progress: ProgressCallback | None = None,
         on_phase: PhaseCallback | None = None,
@@ -289,6 +291,44 @@ class FakeNominator:
         return self.terms
 
 
+class FakeLocalizer:
+    """Answers canned flags (a flag object per id), or an error, and records each check."""
+
+    def __init__(
+        self,
+        flags: Mapping[int, Any] | Sequence[Any] | None = None,
+        *,
+        error: Exception | None = None,
+    ) -> None:
+        if isinstance(flags, Mapping):
+            self.flags = tuple(
+                value if not isinstance(value, str) else LineFlag(line_id=key, reason=value)
+                for key, value in flags.items()
+            )
+        else:
+            self.flags = tuple(flags or ())
+        self.error = error
+        self.calls: list[dict[str, object]] = []
+
+    def check(
+        self,
+        segments: Sequence[Segment],
+        *,
+        context: str = "",
+        translations: Mapping[int, str] | None = None,
+    ) -> tuple[Any, ...]:
+        self.calls.append(
+            {
+                "segments": tuple(segments),
+                "context": context,
+                "translations": dict(translations or {}),
+            }
+        )
+        if self.error is not None:
+            raise self.error
+        return self.flags
+
+
 class RecordingTranscriber:
     """Delegates to a transcriber and records every call for the slow end-to-end proof."""
 
@@ -309,6 +349,7 @@ class RecordingTranscriber:
         audio_path: Path,
         *,
         hotwords: Sequence[str] = (),
+        window_hotwords: Callable[[int, int], Sequence[str]] | None = None,
         pass_index: int = PASS_ONE,
         on_progress: ProgressCallback | None = None,
         on_phase: PhaseCallback | None = None,
@@ -323,6 +364,7 @@ class RecordingTranscriber:
         return self.inner.transcribe(
             audio_path,
             hotwords=hotwords,
+            window_hotwords=window_hotwords,
             pass_index=pass_index,
             on_progress=on_progress,
             on_phase=on_phase,
