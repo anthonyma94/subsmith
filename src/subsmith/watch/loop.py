@@ -268,7 +268,8 @@ class SubprocessJobLauncher:
 
 
 def _warn_to_stderr(message: str) -> None:
-    print(f"subsmith-cli: {message}", file=sys.stderr)
+    prefix = "" if message.startswith("subsmith-cli: ") else "subsmith-cli: "
+    print(f"{prefix}{message}", file=sys.stderr)
 
 
 def _silent(message: str) -> None:
@@ -600,6 +601,7 @@ class WatchLoop:
             self._warn(ocr_fallback_warning(plan.fallback_reason))
         server = plan.resolved == "cuda"
         device = "auto" if plan.requested == "auto" and server else plan.resolved
+        cause: str | None = None
         try:
             engine = OnnxOcrEngine.for_language(
                 key,
@@ -609,11 +611,24 @@ class WatchLoop:
                 device=device,
                 logger_severity=self._logger_severity,
             )
+            if device == "auto" and engine.provider == "cpu":
+                # An `auto` run whose CUDA session raised or registered no CUDA falls
+                # back on the CPU, and a CPU run resolves the mobile build: rebuild on
+                # the mobile recogniser so a fallback never keeps the server model or
+                # its wider crop cap.
+                cause = getattr(engine, "fallback_reason", None)
+                engine = OnnxOcrEngine.for_language(
+                    key,
+                    directory=self._paths.models,
+                    allow_download=False,
+                    server=False,
+                    device="cpu",
+                    logger_severity=self._logger_severity,
+                )
         except OcrDeviceError as error:
             raise WatchFatal(str(error)) from error
         if device == "auto" and engine.provider == "cpu" and not self._ocr_fallback_warned:
             self._ocr_fallback_warned = True
-            cause = getattr(engine, "fallback_reason", None)
             self._warn(ocr_fallback_warning(cause or "the CUDA session fell back to the CPU"))
         return engine
 

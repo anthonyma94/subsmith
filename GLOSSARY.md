@@ -1176,9 +1176,15 @@ Where: `src/subsmith/pipeline/cues.py`, `src/subsmith/pipeline/output.py`
 The size class of an on-screen model, `mobile` or `server`. The variant comes from the repo
 name and the file set comes from the role: a recogniser installs an ONNX file with its YAML
 config, a detector installs the ONNX file only. The recogniser's crop cap follows the
-variant, because a server model is dynamic to a larger input.
+variant, because a server model is dynamic to a larger input. `models install` and `models
+status` take the server variant by default when an accelerator ONNX Runtime provider or an
+NVIDIA card is present and the language has one, the mobile variant otherwise, and
+`--server` or `--mobile` overrides that; a run resolves the same way from its
+`onscreen.device` plan, and a message that names a missing server recogniser names the
+`--server` install command.
 
-Where: `models.toml`, `src/subsmith/model_lock.py`, `src/subsmith/models.py`
+Where: `models.toml`, `src/subsmith/model_lock.py`, `src/subsmith/models.py`,
+`src/subsmith/models_cli.py`
 
 ## verbosity
 

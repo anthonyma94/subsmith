@@ -492,12 +492,16 @@ def _install_missing(
         install(missing, files.directory, opener=opener, progress=progress)
         installed.extend(missing)
         missing = files.missing()
+    install_command = (
+        f"subsmith-cli models install --lang {language} --server"
+        if files.rec.variant == "server"
+        else f"subsmith-cli models install --lang {language}"
+    )
     if missing:
         names = ", ".join(spec.filename for spec in missing)
         raise ModelError(
             f"on-screen models for {language!r} are not installed in {files.directory}: "
-            f"missing {names}; run `subsmith-cli models install --lang {language}` "
-            "or allow the download"
+            f"missing {names}; run `{install_command}` or allow the download"
         )
     # A file of the right size can still be wrong bytes, and the app owns this directory, so
     # verify and replace it rather than opening a damaged model (PR-003).
@@ -514,7 +518,7 @@ def _install_missing(
         names = ", ".join(spec.filename for spec in damaged)
         raise ModelError(
             f"the pinned models in {files.directory} do not match the lock: {names}; "
-            f"run `subsmith-cli models install --lang {language}` or allow the download"
+            f"run `{install_command}` or allow the download"
         )
     return tuple(installed)
 

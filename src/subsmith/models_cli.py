@@ -15,7 +15,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from subsmith.cuda_runtime import install_cuda_runtime
+from subsmith.cuda_runtime import install_cuda_runtime, nvidia_card_present
 from subsmith.languages import REGISTRY, LanguageProfile, ProfileError
 from subsmith.model_lock import (
     Fetcher,
@@ -109,6 +109,18 @@ def _profiles(language: str | None) -> tuple[LanguageProfile, ...]:
     return tuple(profile for profile in REGISTRY.profiles.values() if profile.onscreen.recognisers)
 
 
+def _server_choice_for_machine(choice: bool | None) -> bool:
+    """The recogniser variant for an install or status when no `--server/--mobile` was given.
+
+    A machine with an NVIDIA card takes the server build even when the default CPU
+    onnxruntime package is still installed and lists no accelerator; otherwise an
+    accelerator provider is enough. The explicit flags always win.
+    """
+    if choice is not None:
+        return choice
+    return prefer_server() or nvidia_card_present()
+
+
 def _print_progress(filename: str, done: int, total: int) -> None:
     print(f"downloading {filename}: {done}/{total} bytes", file=sys.stderr)
 
@@ -181,7 +193,7 @@ def _install(arguments: argparse.Namespace, fetcher: Fetcher | None, paths: AppP
             lock = lock_path()
             print(f"lock {lock}")
 
-        server = prefer_server() if arguments.server is None else arguments.server
+        server = _server_choice_for_machine(arguments.server)
         variant = "server" if server else "mobile"
         for profile in _profiles(arguments.lang):
             if not profile.onscreen.recognisers:
@@ -218,6 +230,7 @@ def _install(arguments: argparse.Namespace, fetcher: Fetcher | None, paths: AppP
 def _status(arguments: argparse.Namespace, paths: AppPaths) -> int:
     directory = _directory(arguments.models_dir, paths)
     explicit_lock = Path(arguments.lock) if arguments.lock else None
+    server = _server_choice_for_machine(arguments.server)
     for profile in _profiles(arguments.lang):
         if not profile.onscreen.recognisers:
             print(f"{profile.tag}: no local recogniser")
@@ -226,7 +239,7 @@ def _status(arguments: argparse.Namespace, paths: AppPaths) -> int:
         for status in ocr_status(
             profile.onscreen.recognisers,
             directory=directory,
-            server=arguments.server,
+            server=server,
             lock=explicit_lock,
             verify=arguments.verify,
         ):

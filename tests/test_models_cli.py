@@ -258,6 +258,63 @@ def test_models_install_refuses_cleanly_for_missing_lock_unreachable_resolver_or
     assert "Traceback" not in captured.err
 
 
+def test_models_install_default_picks_the_server_build_on_an_nvidia_card(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """PR-007: the default install serves the server build watch auto asks for on a GPU."""
+    rows = (
+        ("ppocrv5_mobile_det", "mobile", "det", "det_mobile.onnx"),
+        ("ppocrv5_server_det", "server", "det", "det_server.onnx"),
+        ("english_mobile", "mobile", "rec", "english_mobile.onnx"),
+        ("english_mobile", "mobile", "rec-config", "english_mobile.yml"),
+        ("multilingual_server", "server", "rec", "multilingual_server.onnx"),
+        ("multilingual_server", "server", "rec-config", "multilingual_server.yml"),
+    )
+    parts = ["# a staged lock"]
+    for model, variant, role, name in rows:
+        data = payload(model, role)
+        path = tmp_path / "payload" / name
+        place(path.parent, name, data)
+        parts.append(
+            "\n[[file]]\n"
+            f'model = "{model}"\n'
+            f'variant = "{variant}"\n'
+            f'role = "{role}"\n'
+            f'filename = "{name}"\n'
+            f'sha256 = "{sha(data)}"\n'
+            f"size = {len(data)}\n"
+            f'url = "{path.as_uri()}"'
+        )
+    lock = tmp_path / "models.lock"
+    lock.write_text("\n".join(parts) + "\n", encoding="utf-8")
+    # The default CPU onnxruntime package lists no accelerator; the card is what decides.
+    monkeypatch.setattr(models_cli, "prefer_server", lambda: False)
+    monkeypatch.setattr(models_cli, "nvidia_card_present", lambda: True)
+
+    models = tmp_path / "models"
+    code = main(
+        [
+            "models",
+            "install",
+            "--lock",
+            str(lock),
+            "--lang",
+            "en",
+            "--models-dir",
+            str(models),
+        ]
+    )
+
+    captured = capsys.readouterr()
+    assert code == 0, captured.err
+    assert f"en: {models} (server)" in captured.out
+    assert sorted(path.name for path in models.iterdir()) == [
+        "det_server.onnx",
+        "multilingual_server.onnx",
+        "multilingual_server.yml",
+    ]
+
+
 def test_models_status_verifies_the_bytes_against_the_lock(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

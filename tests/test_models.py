@@ -545,12 +545,33 @@ def test_resolving_a_pair_states_each_file_it_installed_and_then_none_on_a_secon
 def test_resolving_a_pair_with_downloads_off_names_the_install_command(tmp_path: Path) -> None:
     target = tmp_path / "models"
 
-    with pytest.raises(ModelError, match=r"subsmith-cli models install --lang ko"):
+    with pytest.raises(ModelError, match=r"subsmith-cli models install --lang ko`"):
         resolve_for_pair(
             load_pair("ko", "en"), directory=target, server=False, allow_download=False
         )
 
     assert not target.exists()
+
+
+def test_a_missing_server_recogniser_names_the_server_install_command(tmp_path: Path) -> None:
+    """PR-007: a CPU-only install default cannot satisfy a GPU-requested server build."""
+    lock = catalogue(
+        tmp_path,
+        detectors=("mobile", "server"),
+        recognisers=(("english_mobile", "mobile"), ("multilingual_server", "server")),
+    )
+    pair = LanguagePair(source=REGISTRY.profile("en"), target=REGISTRY.profile("en"))
+
+    with pytest.raises(
+        ModelError, match=r"subsmith-cli models install --lang en --server` or allow"
+    ):
+        resolve_for_pair(
+            pair,
+            directory=tmp_path / "models",
+            server=True,
+            allow_download=False,
+            lock=lock,
+        )
 
 
 # --- status ---------------------------------------------------------------------------

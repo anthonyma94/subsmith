@@ -1604,6 +1604,142 @@ def test_the_watch_burned_in_ocr_refuses_explicit_cuda_without_a_card(
     assert "Traceback" not in captured.err
 
 
+def test_the_watch_burned_in_ocr_auto_rebuilds_mobile_when_the_cuda_session_falls_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR-006: a session-raise fallback in watch re-resolves the mobile build and width."""
+    root = tmp_path / "tv"
+    root.mkdir()
+    write_video(root / "show.mkv")
+    paths, settings = write_home(tmp_path, include=root, onscreen_device="auto")
+    fake_ocr = _RecordingOcr(
+        provider="cpu", fallback_reason="a CUDA session could not be opened: driver error"
+    )
+    patch_watch_device_plan(
+        monkeypatch,
+        card_present=lambda: True,
+        provision=lambda: None,
+        runtime_providers=lambda: (CPU_PROVIDER, CUDA_PROVIDER),
+    )
+    monkeypatch.setattr("subsmith.watch.loop.FfmpegFrameSource", _BurnedFrames)
+    monkeypatch.setattr("subsmith.watch.loop.OnnxOcrEngine", fake_ocr)
+    warnings: list[str] = []
+    loop = WatchLoop(
+        settings=settings,
+        include=[str(root)],
+        paths=paths,
+        source=KO,
+        targets=[EN],
+        prober=no_probe,
+        clock=FakeClock(),
+        stop_grace_s=0.01,
+        warn=warnings.append,
+        emit=lambda line: None,
+    )
+
+    code = loop.run(max_iterations=8)
+
+    assert code == 0
+    assert len(fake_ocr.calls) == 2
+    first, second = fake_ocr.calls
+    assert first["language"] == "en"
+    assert first["directory"] == paths.models
+    assert first["allow_download"] is False
+    assert first["server"] is True
+    assert first["device"] == "auto"
+    assert second["language"] == "en"
+    assert second["directory"] == paths.models
+    assert second["allow_download"] is False
+    assert second["server"] is False
+    assert second["device"] == "cpu"
+    assert warnings == [
+        "subsmith-cli: warning: no usable CUDA runtime "
+        "(a CUDA session could not be opened: driver error); "
+        "reading on-screen text on the CPU"
+    ]
+
+
+def test_the_watch_burned_in_ocr_auto_on_a_gpu_names_the_server_install_command(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR-007: auto on a card with no server recognisers exits 4 naming the --server command."""
+    root = tmp_path / "tv"
+    root.mkdir()
+    write_video(root / "show.mkv")
+    paths, settings = write_home(tmp_path, include=root, onscreen_device="auto")
+    patch_watch_device_plan(
+        monkeypatch,
+        card_present=lambda: True,
+        provision=lambda: None,
+        runtime_providers=lambda: (CPU_PROVIDER, CUDA_PROVIDER),
+    )
+    monkeypatch.setattr("subsmith.watch.loop.FfmpegFrameSource", _BurnedFrames)
+    launcher = RecordingLauncher()
+    loop = WatchLoop(
+        settings=settings,
+        include=[str(root)],
+        paths=paths,
+        source=KO,
+        targets=[EN],
+        launcher=launcher,
+        prober=no_probe,
+        clock=FakeClock(),
+        stop_grace_s=0.01,
+        warn=lambda message: None,
+        emit=lambda line: None,
+    )
+
+    code = loop.run(max_iterations=8)
+
+    captured = capsys.readouterr()
+    assert code == 4
+    assert launcher.argvs == []
+    assert "subsmith-cli models install --lang en --server" in captured.err
+    assert "subsmith-cli models install --lang en`" not in captured.err
+    assert "Traceback" not in captured.err
+
+
+def test_the_watch_auto_fallback_warning_prints_one_cli_prefix_on_stderr(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR-008: the default stderr channel prints the prefixed fallback line once."""
+    root = tmp_path / "tv"
+    root.mkdir()
+    write_video(root / "show.mkv")
+    paths, settings = write_home(tmp_path, include=root, onscreen_device="auto")
+    fake_ocr = _RecordingOcr(provider="cpu")
+    patch_watch_device_plan(
+        monkeypatch,
+        card_present=lambda: False,
+        provision=_refuses_cuda_probe,
+        runtime_providers=_refuses_cuda_probe,
+    )
+    monkeypatch.setattr("subsmith.watch.loop.FfmpegFrameSource", _BurnedFrames)
+    monkeypatch.setattr("subsmith.watch.loop.OnnxOcrEngine", fake_ocr)
+    loop = WatchLoop(
+        settings=settings,
+        include=[str(root)],
+        paths=paths,
+        source=KO,
+        targets=[EN],
+        prober=no_probe,
+        clock=FakeClock(),
+        stop_grace_s=0.01,
+        emit=lambda line: None,
+    )
+
+    code = loop.run(max_iterations=8)
+
+    captured = capsys.readouterr()
+    assert code == 0
+    assert "subsmith-cli: subsmith-cli:" not in captured.err
+    assert captured.err.count("subsmith-cli: warning:") == 1
+    assert (
+        "subsmith-cli: warning: no usable CUDA runtime (no NVIDIA card was found); "
+        "reading on-screen text on the CPU"
+    ) in captured.err
+
+
 # --- the real child command: runnable entry point, parent home, real observer defaults ----
 
 

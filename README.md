@@ -300,7 +300,7 @@ video the skip rule would skip, and `--once` reconciles one pass and exits.
 
 | command | what it does |
 |---|---|
-| `subsmith-cli models install` | Resolves the model pins in a source checkout and downloads the on-screen models for the shipped language profiles, verifying every file. `--lang <tag>` narrows it to one profile, `--whisper <name>` also fetches a speech model, and `--cuda` provisions the pinned CUDA 12 runtime (cuBLAS and cuDNN 9) for this platform; with no other selector it installs only that runtime. |
+| `subsmith-cli models install` | Resolves the model pins in a source checkout and downloads the on-screen models for the shipped language profiles, verifying every file. `--lang <tag>` narrows it to one profile, `--whisper <name>` also fetches a speech model, and `--cuda` provisions the pinned CUDA 12 runtime (cuBLAS and cuDNN 9) for this platform; with no other selector it installs only that runtime. Without `--server` or `--mobile` the variant follows the machine: an NVIDIA card or an accelerator ONNX Runtime provider installs the server recogniser where the language has one, and anything else installs the mobile build. |
 | `subsmith-cli models status` | Lists the models already installed, without downloading; `models dir` prints the model directory. |
 | `subsmith-cli languages` | Lists the shipped languages with their tags and names. Pass a language tag to filter to that one language, or `--json` for one object per language with `tag` and `name`. |
 | `subsmith-cli probe <video> --target en` | Prints a video's streams and the skip rule's verdict for each target without creating a job directory or extracting audio. |
