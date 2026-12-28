@@ -8,8 +8,9 @@ restarts the run of successes, so capacity returns one slot at a time.
 
 The work pool runs the independent per-line chains in bounded parallel and returns results
 in input order; an exception is raised as the error the serial loop would have hit first.
-The decode gate serialises the shared speech model's decodes while their gateway calls
-overlap.
+The decode gate serialises the whisper decodes a run makes beside other work, the per-line
+repair and rescue decodes and the output audit's language re-decode, while the repair and
+rescue gateway calls overlap.
 """
 
 from __future__ import annotations
@@ -181,7 +182,8 @@ def default_now() -> float:
 
 
 class DecodeGate:
-    """A lock one run holds around every decode of its shared speech model."""
+    """A lock one run holds around the decodes of its shared speech model that overlap other
+    work."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()

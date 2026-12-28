@@ -192,10 +192,15 @@ Where: `src/subsmith/pipeline/output.py`
 
 ## decode gate
 
-The one lock a run holds around every decode of its shared speech model, so the per-line
-repair, rescue and language-audit chains overlap their gateway calls while their whisper
-decodes take turns. One gate is built per run; `decode_section` takes it when a run
-supplied one, and a pure caller without a run needs no lock.
+The one lock a run holds around the whisper decodes of its shared speech model that happen
+beside other work: the candidate decode of a per-line repair chain, the listen decode of a
+per-line rescue chain and the output audit's language re-decode. The repair and rescue
+chains run in the work pool, so their gateway calls overlap other lines while those decodes
+take turns; the language re-decode is one serial loop in the head, after the repair pool
+has joined and before the on-screen read starts, so it makes no gateway call and its decodes
+overlap nothing. The two recognition passes are not gated. One gate is built per run;
+`decode_section` takes it when a run supplied one, and a pure caller without a run needs
+no lock.
 
 Where: `src/subsmith/pipeline/concurrency.py` (`DecodeGate`, `decode_section`)
 
