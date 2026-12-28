@@ -938,6 +938,7 @@ class WatchLoop:
             target_lang=str(missing[0].tag),
             model=self._settings.transcribe.model,
             device=self._settings.transcribe.device,
+            onscreen_device=self._settings.onscreen.device,
         )
         try:
             job_dir.mkdir(parents=True, exist_ok=True)

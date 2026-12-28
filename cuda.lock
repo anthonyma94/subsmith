@@ -35,3 +35,104 @@ filename = "nvidia_cudnn_cu12-9.29.0.40-py3-none-win_amd64.whl"
 sha256 = "69e3b98a4307d9981cdb9503e252a9c7d1d760ded838b5728db98b714ba97088"
 size = 698319054
 url = "https://files.pythonhosted.org/packages/3e/fe/ed733d2337cdde5af83f6520778c90d5fe6bd5e5cbca16e368e8392ae5f8/nvidia_cudnn_cu12-9.29.0.40-py3-none-win_amd64.whl"
+
+# The CUDA 12 helper wheels ONNX Runtime's CUDA provider also needs beside cuBLAS
+# and cuDNN 9, and the verified onnxruntime-gpu wheel for the on-screen reader. They are
+# fetched only by a GPU on-screen run, into the same <data>/runtime/cuda12/<platform>
+# directory, and verified by this file before use.
+
+[[ocr-wheel]]
+package = "nvidia-cuda-runtime-cu12"
+platform = "linux-x86_64"
+filename = "nvidia_cuda_runtime_cu12-12.9.79-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
+sha256 = "25bba2dfb01d48a9b59ca474a1ac43c6ebf7011f1b0b8cc44f54eb6ac48a96c3"
+size = 3493179
+url = "https://files.pythonhosted.org/packages/bc/46/a92db19b8309581092a3add7e6fceb4c301a3fd233969856a8cbf042cd3c/nvidia_cuda_runtime_cu12-12.9.79-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
+
+[[ocr-wheel]]
+package = "nvidia-curand-cu12"
+platform = "linux-x86_64"
+filename = "nvidia_curand_cu12-10.3.10.19-py3-none-manylinux_2_27_x86_64.whl"
+sha256 = "49b274db4780d421bd2ccd362e1415c13887c53c214f0d4b761752b8f9f6aa1e"
+size = 68295626
+url = "https://files.pythonhosted.org/packages/31/44/193a0e171750ca9f8320626e8a1f2381e4077a65e69e2fb9708bd479e34a/nvidia_curand_cu12-10.3.10.19-py3-none-manylinux_2_27_x86_64.whl"
+
+[[ocr-wheel]]
+package = "nvidia-cufft-cu12"
+platform = "linux-x86_64"
+filename = "nvidia_cufft_cu12-11.4.1.4-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
+sha256 = "c67884f2a7d276b4b80eb56a79322a95df592ae5e765cf1243693365ccab4e28"
+size = 200877592
+url = "https://files.pythonhosted.org/packages/95/f4/61e6996dd20481ee834f57a8e9dca28b1869366a135e0d42e2aa8493bdd4/nvidia_cufft_cu12-11.4.1.4-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
+
+[[ocr-wheel]]
+package = "nvidia-cuda-nvrtc-cu12"
+platform = "linux-x86_64"
+filename = "nvidia_cuda_nvrtc_cu12-12.9.86-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl"
+sha256 = "210cf05005a447e29214e9ce50851e83fc5f4358df8b453155d5e1918094dcb4"
+size = 89568129
+url = "https://files.pythonhosted.org/packages/b8/85/e4af82cc9202023862090bfca4ea827d533329e925c758f0cde964cb54b7/nvidia_cuda_nvrtc_cu12-12.9.86-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl"
+
+[[ocr-wheel]]
+package = "nvidia-nvjitlink-cu12"
+platform = "linux-x86_64"
+filename = "nvidia_nvjitlink_cu12-12.9.86-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl"
+sha256 = "e3f1171dbdc83c5932a45f0f4c99180a70de9bd2718c1ab77d14104f6d7147f9"
+size = 39748338
+url = "https://files.pythonhosted.org/packages/46/0c/c75bbfb967457a0b7670b8ad267bfc4fffdf341c074e0a80db06c24ccfd4/nvidia_nvjitlink_cu12-12.9.86-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl"
+
+[[onnx-runtime]]
+package = "onnxruntime-gpu"
+platform = "linux-x86_64"
+filename = "onnxruntime_gpu-1.26.0-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl"
+sha256 = "9e6e4fb1ec9ae1cf456534d9115f106ab2a1ae96fa513b4ed0f4795302b4a2c6"
+size = 276978254
+url = "https://files.pythonhosted.org/packages/fd/c8/aa2dc0e79bba577f37d5448bcb32fea79977e07506684d8138c19a0f1077/onnxruntime_gpu-1.26.0-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl"
+
+[[ocr-wheel]]
+package = "nvidia-cuda-runtime-cu12"
+platform = "windows-x86_64"
+filename = "nvidia_cuda_runtime_cu12-12.9.79-py3-none-win_amd64.whl"
+sha256 = "8e018af8fa02363876860388bd10ccb89eb9ab8fb0aa749aaf58430a9f7c4891"
+size = 3591604
+url = "https://files.pythonhosted.org/packages/59/df/e7c3a360be4f7b93cee39271b792669baeb3846c58a4df6dfcf187a7ffab/nvidia_cuda_runtime_cu12-12.9.79-py3-none-win_amd64.whl"
+
+[[ocr-wheel]]
+package = "nvidia-curand-cu12"
+platform = "windows-x86_64"
+filename = "nvidia_curand_cu12-10.3.10.19-py3-none-win_amd64.whl"
+sha256 = "e8129e6ac40dc123bd948e33d3e11b4aa617d87a583fa2f21b3210e90c743cde"
+size = 68774847
+url = "https://files.pythonhosted.org/packages/e5/98/1bd66fd09cbe1a5920cb36ba87029d511db7cca93979e635fd431ad3b6c0/nvidia_curand_cu12-10.3.10.19-py3-none-win_amd64.whl"
+
+[[ocr-wheel]]
+package = "nvidia-cufft-cu12"
+platform = "windows-x86_64"
+filename = "nvidia_cufft_cu12-11.4.1.4-py3-none-win_amd64.whl"
+sha256 = "8e5bfaac795e93f80611f807d42844e8e27e340e0cde270dcb6c65386d795b80"
+size = 200067309
+url = "https://files.pythonhosted.org/packages/20/ee/29955203338515b940bd4f60ffdbc073428f25ef9bfbce44c9a066aedc5c/nvidia_cufft_cu12-11.4.1.4-py3-none-win_amd64.whl"
+
+[[ocr-wheel]]
+package = "nvidia-cuda-nvrtc-cu12"
+platform = "windows-x86_64"
+filename = "nvidia_cuda_nvrtc_cu12-12.9.86-py3-none-win_amd64.whl"
+sha256 = "72972ebdcf504d69462d3bcd67e7b81edd25d0fb85a2c46d3ea3517666636349"
+size = 76408187
+url = "https://files.pythonhosted.org/packages/52/de/823919be3b9d0ccbf1f784035423c5f18f4267fb0123558d58b813c6ec86/nvidia_cuda_nvrtc_cu12-12.9.86-py3-none-win_amd64.whl"
+
+[[ocr-wheel]]
+package = "nvidia-nvjitlink-cu12"
+platform = "windows-x86_64"
+filename = "nvidia_nvjitlink_cu12-12.9.86-py3-none-win_amd64.whl"
+sha256 = "cc6fcec260ca843c10e34c936921a1c426b351753587fdd638e8cff7b16bb9db"
+size = 35584936
+url = "https://files.pythonhosted.org/packages/dd/7e/2eecb277d8a98184d881fb98a738363fd4f14577a4d2d7f8264266e82623/nvidia_nvjitlink_cu12-12.9.86-py3-none-win_amd64.whl"
+
+[[onnx-runtime]]
+package = "onnxruntime-gpu"
+platform = "windows-x86_64"
+filename = "onnxruntime_gpu-1.26.0-cp314-cp314-win_amd64.whl"
+sha256 = "3e592439b0183d303c2374517b5b392599a3d50b2dc9de949b9b15731ac921c9"
+size = 229142768
+url = "https://files.pythonhosted.org/packages/41/e7/923298431e669567d7ccc2a4c898b6534a47641a051569fd97165fe6d9b8/onnxruntime_gpu-1.26.0-cp314-cp314-win_amd64.whl"

@@ -244,7 +244,7 @@ stage events carry `stage`, `stage_id`, `pass`, `caption`, `phase`, `step`, `tot
 invocation; `--quiet` drops that line, and `--json` emits a `finished` event with
 `elapsed_ms` on stdout while the human line goes to stderr.
 
-### GPU transcription
+### GPU transcription and on-screen text
 
 `transcribe.device` decides whether a run fetches the CUDA runtime. With `device = "auto"`
 (the default), a run downloads the pinned cuBLAS and cuDNN 9 wheels from PyPI on first use
@@ -256,6 +256,22 @@ card, and refuses when the libraries cannot be provided. `device = "cpu"` never 
 the runtime, and a machine that already carries the libraries needs no download. The
 libraries are NVIDIA's, fetched from PyPI, and are bundled in neither the archives nor the
 container images; `subsmith-cli models install --cuda` provisions them ahead of time.
+
+`onscreen.device` applies the same three values to on-screen text reading, and defaults to
+`auto`. On a machine with an NVIDIA card, `auto` provisions the same CUDA 12 runtime plus
+the pinned CUDA 12 helper wheels ONNX Runtime needs and the verified `onnxruntime-gpu`
+wheel, preloads the libraries before either OCR session opens, and reads on the GPU when
+ONNX Runtime lists the CUDA provider; when the card is absent, provisioning fails, or a
+CUDA session falls back to CPU, the stage reads on the CPU and prints one warning naming
+the cause. `cpu` opens the CPU provider only and fetches no CUDA library and no GPU package,
+also on a machine with a card. An explicit `cuda` with no usable CUDA refuses before a frame
+is read, naming the missing library or driver, and writes no deliverable. Every fetched
+wheel is pinned by size and sha256 in `cuda.lock`; the GPU `onnxruntime` package is
+extracted under `<data>/runtime/onnxruntime-gpu/<platform>` and placed ahead of the installed
+CPU package on the import path for that run only, so a CPU install carries no GPU package
+and a second run downloads nothing. A GPU on-screen run picks the server-sized recogniser
+where the source language profile names one and the mobile build otherwise; a CPU or
+fallback run always uses mobile.
 
 Flags that change one run:
 

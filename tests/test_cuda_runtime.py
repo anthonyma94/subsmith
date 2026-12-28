@@ -8,6 +8,7 @@ without a card, explicit cuda, libraries already present and system libraries pr
 
 import hashlib
 import io
+import sys
 import zipfile
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -19,17 +20,28 @@ import subsmith.cli.run as cli_run
 from subsmith import cuda_runtime
 from subsmith.cli import main
 from subsmith.cuda_runtime import (
+    OCR_LIBRARY_PACKAGES,
+    ONNX_GPU_PACKAGE,
     PLATFORMS,
     WHEEL_PACKAGES,
     CudaError,
     cuda_lock_path,
     install_cuda_runtime,
+    install_ocr_libraries,
+    install_onnx_gpu_runtime,
     libraries_present,
     load_cuda_lock,
+    load_ocr_wheels,
+    load_onnx_gpu_wheels,
+    ocr_platform_libraries,
+    ocr_wheels_for_platform,
+    onnx_gpu_directory,
+    onnx_wheel_for,
     platform_key,
     platform_libraries,
     preload_runtime,
     prepare_cuda_runtime,
+    provision_ocr_runtime,
     runtime_directory,
     wheels_for_platform,
 )
@@ -57,6 +69,16 @@ MEMBER_DIRECTORIES = {
     (LINUX, CUDNN): "nvidia/cudnn/lib",
     (WINDOWS, CUBLAS): "nvidia/cublas/bin",
     (WINDOWS, CUDNN): "nvidia/cudnn/bin",
+    (LINUX, "nvidia-cuda-runtime-cu12"): "nvidia/cuda_runtime/lib",
+    (WINDOWS, "nvidia-cuda-runtime-cu12"): "nvidia/cuda_runtime/bin",
+    (LINUX, "nvidia-curand-cu12"): "nvidia/curand/lib",
+    (WINDOWS, "nvidia-curand-cu12"): "nvidia/curand/bin",
+    (LINUX, "nvidia-cufft-cu12"): "nvidia/cufft/lib",
+    (WINDOWS, "nvidia-cufft-cu12"): "nvidia/cufft/bin",
+    (LINUX, "nvidia-cuda-nvrtc-cu12"): "nvidia/cuda_nvrtc/lib",
+    (WINDOWS, "nvidia-cuda-nvrtc-cu12"): "nvidia/cuda_nvrtc/bin",
+    (LINUX, "nvidia-nvjitlink-cu12"): "nvidia/nvjitlink/lib",
+    (WINDOWS, "nvidia-nvjitlink-cu12"): "nvidia/nvjitlink/bin",
 }
 EXTRA_LIBRARIES = {LINUX: "libnvblas.so.12", WINDOWS: "nvblas64_12.dll"}
 
@@ -632,6 +654,256 @@ def test_a_provisioning_failure_names_the_missing_library_and_keeps_cpu_going(
             opener=opener,
         )
     assert not libraries_present(runtime_directory(paths.data, LINUX), LINUX)
+
+
+# --- the GPU on-screen runtime: pins, verified fetch and the shared preload ------------
+
+
+def onnx_wheel_payload() -> bytes:
+    """A tiny wheel carrying the onnxruntime package the installer looks for."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("onnxruntime/__init__.py", b"# gpu build for the test\n")
+        archive.writestr("onnxruntime/capi/onnxruntime_pybind11_state.so", b"bindings")
+        archive.writestr("onnxruntime_gpu-1.26.0.dist-info/METADATA", b"Name: onnxruntime-gpu\n")
+    return buffer.getvalue()
+
+
+def wheel_name(package: str) -> str:
+    return f"{package.replace('-', '_')}-staged-py3-none.whl"
+
+
+def write_gpu_staged_lock(
+    directory: Path, platform_name: str
+) -> tuple[Path, dict[str, bytes], dict[str, str]]:
+    """A staged lock with the CUDA 12 wheels, the OCR helper wheels and the GPU ORT wheel."""
+    payloads: dict[str, bytes] = {}
+    for package in (*WHEEL_PACKAGES, *OCR_LIBRARY_PACKAGES):
+        payloads[package] = wheel_payload(platform_name, package)
+    payloads[ONNX_GPU_PACKAGE] = onnx_wheel_payload()
+    rows: list[str] = []
+    urls: dict[str, str] = {}
+    tables = (
+        ("wheel", WHEEL_PACKAGES),
+        ("ocr-wheel", OCR_LIBRARY_PACKAGES),
+        ("onnx-runtime", (ONNX_GPU_PACKAGE,)),
+    )
+    for table, packages in tables:
+        for package in packages:
+            wheel = payloads[package]
+            filename = wheel_name(package)
+            url = f"https://example.test/{filename}"
+            urls[package] = url
+            rows.append(
+                f"[[{table}]]\n"
+                f'package = "{package}"\n'
+                f'platform = "{platform_name}"\n'
+                f'filename = "{filename}"\n'
+                f'sha256 = "{sha256(wheel)}"\n'
+                f"size = {len(wheel)}\n"
+                f'url = "{url}"\n\n'
+            )
+    lock = directory / f"{platform_name}-gpu.lock"
+    lock.write_text("# staged GPU runtime lock\n" + "".join(rows), encoding="utf-8")
+    return lock, payloads, urls
+
+
+def test_cuda_lock_pins_the_ocr_helper_wheels_and_the_gpu_onnx_runtime() -> None:
+    """OGC29.5 / OGC29.7: every file the GPU OCR path fetches is pinned by size and sha256."""
+    lock = ROOT / "cuda.lock"
+    ocr_rows = load_ocr_wheels(lock)
+    onnx_rows = load_onnx_gpu_wheels(lock)
+
+    assert {row.package for row in ocr_rows} == set(OCR_LIBRARY_PACKAGES)
+    assert {(row.platform, row.package) for row in ocr_rows} == {
+        (platform_name, package) for platform_name in PLATFORMS for package in OCR_LIBRARY_PACKAGES
+    }
+    assert len(ocr_wheels_for_platform(ocr_rows, LINUX)) == len(OCR_LIBRARY_PACKAGES)
+    for row in ocr_rows:
+        assert row.filename.startswith(row.package.replace("-", "_"))
+        assert row.filename.endswith(".whl")
+        assert row.url.startswith("https://files.pythonhosted.org/")
+        assert len(row.sha256) == 64
+        assert row.size > 0
+
+    assert {(row.platform, row.package) for row in onnx_rows} == {
+        (platform_name, ONNX_GPU_PACKAGE) for platform_name in PLATFORMS
+    }
+    for row in onnx_rows:
+        assert row.filename.startswith("onnxruntime_gpu-")
+        assert "cp314" in row.filename
+        assert row.url.startswith("https://files.pythonhosted.org/")
+        assert len(row.sha256) == 64
+        assert row.size > 0
+    assert onnx_wheel_for(onnx_rows, LINUX) == next(
+        row for row in onnx_rows if row.platform == LINUX
+    )
+
+
+def test_a_wrong_onnx_gpu_wheel_download_is_refused_leaving_nothing_in_place(
+    tmp_path: Path,
+) -> None:
+    lock, payloads, _urls = write_gpu_staged_lock(tmp_path, LINUX)
+    data = tmp_path / "data"
+
+    with pytest.raises(CudaError, match="is not the pinned"):
+        install_onnx_gpu_runtime(
+            data,
+            platform_name=LINUX,
+            lock=lock,
+            opener=FakeWheels({ONNX_GPU_PACKAGE: payloads[ONNX_GPU_PACKAGE]}, broken=True),
+        )
+
+    directory = onnx_gpu_directory(data, LINUX)
+    assert list(directory.iterdir()) == []
+    assert not (directory / "site").exists()
+
+
+def test_a_wrong_ocr_helper_wheel_download_is_refused_leaving_nothing_in_place(
+    tmp_path: Path,
+) -> None:
+    lock, payloads, _urls = write_gpu_staged_lock(tmp_path, LINUX)
+    data = tmp_path / "data"
+
+    with pytest.raises(CudaError, match="is not the pinned"):
+        install_ocr_libraries(
+            data,
+            platform_name=LINUX,
+            lock=lock,
+            opener=FakeWheels(payloads, broken=True),
+        )
+
+    directory = runtime_directory(data, LINUX)
+    assert list(directory.iterdir()) == []
+
+
+def test_a_right_size_wrong_hash_onnx_gpu_wheel_is_refused_and_left_untouched(
+    tmp_path: Path,
+) -> None:
+    lock, payloads, _urls = write_gpu_staged_lock(tmp_path, LINUX)
+    data = tmp_path / "data"
+    wheel = onnx_wheel_for(load_onnx_gpu_wheels(lock), LINUX)
+    directory = onnx_gpu_directory(data, LINUX)
+    directory.mkdir(parents=True)
+    target = directory / wheel.filename
+    target.write_bytes(b"x" * len(payloads[ONNX_GPU_PACKAGE]))
+
+    with pytest.raises(CudaError, match="does not match the pinned"):
+        install_onnx_gpu_runtime(data, platform_name=LINUX, lock=lock, opener=RefusingDownload())
+    assert target.read_bytes() == b"x" * len(payloads[ONNX_GPU_PACKAGE])
+    assert not (directory / "site").exists()
+
+
+def test_ocr_helper_wheels_verify_extract_and_a_second_run_downloads_nothing(
+    tmp_path: Path,
+) -> None:
+    lock, payloads, urls = write_gpu_staged_lock(tmp_path, LINUX)
+    data = tmp_path / "data"
+    opener = FakeWheels(payloads)
+
+    installation = install_ocr_libraries(data, platform_name=LINUX, lock=lock, opener=opener)
+
+    directory = runtime_directory(data, LINUX)
+    assert sorted(opener.calls) == sorted(urls[p] for p in OCR_LIBRARY_PACKAGES)
+    assert installation.installed_wheels == tuple(wheel_name(p) for p in OCR_LIBRARY_PACKAGES)
+    for package in OCR_LIBRARY_PACKAGES:
+        for name in platform_libraries(LINUX, package):
+            assert (directory / name).read_bytes() == library_bytes(package, name)
+    assert libraries_present(directory, LINUX, packages=OCR_LIBRARY_PACKAGES)
+
+    second = install_ocr_libraries(data, platform_name=LINUX, lock=lock, opener=RefusingDownload())
+    assert second.installed_wheels == ()
+    assert second.installed_libraries == ()
+
+    missing = "libcurand.so.10"
+    (directory / missing).unlink()
+    restored = install_ocr_libraries(
+        data, platform_name=LINUX, lock=lock, opener=RefusingDownload()
+    )
+    assert missing in restored.installed_libraries
+    assert restored.installed_wheels == ()
+    assert (directory / missing).read_bytes() == library_bytes("nvidia-curand-cu12", missing)
+
+
+def test_provisioning_the_gpu_ocr_runtime_preloads_shares_the_runtime_and_downloads_once(
+    tmp_path: Path,
+) -> None:
+    """OGC29.5: one shared CUDA 12 runtime, preload before use, a second run fetches nothing."""
+    lock, payloads, urls = write_gpu_staged_lock(tmp_path, LINUX)
+    paths = app_paths(home=str(tmp_path / "home"))
+    opener = FakeWheels(payloads)
+    events: list[str] = []
+
+    def load(path: Path) -> None:
+        events.append(f"load:{path.name}")
+
+    def activate(site: Path) -> None:
+        events.append(f"activate:{site.name}")
+
+    provision = provision_ocr_runtime(
+        paths,
+        platform_name=LINUX,
+        lock=lock,
+        opener=opener,
+        loader=load,
+        system_present=lambda: False,
+        activate=activate,
+    )
+
+    expected_urls = [urls[p] for p in (*WHEEL_PACKAGES, *OCR_LIBRARY_PACKAGES, ONNX_GPU_PACKAGE)]
+    assert sorted(opener.calls) == sorted(expected_urls)
+    expected_libraries = list(platform_libraries(LINUX)) + list(ocr_platform_libraries(LINUX))
+    assert [event.removeprefix("load:") for event in events[:-1]] == expected_libraries
+    assert events[-1].startswith("activate:")
+    assert provision.libraries == tuple(expected_libraries)
+    assert provision.base.directory == provision.directory
+    assert provision.base.provided is True
+    assert provision.onnx_installation.installed is True
+    assert (provision.site / "onnxruntime" / "__init__.py").is_file()
+    assert provision.site == onnx_gpu_directory(paths.data, LINUX) / "site"
+    runtime = runtime_directory(paths.data, LINUX)
+    for package in OCR_LIBRARY_PACKAGES:
+        for name in platform_libraries(LINUX, package):
+            assert (runtime / name).is_file()
+
+    second_events: list[str] = []
+    second = provision_ocr_runtime(
+        paths,
+        platform_name=LINUX,
+        lock=lock,
+        opener=RefusingDownload(),
+        loader=lambda path: second_events.append(f"load:{path.name}"),
+        system_present=lambda: False,
+        activate=lambda site: second_events.append(f"activate:{site.name}"),
+    )
+    assert second.base.provided is False
+    assert second.ocr_installation.installed_wheels == ()
+    assert second.onnx_installation.installed is False
+    assert second_events[-1].startswith("activate:")
+    assert "load:libcublas.so.12" in second_events
+    assert "load:libcurand.so.10" in second_events
+
+
+def test_activate_puts_the_gpu_site_first_and_drops_an_already_imported_cpu_onnxruntime(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The verified GPU package wins the import for this run without touching site-packages."""
+    from types import ModuleType
+
+    site = tmp_path / "site"
+    (site / "onnxruntime").mkdir(parents=True)
+    (site / "onnxruntime" / "__init__.py").write_text("GPU = True\n", encoding="utf-8")
+    cpu = ModuleType("onnxruntime")
+    cpu.__file__ = "/elsewhere/site-packages/onnxruntime/__init__.py"
+    monkeypatch.setitem(sys.modules, "onnxruntime", cpu)
+    monkeypatch.setitem(sys.modules, "onnxruntime.capi", ModuleType("onnxruntime.capi"))
+    monkeypatch.setattr(sys, "path", ["/elsewhere", *sys.path])
+
+    cuda_runtime.activate_onnx_gpu(site)
+
+    assert sys.path[0] == str(site.resolve())
+    assert "onnxruntime" not in sys.modules
+    assert "onnxruntime.capi" not in sys.modules
 
 
 # --- CLI wiring ------------------------------------------------------------------------

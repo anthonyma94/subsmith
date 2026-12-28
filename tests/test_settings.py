@@ -283,6 +283,26 @@ def test_a_missing_or_blank_translate_base_url_exits_two_naming_the_key_and_line
         assert ":2:" in err
 
 
+def test_onscreen_device_defaults_to_auto_accepts_the_three_values_and_refuses_others(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """OGC29.1: [onscreen] device is auto by default, takes auto/cpu/cuda, refuses the rest."""
+    valid = '[translate]\nbase_url = "https://x.test/v1"\nmodel = "m"\n'
+    home = tmp_path / "home"
+    path = write_settings(home, valid)
+    assert load_settings(path).onscreen.device == "auto"
+    for value in ("auto", "cpu", "cuda"):
+        path = write_settings(home, valid + f'\n[onscreen]\ndevice = "{value}"\n')
+        assert load_settings(path).onscreen.device == value
+
+    write_settings(home, valid + '\n[onscreen]\ndevice = "tpu"\n')
+    code, _, err = run_cli(["--home", str(home), "settings", "check"], capsys)
+
+    assert code == 2
+    for word in ("onscreen.device", "auto", "cpu", "cuda", ":6:"):
+        assert word in err
+
+
 def test_an_unset_reference_names_its_key_and_line_and_keeps_other_errors(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

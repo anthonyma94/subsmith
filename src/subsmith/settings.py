@@ -94,6 +94,7 @@ offset_ms = 0
 
 [onscreen]
 engine = "local"
+device = "auto"
 sample_fps = 1
 
 [output]
@@ -167,6 +168,7 @@ class OnscreenLlmSettings(_Strict):
 
 class OnscreenSettings(_Strict):
     engine: EngineName = EngineName.LOCAL
+    device: Literal["auto", "cpu", "cuda"] = "auto"
     sample_fps: float = Field(default=1, gt=0, le=5)
     llm: OnscreenLlmSettings | None = None
 

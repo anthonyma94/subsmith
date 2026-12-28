@@ -16,7 +16,14 @@ import numpy as np
 import pytest
 from numpy.typing import NDArray
 
-from subsmith.models import ModelError, ModelFiles, ensure_ocr
+from subsmith.cuda_runtime import CudaError
+from subsmith.languages import REGISTRY
+from subsmith.models import ModelError, ModelFiles, ensure_ocr, ocr_files
+from subsmith.onscreen.device import (
+    OcrDeviceError,
+    ocr_fallback_warning,
+    plan_ocr_device,
+)
 from subsmith.onscreen.onnx_engine import (
     CPU_PROVIDER,
     CUDA_PROVIDER,
@@ -25,6 +32,7 @@ from subsmith.onscreen.onnx_engine import (
     set_logger_severity,
 )
 from subsmith.onscreen.types import Frame
+from subsmith.paths import app_paths
 from tests.onscreen.fixtures import FIXTURES, load_ppm
 
 # --- helpers --------------------------------------------------------------------------
@@ -57,15 +65,18 @@ CONFIG = "PostProcess:\n  name: CTCLabelDecode\n  character_dict:\n  - 구\n  - 
 def engine_with(
     tmp_path: Path,
     *,
+    device: str = "auto",
     available_providers: Sequence[str] = (CPU_PROVIDER,),
     fail_cuda: bool = False,
     registered: Mapping[str, Sequence[str]] | None = None,
+    requests: list[Sequence[str]] | None = None,
 ) -> OnnxOcrEngine:
     """An engine whose sessions are fakes; only the provider decision is under test.
 
     `registered` names the providers a session reports after loading, keyed by file name;
     a session not named there registered exactly what it was asked for, as ONNX Runtime
-    does when the requested provider loads.
+    does when the requested provider loads. `requests` records the provider list handed to
+    every session the engine opened.
     """
     det = tmp_path / "det.onnx"
     rec = tmp_path / "rec.onnx"
@@ -76,6 +87,8 @@ def engine_with(
     registry = dict(registered or {})
 
     def factory(path: Path, providers: Sequence[str]) -> InferenceSession:
+        if requests is not None:
+            requests.append(tuple(providers))
         if fail_cuda and CUDA_PROVIDER in providers:
             raise RuntimeError("CUDA execution provider is not loadable")
         return ZeroDetSession(registry.get(path.name, providers))
@@ -84,6 +97,7 @@ def engine_with(
         det,
         rec,
         config,
+        device=device,
         available_providers=available_providers,
         session_factory=factory,
     )
@@ -172,6 +186,269 @@ def test_a_frame_with_no_text_returns_no_fragments_through_the_engine(tmp_path: 
     engine = engine_with(tmp_path)
 
     assert engine.read(blank_frame()) == ()
+
+
+# --- the on-screen device rule: provider matrix, fallback and refusal ------------------
+
+
+def test_auto_opens_both_sessions_with_cuda_registered_and_reports_cuda(tmp_path: Path) -> None:
+    """OGC29.2: auto on a CUDA-capable runtime opens both sessions with CUDA registered."""
+    requests: list[Sequence[str]] = []
+    engine = engine_with(
+        tmp_path,
+        device="auto",
+        available_providers=(CPU_PROVIDER, CUDA_PROVIDER),
+        requests=requests,
+    )
+
+    assert engine.provider == "cuda"
+    assert engine.fallback_reason is None
+    assert requests == [
+        (CUDA_PROVIDER, CPU_PROVIDER),
+        (CUDA_PROVIDER, CPU_PROVIDER),
+    ]
+
+
+def test_cpu_opens_the_cpu_provider_only_even_when_cuda_is_listed(tmp_path: Path) -> None:
+    """OGC29.3: the cpu setting opens the CPU provider only on a GPU-capable runtime."""
+    requests: list[Sequence[str]] = []
+    engine = engine_with(
+        tmp_path,
+        device="cpu",
+        available_providers=(CPU_PROVIDER, CUDA_PROVIDER),
+        requests=requests,
+    )
+
+    assert engine.provider == "cpu"
+    assert engine.fallback_reason is None
+    assert requests == [(CPU_PROVIDER,), (CPU_PROVIDER,)]
+
+
+def test_auto_falls_back_to_cpu_when_a_cuda_session_raises_and_records_the_cause(
+    tmp_path: Path,
+) -> None:
+    """OGC29.2: a CUDA session that raises leaves the run on the CPU with the cause kept."""
+    requests: list[Sequence[str]] = []
+    engine = engine_with(
+        tmp_path,
+        device="auto",
+        available_providers=(CPU_PROVIDER, CUDA_PROVIDER),
+        fail_cuda=True,
+        requests=requests,
+    )
+
+    assert engine.provider == "cpu"
+    assert engine.fallback_reason is not None
+    assert "CUDA execution provider is not loadable" in engine.fallback_reason
+    assert requests == [
+        (CUDA_PROVIDER, CPU_PROVIDER),
+        (CPU_PROVIDER,),
+        (CPU_PROVIDER,),
+    ]
+
+
+def test_auto_falls_back_to_cpu_when_cuda_does_not_register_and_names_the_cause(
+    tmp_path: Path,
+) -> None:
+    engine = engine_with(
+        tmp_path,
+        device="auto",
+        available_providers=(CPU_PROVIDER, CUDA_PROVIDER),
+        registered={"det.onnx": (CPU_PROVIDER,), "rec.onnx": (CPU_PROVIDER,)},
+    )
+
+    assert engine.provider == "cpu"
+    assert engine.fallback_reason is not None
+    assert "did not register on both on-screen sessions" in engine.fallback_reason
+
+
+def test_explicit_cuda_refuses_a_runtime_that_lists_no_cuda_provider(tmp_path: Path) -> None:
+    """OGC29.4: an explicit cuda request refuses rather than silently falling back."""
+    requests: list[Sequence[str]] = []
+    with pytest.raises(OcrDeviceError, match="no CUDA provider"):
+        engine_with(
+            tmp_path,
+            device="cuda",
+            available_providers=(CPU_PROVIDER,),
+            requests=requests,
+        )
+    assert requests == []
+
+
+def test_explicit_cuda_refuses_a_raising_session_naming_the_driver(tmp_path: Path) -> None:
+    with pytest.raises(OcrDeviceError, match="NVIDIA driver"):
+        engine_with(
+            tmp_path,
+            device="cuda",
+            available_providers=(CPU_PROVIDER, CUDA_PROVIDER),
+            fail_cuda=True,
+        )
+
+
+def test_explicit_cuda_refuses_sessions_that_register_no_cuda_naming_the_driver(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(OcrDeviceError, match="NVIDIA driver"):
+        engine_with(
+            tmp_path,
+            device="cuda",
+            available_providers=(CPU_PROVIDER, CUDA_PROVIDER),
+            registered={"rec.onnx": (CPU_PROVIDER,)},
+        )
+
+
+def test_gpu_recogniser_build_is_server_where_the_profile_names_one_and_mobile_otherwise(
+    tmp_path: Path,
+) -> None:
+    """OGC29.6: a GPU run takes the server build where the profile names one, else mobile."""
+    english = ocr_files(REGISTRY.profile("en").onscreen.recognisers, tmp_path, server=True)
+    english_cpu = ocr_files(REGISTRY.profile("en").onscreen.recognisers, tmp_path, server=False)
+    korean = ocr_files(REGISTRY.profile("ko").onscreen.recognisers, tmp_path, server=True)
+
+    assert english.rec.variant == "server"
+    assert english_cpu.rec.variant == "mobile"
+    assert korean.rec.variant == "mobile"
+
+
+# --- the device planner: card, provisioning and provider triggers ---------------------
+
+
+def test_auto_plans_cuda_after_provisioning_when_the_card_and_provider_are_present(
+    tmp_path: Path,
+) -> None:
+    calls: list[str] = []
+    plan = plan_ocr_device(
+        "auto",
+        app_paths(home=str(tmp_path / "home")),
+        card_present=lambda: True,
+        provision=lambda: calls.append("provision"),
+        runtime_providers=lambda: (CPU_PROVIDER, CUDA_PROVIDER),
+    )
+
+    assert plan.requested == "auto"
+    assert plan.resolved == "cuda"
+    assert plan.provisioned is True
+    assert plan.fallback_reason is None
+    assert calls == ["provision"]
+
+
+def test_auto_without_a_card_plans_cpu_without_provisioning_and_names_the_cause(
+    tmp_path: Path,
+) -> None:
+    def refuses() -> bool:
+        raise AssertionError("no card must skip provisioning and the provider probe")
+
+    plan = plan_ocr_device(
+        "auto",
+        app_paths(home=str(tmp_path / "home")),
+        card_present=lambda: False,
+        provision=refuses,
+        runtime_providers=refuses,  # type: ignore[arg-type]
+    )
+
+    assert plan.resolved == "cpu"
+    assert plan.provisioned is False
+    assert plan.fallback_reason is not None
+    assert "no NVIDIA card was found" in plan.fallback_reason
+    assert "no NVIDIA card was found" in ocr_fallback_warning(plan.fallback_reason)
+
+
+def test_auto_provisioning_failure_plans_cpu_naming_the_missing_library(tmp_path: Path) -> None:
+    def failing() -> None:
+        raise CudaError("cannot provide libcublas.so.12: network unreachable")
+
+    plan = plan_ocr_device(
+        "auto",
+        app_paths(home=str(tmp_path / "home")),
+        card_present=lambda: True,
+        provision=failing,
+        runtime_providers=lambda: (CPU_PROVIDER, CUDA_PROVIDER),
+    )
+
+    assert plan.resolved == "cpu"
+    assert plan.fallback_reason is not None
+    assert "libcublas.so.12" in plan.fallback_reason
+    assert "libcublas.so.12" in ocr_fallback_warning(plan.fallback_reason)
+
+
+def test_auto_with_no_cuda_provider_after_provisioning_falls_back_with_the_cause(
+    tmp_path: Path,
+) -> None:
+    plan = plan_ocr_device(
+        "auto",
+        app_paths(home=str(tmp_path / "home")),
+        card_present=lambda: True,
+        provision=lambda: None,
+        runtime_providers=lambda: (CPU_PROVIDER,),
+    )
+
+    assert plan.resolved == "cpu"
+    assert plan.fallback_reason is not None
+    assert "no CUDA provider" in plan.fallback_reason
+
+
+def test_cpu_never_probes_the_card_provisions_or_asks_the_runtime(tmp_path: Path) -> None:
+    """OGC29.3: the cpu setting touches nothing CUDA-related even when a card exists."""
+
+    def refuses() -> bool:
+        raise AssertionError("the cpu setting must not probe the card, provision or probe ORT")
+
+    plan = plan_ocr_device(
+        "cpu",
+        app_paths(home=str(tmp_path / "home")),
+        card_present=refuses,
+        provision=refuses,
+        runtime_providers=refuses,  # type: ignore[arg-type]
+    )
+
+    assert plan.resolved == "cpu"
+    assert plan.provisioned is False
+    assert plan.fallback_reason is None
+
+
+def test_explicit_cuda_without_a_card_refuses_naming_the_driver_without_provisioning(
+    tmp_path: Path,
+) -> None:
+    def refuses() -> None:
+        raise AssertionError("a machine with no card must refuse before provisioning")
+
+    with pytest.raises(OcrDeviceError, match="NVIDIA card or CUDA driver"):
+        plan_ocr_device(
+            "cuda",
+            app_paths(home=str(tmp_path / "home")),
+            card_present=lambda: False,
+            provision=refuses,
+            runtime_providers=lambda: (CUDA_PROVIDER,),
+        )
+
+
+def test_explicit_cuda_provisioning_failure_refuses_naming_the_missing_library(
+    tmp_path: Path,
+) -> None:
+    def failing() -> None:
+        raise CudaError("cannot provide libcudnn.so.9: no pinned CUDA runtime")
+
+    with pytest.raises(OcrDeviceError, match=r"libcudnn\.so\.9"):
+        plan_ocr_device(
+            "cuda",
+            app_paths(home=str(tmp_path / "home")),
+            card_present=lambda: True,
+            provision=failing,
+            runtime_providers=lambda: (CUDA_PROVIDER,),
+        )
+
+
+def test_explicit_cuda_without_a_listed_provider_refuses_naming_the_missing_runtime(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(OcrDeviceError, match="no CUDA provider"):
+        plan_ocr_device(
+            "cuda",
+            app_paths(home=str(tmp_path / "home")),
+            card_present=lambda: True,
+            provision=lambda: None,
+            runtime_providers=lambda: (CPU_PROVIDER,),
+        )
 
 
 # --- the language the engine is built for ---------------------------------------------
