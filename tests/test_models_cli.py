@@ -314,6 +314,29 @@ def test_models_install_default_picks_the_server_build_on_an_nvidia_card(
         "multilingual_server.yml",
     ]
 
+    mobile_models = tmp_path / "mobile-models"
+    code = main(
+        [
+            "models",
+            "install",
+            "--lock",
+            str(lock),
+            "--lang",
+            "en",
+            "--mobile",
+            "--models-dir",
+            str(mobile_models),
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == 0, captured.err
+    assert f"en: {mobile_models} (mobile)" in captured.out
+    assert sorted(path.name for path in mobile_models.iterdir()) == [
+        "det_mobile.onnx",
+        "english_mobile.onnx",
+        "english_mobile.yml",
+    ]
+
 
 def test_models_status_verifies_the_bytes_against_the_lock(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
