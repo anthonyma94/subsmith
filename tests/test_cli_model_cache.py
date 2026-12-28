@@ -26,14 +26,13 @@ from subsmith.paths import app_paths
 HUB_MODULE = "huggingface_hub"
 
 # What each verb needs to run past dispatch: `run` refuses a missing video with exit 2,
-# `watch --once` reconciles one pass and exits 0, `models dir` prints and exits 0.
-MODEL_VERBS = ("run", "watch", "models")
+# `models dir` prints and exits 0.
+MODEL_VERBS = ("run", "models")
 VERB_ARGUMENTS: dict[str, tuple[str, ...]] = {
     "run": (),
-    "watch": ("--once",),
     "models": ("dir",),
 }
-VERB_EXITS: dict[str, int] = {"run": 2, "watch": 0, "models": 0}
+VERB_EXITS: dict[str, int] = {"run": 2, "models": 0}
 
 SETTINGS = """\
 [translate]
@@ -53,18 +52,14 @@ target_languages = ["en"]
 
 [onscreen]
 engine = "off"
-
-[watch]
-include = ["{media}"]
-reconcile_interval_s = 900
 """
 
 
-def write_settings(config: Path, media: Path) -> None:
-    """A settings file whose watch include points at an empty throwaway directory."""
+def write_settings(config: Path) -> None:
+    """A minimal settings file the model-using verbs can load."""
     path = config / "settings.toml"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(SETTINGS.format(media=media.as_posix()), encoding="utf-8")
+    path.write_text(SETTINGS, encoding="utf-8")
 
 
 def redirect_platform_dirs(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
@@ -149,9 +144,7 @@ def test_each_model_verb_points_the_hub_cache_into_a_home_data_directory(
 ) -> None:
     """`--home` puts the hub cache at `<home>/data/models/hf` before the hub loads."""
     home = tmp_path / "home"
-    media = tmp_path / "media"
-    media.mkdir()
-    write_settings(home / "config", media)
+    write_settings(home / "config")
     monkeypatch.delenv("HF_HOME", raising=False)
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     expected = home.resolve() / "data" / "models" / "hf"
@@ -177,9 +170,7 @@ def test_each_model_verb_points_the_hub_cache_into_the_platform_data_directory(
     root = tmp_path / "root"
     root.mkdir()
     redirect_platform_dirs(monkeypatch, root)
-    media = tmp_path / "media"
-    media.mkdir()
-    write_settings(app_paths().config, media)
+    write_settings(app_paths().config)
     expected = app_paths().model_cache
     monkeypatch.delenv("HF_HOME", raising=False)
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
@@ -319,9 +310,7 @@ def test_each_model_verb_keeps_the_hub_quiet_by_default_and_shows_it_verbose(
     verb that can load a model.
     """
     home = tmp_path / "home"
-    media = tmp_path / "media"
-    media.mkdir()
-    write_settings(home / "config", media)
+    write_settings(home / "config")
     monkeypatch.delenv("HF_HOME", raising=False)
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     monkeypatch.setenv("HF_HUB_DISABLE_PROGRESS_BARS", "sentinel")

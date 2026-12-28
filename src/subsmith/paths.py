@@ -55,12 +55,7 @@ class AppPaths:
     config: Path
     state: Path
     home: Path | None = None
-    """The `--home` root the layout came from, when one named it.
-
-    A watch job child is another process and reads the same settings file, so it needs the
-    same layout passed back; the platform layout carries None and the child resolves the
-    platform directories itself.
-    """
+    """The `--home` root the layout came from, when one named it."""
 
     @property
     def settings(self) -> Path:

@@ -17,9 +17,9 @@ from subsmith.languages import LanguageProfile, ProfileError, Tag
 from subsmith.languages.profiles import REGISTRY, LanguageRegistry
 from subsmith.paths import AppPaths
 from subsmith.pipeline.ingest import IngestError, Runner, probe_media
+from subsmith.pipeline.skip import Decision, decide
 from subsmith.pipeline.types import Probe
 from subsmith.settings import SettingsError, load_settings
-from subsmith.watch.skip import Decision, decide
 
 
 class ProbeCommandError(Exception):

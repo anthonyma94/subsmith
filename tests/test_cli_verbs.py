@@ -1,28 +1,23 @@
-"""The read-only CLI verbs: `probe`, `inspect`, `status` and `languages`.
+"""The read-only CLI verbs: `probe`, `inspect` and `languages`.
 
 `probe` reports a video's streams and the skip verdict without creating a job; `inspect`
 reports each artifact of a job directory and its QA fields without running a stage;
-`status` reads the watch state files and exits 0 only while every root's last reconcile is
-within two intervals; `languages` lists the pairs the shipped profiles can run and names an
-unusable target. The last test makes Qt unimportable and imports every verb module, because
-nothing on the CLI import path may pull in a UI toolkit.
+`languages` lists the pairs the shipped profiles can run and names an unusable target. The
+last test makes Qt unimportable and imports every verb module, because nothing on the CLI
+import path may pull in a UI toolkit.
 """
 
-import hashlib
 import json
 import os
 import subprocess
 import sys
 import threading
-from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime, timedelta
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
 
 import pytest
 
 from subsmith.cli import main
-from subsmith.cli.status import main as status_main
 from subsmith.languages import LanguageRegistry
 from subsmith.languages.profile import Codes, LanguageProfile, OnscreenOcr, PromptRules
 from subsmith.languages.profiles import REGISTRY
@@ -30,7 +25,6 @@ from subsmith.languages.profiles._defaults import CUE_DEFAULTS
 from subsmith.languages.script import LATIN
 from subsmith.languages.tags import Tag
 from subsmith.onscreen import OnscreenStage
-from subsmith.paths import app_paths
 from subsmith.pipeline.ingest import CommandResult
 from subsmith.pipeline.types import EngineName
 from tests.fakes import FakeLabeller, FakeMediaRunner, FakeTranscriber, FakeTranslator
@@ -53,18 +47,14 @@ target_languages = ["en"]
 
 [onscreen]
 engine = "off"
-
-[watch]
-reconcile_interval_s = {interval}
 """
 
 
-def write_home(tmp_path: Path, *, interval: int = 900) -> Path:
+def write_home(tmp_path: Path) -> Path:
     home = tmp_path / "home"
-    text = SETTINGS.format(interval=interval)
     path = home / "config" / "settings.toml"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    path.write_text(SETTINGS, encoding="utf-8")
     return home
 
 
@@ -284,132 +274,6 @@ def test_inspect_refuses_missing_and_unreadable_directories(
     assert len([line for line in err.splitlines() if line.strip()]) == 1
 
 
-# --- status: watch-state freshness, queue depth and verdict counts -----------------------
-
-
-# A fixed clock so no status test depends on how long the runner takes between writing a
-# state file and reading it.
-FIXED_NOW = datetime(2026, 12, 15, 12, 0, tzinfo=UTC)
-
-
-def run_status(
-    home: Path, capsys: pytest.CaptureFixture[str], *arguments: str
-) -> tuple[int, str, str]:
-    """Run `status` against the home with the clock held at FIXED_NOW."""
-    code = status_main(list(arguments), paths=app_paths(home=str(home)), environ={}, now=FIXED_NOW)
-    captured = capsys.readouterr()
-    return code, captured.out, captured.err
-
-
-def write_watch_state(
-    home: Path,
-    root: str,
-    last_reconcile: datetime,
-    files: Mapping[str, Mapping[str, Any]] | None = None,
-) -> Path:
-    directory = home / "state" / "watch"
-    directory.mkdir(parents=True, exist_ok=True)
-    name = hashlib.sha256(root.encode(encoding="utf-8")).hexdigest()[:16]
-    path = directory / f"{name}.json"
-    payload = {
-        "version": 1,
-        "root": root,
-        "fingerprint": "test",
-        "last_reconcile": last_reconcile.isoformat(),
-        "files": dict(files or {}),
-    }
-    path.write_text(json.dumps(payload), encoding="utf-8")
-    return path
-
-
-def test_status_exits_zero_when_the_last_reconcile_is_within_two_intervals(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    home = write_home(tmp_path, interval=10)
-    write_watch_state(
-        home,
-        "/media/tv",
-        FIXED_NOW - timedelta(seconds=5),
-        {
-            "Show/a.mkv": {"verdict": "done"},
-            "Show/b.mkv": {"verdict": "queued"},
-            "Show/c.mkv": {"verdict": "skip"},
-        },
-    )
-
-    code, out, err = run_status(home, capsys)
-
-    assert code == 0, err
-    assert "/media/tv" in out
-    assert "queue depth: 1" in out
-    assert "done=1" in out
-    assert "queued=1" in out
-    assert "skip=1" in out
-
-
-def test_status_exits_one_with_the_age_when_the_last_reconcile_is_stale(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    home = write_home(tmp_path, interval=10)
-    write_watch_state(home, "/media/tv", FIXED_NOW - timedelta(seconds=25))
-
-    code, out, _err = run_status(home, capsys)
-
-    assert code == 1
-    assert "stale (age 25s exceeds 20s)" in out
-    assert "(25s ago)" in out
-
-
-def test_status_exits_one_when_no_state_or_a_corrupt_state_file_exists(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    home = write_home(tmp_path)
-    code, _, err = invoke(["--home", str(home), "status"], capsys)
-    assert code == 1
-    assert "never reconciled" in err
-
-    home = write_home(tmp_path, interval=10)
-    write_watch_state(home, "/media/tv", FIXED_NOW - timedelta(seconds=5))
-    bad = home / "state" / "watch" / "broken.json"
-    bad.write_text("not json", encoding="utf-8")
-    code, _, err = invoke(["--home", str(home), "status"], capsys)
-    assert code == 1
-    assert "broken.json" in err
-
-
-def test_status_treats_exactly_two_intervals_as_fresh_and_more_as_stale(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    home = write_home(tmp_path, interval=900)
-    write_watch_state(home, "/media/tv", FIXED_NOW - timedelta(seconds=1800))
-
-    fresh, _, _ = run_status(home, capsys)
-
-    write_watch_state(home, "/media/tv", FIXED_NOW - timedelta(seconds=1801))
-    stale, _, _ = run_status(home, capsys)
-
-    assert fresh == 0
-    assert stale == 1
-
-
-def test_status_json_emits_one_object_per_root(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    home = write_home(tmp_path, interval=10)
-    write_watch_state(home, "/media/tv", FIXED_NOW - timedelta(seconds=5))
-    write_watch_state(home, "/media/movies", FIXED_NOW - timedelta(seconds=30))
-
-    code, out, _err = run_status(home, capsys, "--json")
-
-    assert code == 1
-    lines = [line for line in out.splitlines() if line.strip()]
-    assert len(lines) == 2
-    roots = {payload["root"]: payload for payload in map(json.loads, lines)}
-    assert roots["/media/tv"]["fresh"] is True
-    assert roots["/media/movies"]["fresh"] is False
-    assert roots["/media/movies"]["age_s"] == 30.0
-
-
 # --- languages: the shipped languages and tag refusals ----------------------------------
 
 
@@ -486,9 +350,7 @@ for name in (
     "subsmith.cli.settings",
     "subsmith.cli.probe",
     "subsmith.cli.inspect",
-    "subsmith.cli.status",
     "subsmith.cli.languages",
-    "subsmith.cli.watch",
     "subsmith.models_cli",
 ):
     importlib.import_module(name)
@@ -529,12 +391,13 @@ def test_probe_refuses_an_unknown_target_and_accepts_every_shipped_language(
     assert code == 2
     assert "zz" in err
 
-    code, _, err = invoke(
-        ["--home", str(home), "probe", str(video), "--target", "ko"],
-        capsys,
-        runner=FakeMediaRunner(),
-    )
-    assert code == 0, err
+    for tag in REGISTRY.supported():
+        code, _, err = invoke(
+            ["--home", str(home), "probe", str(video), "--target", tag],
+            capsys,
+            runner=FakeMediaRunner(),
+        )
+        assert code == 0, f"{tag}: {err}"
 
 
 def test_probe_exits_one_for_a_missing_file_or_input_with_no_audio(
@@ -608,70 +471,14 @@ def test_inspect_reports_each_target_of_a_multi_target_job(
     assert "en/qa.cue_count:" in out
 
 
-def test_watch_accepts_a_configured_target_without_a_source_language(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    home = write_home(tmp_path)
-    media = tmp_path / "media"
-    media.mkdir()
-    path = home / "config" / "settings.toml"
-    text = path.read_text(encoding="utf-8")
-    path.write_text(
-        text.replace("[watch]\n", f'[watch]\ninclude = ["{media.as_posix()}"]\n').replace(
-            'target_languages = ["en"]', 'target_languages = ["ko"]'
-        ),
-        encoding="utf-8",
-    )
-
-    code, _, err = invoke(["--home", str(home), "watch", "--once", "--source", "en"], capsys)
-
-    assert code == 0, err
-
-
-def test_a_legacy_watch_source_language_reaches_the_loop_as_no_source(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """PR-004: watch.source_lang is ignored, so the burned-in check has no source profile."""
-    home = write_home(tmp_path)
-    media = tmp_path / "media"
-    media.mkdir()
-    path = home / "config" / "settings.toml"
-    text = path.read_text(encoding="utf-8")
-    path.write_text(
-        text.replace(
-            "[watch]\n",
-            f'[watch]\nsource_lang = "ko"\ninclude = ["{media.as_posix()}"]\n',
-        ),
-        encoding="utf-8",
-    )
-    built: dict[str, object] = {}
-
-    class RecordingLoop:
-        def __init__(self, **kwargs: object) -> None:
-            built.update(kwargs)
-
-        def run(self, *, max_iterations: int | None = None) -> int:
-            assert max_iterations == 1
-            return 0
-
-    monkeypatch.setattr("subsmith.cli.watch.WatchLoop", RecordingLoop)
-
-    code, _, err = invoke(["--home", str(home), "watch", "--once"], capsys)
-
-    assert code == 0, err
-    assert built["source"] is None
-
-
 def test_the_cli_startup_installs_tqdm_thread_lock_without_a_multiprocessing_lock(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """tqdm's default multiprocessing lock re-execs `sys.executable` to start a tracker.
 
     A frozen build reads that `-c ...` re-exec as an unknown verb and prints `name a verb`
-    mid-run. The `run` and `watch` startup path installs a thread lock before any library
-    can create a bar, so no `TqdmDefaultWriteLock` and no `mp_lock` exists.
+    mid-run. The `run` startup path installs a thread lock before any library can create a
+    bar, so no `TqdmDefaultWriteLock` and no `mp_lock` exists.
     """
     from tqdm import tqdm as tqdm_class
     from tqdm.std import TqdmDefaultWriteLock

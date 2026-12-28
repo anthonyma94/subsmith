@@ -56,21 +56,6 @@ silence would destroy the mapping back to the original timeline. `ingest` writes
 
 Where: `src/subsmith/pipeline/ingest.py`
 
-## burned-in captions
-
-Text rendered permanently into the picture, checked only after the sidecar and
-embedded-track checks miss. The check samples every `sample_interval_s` capped at
-`max_samples` and spread from the video's start to its end, hands only the lower band of
-each frame to the target's OCR engine, and counts sampled frames carrying a line in the
-target profile's script; the target is skipped when that share reaches `min_coverage`. A
-run with no configured source (the default) reports `burned_in_ambiguous` and generates,
-because captions cannot be attributed to a script; `detect` set to false reports it was off
-and generates, and five consecutive OCR failures on one file report `burned_in_unavailable`
-and generate.
-
-Where: `src/subsmith/watch/burned.py` (`BurnedInChecker`, `BurnedInVerdict`),
-`src/subsmith/languages/script.py` (`Script`), `src/subsmith/watch/loop.py` (`WatchLoop`)
-
 ## card
 
 One piece of on-screen text held over time, either a graphic or an attribution. Identical
@@ -837,9 +822,7 @@ A writing system a language profile declares as a name and inclusive Unicode cod
 ranges, so a stage that classifies text by script reads the profile's `script` slot instead
 of holding ranges of its own. `covers` looks at letters only, so digits, spaces and
 punctuation are neither evidence for nor against the script, and it is true when the text
-has at least one letter and every letter falls in one of the ranges. Two profiles whose
-scripts are equal cannot be told apart by script, which the burned-in caption check reports
-as ambiguous.
+has at least one letter and every letter falls in one of the ranges.
 
 Where: `src/subsmith/languages/script.py` (`Script`, `LATIN`, `HANGUL`, `JAPANESE`),
 `src/subsmith/languages/profile.py` (`LanguageProfile`)
@@ -881,9 +864,8 @@ Where: `src/subsmith/pipeline/output.py`
 settings.toml, the one validated file read once into a `Settings` object, and the settings
 init, check and show verbs. `init` writes a commented default without replacing an existing
 file, `check` validates, names the offending key and line and prints one warning for an
-accepted combination a vendor does not read, such as Jellyfin naming with a Subs folder, or
-a v0.2.0 `watch.source_lang` that is ignored, while exiting 0, and `show` prints the
-resolved values with secrets masked until `--reveal`.
+accepted combination a vendor does not read, such as Jellyfin naming with a Subs folder,
+while exiting 0, and `show` prints the resolved values with secrets masked until `--reveal`.
 Table and key names are read case-sensitively, and a file that spells a table or key twice
 in two cases is refused naming both lines.
 
@@ -897,25 +879,24 @@ folder beside it. Only the first dot-separated word after the stem is the marker
 word after it must be a qualifier, so a sidecar for another cut of the same title is not
 read as this file's.
 
-Where: `src/subsmith/watch/skip.py` (`_marker_of`, `SIDECAR_SUFFIXES`, `SIDECAR_FOLDERS`)
+Where: `src/subsmith/pipeline/skip.py` (`_marker_of`, `SIDECAR_SUFFIXES`, `SIDECAR_FOLDERS`)
 
 ## skip rule
 
 The answer to whether a requested target language already exists for a video, read per
 target in cost order from a sidecar, a sidecar in a subtitle folder, then an embedded
 subtitle track whose marker resolves to the target, with forced and commentary tracks
-refused, and in `watch`, after those miss, burned-in captions in the target's script. A
-found target is not generated again, the `missing` list names the rest, and a
-skip line carries the raw marker read and the tag it resolved to; `force` names every target
-as missing while keeping that evidence. A marker that names the language without the region
-a target requires is a near miss, kept in `near_misses` and not a skip; `watch` applies the
-verdict silently while `run` applies the same rule to an embedded track before extraction,
+refused. A found target is not generated again, the `missing` list names the rest, and the
+evidence for a match carries the raw marker read and the tag it resolved to. A marker that
+names the language without the region a target requires is a near miss, kept in
+`near_misses` and not a skip. `run` applies the rule to an embedded track before extraction,
 asking on a terminal or naming `--regenerate` instead, and hands the probe read for that
-verdict to ingest instead of probing the input a second time.
+verdict to ingest instead of probing the input a second time; `probe` prints the same
+verdict for each target.
 
-Where: `src/subsmith/watch/skip.py` (`decide`, `Decision`),
+Where: `src/subsmith/pipeline/skip.py` (`decide`, `Decision`),
 `src/subsmith/pipeline/ingest.py` (`MediaReading`, `read_media`), `src/subsmith/cli/run.py`
-(`_embedded_matches`)
+(`_embedded_matches`), `src/subsmith/cli/probe.py`
 
 ## speech run
 
@@ -938,17 +919,6 @@ container offset is applied to the written copy only, and the cues in memory are
 mutated.
 
 Where: `src/subsmith/pipeline/srt.py`
-
-## status
-
-The CLI verb that reads the watch state files under `<home>/state/watch` and reports each
-root's last reconcile age, queue depth and per-verdict counts. Queue depth is the count of
-records still `queued`, and it exits 0 only while every root's last reconcile is within two
-`watch.reconcile_interval_s` intervals. A stale root exits 1 with its age; a readable
-directory with no state file exits 1 because the loop has never reconciled, and a state
-directory that cannot be listed exits 1 naming the directory and the error.
-
-Where: `src/subsmith/cli/status.py` (`read_state`, `main`)
 
 ## tag
 
@@ -1036,76 +1006,13 @@ warnings), `--verbose` debug (third-party library detail and per-step timings) a
 errors and final paths only. Third-party noise is silent by default: Hugging Face hub
 logging is set to error with its progress bars disabled (`HF_HUB_DISABLE_PROGRESS_BARS`),
 and the OCR engine sets onnxruntime's logger severity to error immediately before it opens
-sessions; `--verbose` restores warnings and bars. A watch run hands its level to every job
-child as `--verbose` or `--quiet` before the verb and gates the loop's own status lines and
-warnings the same way. Under `--quiet` a non-JSON run prints only written paths: the skip,
-dropped and finished human lines are suppressed, while their structured events still go out
-under `--json`.
+sessions; `--verbose` restores warnings and bars. Under `--quiet` a non-JSON run prints only
+written paths: the skip, dropped and finished human lines are suppressed, while their
+structured events still go out under `--json`.
 
 Where: `src/subsmith/cli/log.py` (`Verbosity`, `configure_third_party`, `onnx_severity`),
 `src/subsmith/onscreen/onnx_engine.py` (`set_logger_severity`),
-`src/subsmith/cli/__init__.py` (`_strip_global_flags`), `src/subsmith/watch/loop.py`
-(`child_argv`, `WatchLoop`), `src/subsmith/cli/run.py` (`_Events`)
-
-## watch state
-
-The JSON files under `<home>/state/watch` that `status` reads, one per watched root, keyed
-by a hash of the resolved root: a format version, the settings fingerprint, a
-`last_reconcile` ISO 8601 timestamp, and `files`, a map from a relative video path to a
-record holding its size, mtime, last verdict (`queued`, `started`, `skip`, `done` or
-`failed`), reason, attempt count, timestamp and job directory. A file is re-checked when
-its size or mtime changes or the fingerprint changes; a file that does not parse is
-discarded with one warning and rebuilt. A lock file beside each state file keeps a second
-watcher off the same root.
-
-Where: `src/subsmith/watch/state.py` (`RootState`, `FileRecord`, `WatchLock`),
-`src/subsmith/watch/loop.py`, `src/subsmith/cli/status.py` (`read_state`,
-`WATCH_STATE_DIR`)
-## watch
-
-One run of the directory watcher: `watch.include` plus the paths given on the command line,
-matched against the tree by globs in which `*` stays inside one segment, `**` as a whole
-segment crosses separators and matches zero or more segments, neither reaches or crosses a
-segment starting with a dot, a bare directory selects its immediate entries rather than the
-directory node, and a trailing `**` therefore also selects its own root when that root
-exists as a directory. An exclude wins over an include, and an excluded
-directory is pruned with its subtree and logged once. Include patterns must be absolute;
-relative excludes (the shipped defaults are relative) are anchored at each watched root.
-Every include root is tested against the excludes anchored at the root and at every ancestor
-directory, so a root whose own name an exclude matches (a hidden directory, a `Subs`
-directory, a sample file) is refused and a directory root is pruned and reported. A root
-nested at or below another include's static root has each ancestor inside that tree tested
-too, even when that include is depth-bounded, so naming a path below an excluded directory
-never overrides the exclude and the outermost excluded directory is pruned once; ancestors
-outside every other watched tree are not tested, which keeps a library below a hidden
-directory watchable. A command-line path joins `watch.include` for that run and is never
-written back to the settings file. The watch verb runs the loop with
-`output.target_languages` as the targets and no source language: `watch.source_lang` is
-optional and ignored with one warning when a v0.2.0 file still carries it, and `--source` is
-accepted without changing the run. Without a configured source the burned-in check reports
-`burned_in_ambiguous` and generates, because captions cannot be attributed to a script.
-`--force` processes a file the skip rule would skip and `--once` reconciles one pass and
-exits. The loop behind it runs an observer in `events = "auto"`
-mode and only a reconciling scan every `reconcile_interval_s` in `"scan"` mode, queues a
-file only after `settle_s` with an unchanged size and mtime, and runs one job child at a
-time in mtime order, each in its own process group. Each watched root gets an observer at
-the shallowest depth its include needs (one level unless a pattern reaches below it), each
-with its own observer so one refused root leaves the others watched; an include root is
-resolved before it is matched, watched and recorded, so an event under a symlinked root
-matches its pattern. A watch the kernel refuses (ENOSPC, EMFILE) leaves that subtree to
-the scan with one warning naming `fs.inotify.max_user_watches`, and an event for a file
-whose recorded verdict is `done`, `skip` or `failed` does not reopen it unless its size or
-mtime changed. The start line names each root and its filesystem,
-an excluded directory logs as `prune <path>`, a marker that names the language without the
-region a target requires logs as `near-miss <path> <tag>: <evidence>`, and
-`watch.job_timeout_s` of 0 derives each job timeout as six times the video duration with a
-900 second floor while a positive value fixes it. A transient failure is retried up to
-`max_attempts` before the failed verdict is recorded, and only a terminal failure counts
-toward the three consecutive same-class failures that stop the loop.
-
-Where: `src/subsmith/watch/glob.py`, `src/subsmith/watch/settings.py`,
-`src/subsmith/watch/loop.py`, `src/subsmith/watch/state.py`,
-`src/subsmith/cli/watch.py`
+`src/subsmith/cli/__init__.py` (`_strip_global_flags`), `src/subsmith/cli/run.py` (`_Events`)
 
 ## word
 
