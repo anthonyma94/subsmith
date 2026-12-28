@@ -443,6 +443,15 @@ class Progress:
             step = self._plan[index]
             spec = step.spec
             now = self._clock()
+            # The on-screen read runs beside translation; while its step is still open a
+            # sample from a later step must not skip the step the plan is still showing.
+            if (
+                index > self._index
+                and self._index < len(self._plan)
+                and self._plan[self._index].spec == ONSCREEN
+                and self._index not in self._completed
+            ):
+                return None
             self._move_to(index, now)
             if spec.phases:
                 if phase is not None:
@@ -521,7 +530,7 @@ class ProgressView:
         self._piped_interval_s = piped_interval_s
         self._tick_interval_s = tick_interval_s
         self._use_ticker = ticker
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._last_emit_at = clock()
         self._line_length = 0
         self._open_line = False
@@ -586,16 +595,17 @@ class ProgressView:
         The verbose per-step timing is written after the finished line, which always ends
         with a newline, so the debug text never lands on the open terminal progress line.
         """
-        snapshot = self._progress.advance(stage)
-        if snapshot is None:
-            return None
-        self._emit(snapshot, force=True)
-        if self._verbose and self._enabled:
-            log.debug(
-                f"step {snapshot.step}/{snapshot.total} {snapshot.caption}:"
-                f" {snapshot.elapsed_ms / _MS:.2f}s"
-            )
-        return snapshot
+        with self._lock:
+            snapshot = self._progress.advance(stage)
+            if snapshot is None:
+                return None
+            self._emit(snapshot, force=True)
+            if self._verbose and self._enabled:
+                log.debug(
+                    f"step {snapshot.step}/{snapshot.total} {snapshot.caption}:"
+                    f" {snapshot.elapsed_ms / _MS:.2f}s"
+                )
+            return snapshot
 
     def update(
         self,
@@ -610,12 +620,17 @@ class ProgressView:
 
         A phase change is not throttled: the new phase label with `estimating` is written
         at once, so a finished phase never sits on screen at 100% while the next one runs.
+        The whole update holds the view's lock so concurrent progress sources (the
+        on-screen read and translation) emit whole lines one at a time.
         """
-        before = self._progress.snapshot()
-        snapshot = self._progress.update(stage, current, total, pass_index=pass_index, phase=phase)
-        if snapshot is not None:
-            self._emit(snapshot, force=_identity_changed(before, snapshot))
-        return snapshot
+        with self._lock:
+            before = self._progress.snapshot()
+            snapshot = self._progress.update(
+                stage, current, total, pass_index=pass_index, phase=phase
+            )
+            if snapshot is not None:
+                self._emit(snapshot, force=_identity_changed(before, snapshot))
+            return snapshot
 
     def _emit_running(self, snapshot: Snapshot) -> None:
         self._emit(snapshot, force=False)

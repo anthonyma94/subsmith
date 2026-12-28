@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -281,11 +282,13 @@ class _ClientSlot:
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
         self._client: OpenAIChatClient | None = None
+        self._lock = threading.Lock()
 
     def get(self) -> OpenAIChatClient:
-        if self._client is None:
-            self._client = chat_client_from_settings(self._settings.translate)
-        return self._client
+        with self._lock:
+            if self._client is None:
+                self._client = chat_client_from_settings(self._settings.translate)
+            return self._client
 
 
 class _LazyLabeller:

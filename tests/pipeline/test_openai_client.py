@@ -450,6 +450,9 @@ def test_only_a_content_policy_answer_is_a_refusal() -> None:
             api_key="test-key",
             model="test-model",
             client_factory=sdk_factory(handler),
+            sleep=lambda _delay: None,
+            now=lambda: 0.0,
+            jitter=lambda: 0.0,
         )
 
         with pytest.raises(ProviderRefusal if refused else RequestFailed):

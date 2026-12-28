@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -19,6 +20,7 @@ ENV_VAR = "SUBSMITH_TIMING"
 FILENAME = "timing.json"
 
 _spans: dict[str, list[float]] = {}
+_spans_lock = threading.Lock()
 
 
 def enabled() -> bool:
@@ -28,7 +30,11 @@ def enabled() -> bool:
 
 @contextmanager
 def timed(name: str) -> Iterator[None]:
-    """Accumulate the wall time of this block under `name` when timing is enabled."""
+    """Accumulate the wall time of this block under `name` when timing is enabled.
+
+    The accumulation happens under a lock so spans finishing on concurrent worker threads
+    keep every call and the longest single call instead of losing an update.
+    """
     if not enabled():
         yield
         return
@@ -36,23 +42,28 @@ def timed(name: str) -> Iterator[None]:
     try:
         yield
     finally:
-        _spans.setdefault(name, []).append(time.perf_counter() - started)
+        elapsed = time.perf_counter() - started
+        with _spans_lock:
+            _spans.setdefault(name, []).append(elapsed)
 
 
 def reset() -> None:
     """Forget every collected span."""
-    _spans.clear()
+    with _spans_lock:
+        _spans.clear()
 
 
 def report() -> dict[str, dict[str, float | int]]:
     """The collected spans: count, total seconds and the longest single call."""
+    with _spans_lock:
+        snapshot = {name: list(values) for name, values in sorted(_spans.items())}
     return {
         name: {
             "calls": len(values),
             "total_s": round(sum(values), 3),
             "max_s": round(max(values), 3),
         }
-        for name, values in sorted(_spans.items())
+        for name, values in snapshot.items()
     }
 
 

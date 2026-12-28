@@ -26,6 +26,7 @@ already in the language being written.
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -55,6 +56,12 @@ from subsmith.pipeline.audit import (
     audit_language,
     audit_text,
     mark_fixed,
+)
+from subsmith.pipeline.concurrency import (
+    POOL_WORKERS,
+    DecodeGate,
+    WorkPool,
+    reset_limiters,
 )
 from subsmith.pipeline.cues import CondenseHook, CuePolicy, FitResult, fit_cues
 from subsmith.pipeline.glossary import (
@@ -293,15 +300,95 @@ class _Head:
     shipped: tuple[str, ...]
     glossary: Glossary
     disagreements: tuple[int, ...]
-    onscreen: OnscreenResult | None
     glossary_warning: str
     device: str
     model: str
     resumed: bool
+    kept: tuple[Segment, ...]
+    reference: LanguageProfile
     flagged: tuple[LineFlag, ...] = ()
     repairs: tuple[RepairOutcome, ...] = ()
     audit: tuple[AuditFlag, ...] = ()
     listener: Any | None = None
+
+
+class _OnscreenRun:
+    """The on-screen read started on its own thread and joined before QA is written.
+
+    The worker only produces the result (and its progress samples); the main thread calls
+    `collect` and reports the stage once, so stage callbacks stay on the run's own thread
+    while the read overlaps translation, review and rescue.
+    """
+
+    def __init__(
+        self,
+        *,
+        probe: Probe,
+        segments: Sequence[Segment],
+        job_dir: Path,
+        profile: LanguageProfile,
+        engine: EngineName,
+        ocr: Any | None,
+        frames: Any | None,
+        on_progress: Callable[[int, int], None] | None,
+    ) -> None:
+        self._probe = probe
+        self._segments = tuple(segments)
+        self._job_dir = job_dir
+        self._profile = profile
+        self._engine = engine
+        self._ocr = ocr
+        self._frames = frames
+        self._on_progress = on_progress
+        self._result: OnscreenResult | None = None
+        self._error: BaseException | None = None
+        self._reported = False
+        self._started = False
+        self._joined = False
+        self._thread = threading.Thread(target=self._run, name="subsmith-onscreen", daemon=True)
+
+    def start(self) -> None:
+        self._started = True
+        self._thread.start()
+
+    def _run(self) -> None:
+        try:
+            with timing.timed("onscreen"):
+                self._result = run_onscreen(
+                    self._probe,
+                    self._segments,
+                    self._job_dir,
+                    profile=self._profile,
+                    engine=self._engine,
+                    ocr=self._ocr,
+                    frames=self._frames,
+                    on_progress=self._on_progress,
+                )
+        except BaseException as error:
+            self._error = error
+
+    def wait(self) -> OnscreenResult | None:
+        """Join the worker once and return its result, raising what it raised."""
+        if self._started and not self._joined:
+            self._thread.join()
+            self._joined = True
+        if self._error is not None:
+            raise self._error
+        return self._result
+
+    def collect(self, report: Callable[[str], None]) -> OnscreenResult | None:
+        """Join, report the stage once when the read first completes on the main thread."""
+        result = self.wait()
+        if not self._reported:
+            report("onscreen")
+            self._reported = True
+        return result
+
+    def close(self) -> None:
+        """Join the worker without raising, for a run that is already failing."""
+        if self._started and not self._joined:
+            self._thread.join()
+            self._joined = True
 
 
 def _overlaps(first: Segment, second: Segment) -> int:
@@ -611,7 +698,6 @@ def _head(
     fallback: LanguageProfile,
     runner: Runner | None,
     on_stage: StageCallback | None,
-    onscreen: OnscreenStage | None,
     source_path: Path | None,
     reading: MediaReading | None = None,
     labeller: LanguageLabeller | None = None,
@@ -622,8 +708,10 @@ def _head(
     language_auditor: LanguageAuditor | None = None,
     language_tag_for: Callable[[str], str | None] | None = None,
     on_progress: ProgressSink | None = None,
+    pool: WorkPool | None = None,
+    decode_gate: DecodeGate | None = None,
 ) -> _Head:
-    """Probe, extract, recognize twice unforced, label, route, and read the picture: once."""
+    """Probe, extract, recognize twice unforced, label, route, check and repair the lines."""
     job_dir = job.job_dir
     report = _reporter(on_stage)
     snapshot = (job_dir / JOB_FILENAME).resolve()
@@ -803,12 +891,20 @@ def _head(
     if flagged and repairer_engine is not None:
         repaired_kept = list(routing.kept)
         by_id = {segment.id: index for index, segment in enumerate(repaired_kept)}
+        work: list[tuple[int, Segment, LineFlag]] = []
         for flag in flagged:
             index = by_id.get(flag.line_id)
             if index is None:
                 continue
-            base = repaired_kept[index]
-            hotwords = glossary.hotwords_for_window(base.start_ms, base.end_ms, routing.kept)
+            work.append((index, repaired_kept[index], flag))
+
+        routed_kept = routing.kept
+
+        def repair_one(
+            item: tuple[int, Segment, LineFlag],
+        ) -> tuple[int, Segment | None, RepairOutcome | None, bool, LineFlag, LineFlag]:
+            index, base, flag = item
+            hotwords = glossary.hotwords_for_window(base.start_ms, base.end_ms, routed_kept)
             current_flag = flag
             latest: Segment | None = None
             latest_outcome: RepairOutcome | None = None
@@ -822,6 +918,7 @@ def _head(
                         picker=picker,
                         context=job.context,
                         hotwords=hotwords,
+                        decode_gate=decode_gate,
                     )
                 if outcome is None:
                     break
@@ -841,6 +938,13 @@ def _head(
                     accepted = True
                     break
                 current_flag = still[0]
+            return index, latest, latest_outcome, accepted, current_flag, flag
+
+        if pool is None:
+            repaired_outcomes = [repair_one(item) for item in work]
+        else:
+            repaired_outcomes = pool.map_ordered(work, repair_one)
+        for index, latest, latest_outcome, accepted, current_flag, flag in repaired_outcomes:
             if latest is not None and latest_outcome is not None:
                 repaired_kept[index] = latest
                 repairs.append(latest_outcome)
@@ -880,7 +984,9 @@ def _head(
             language_auditor = FasterWhisperLanguageAuditor(transcriber, candidates)
     if language_auditor is not None and routing.kept:
         with timing.timed("audit_language"):
-            language_flags, replacements = audit_language(routing.kept, language_auditor)
+            language_flags, replacements = audit_language(
+                routing.kept, language_auditor, decode_gate=decode_gate
+            )
         audit_flags.extend(language_flags)
         if replacements:
             replaced = {segment.id: segment for segment in replacements}
@@ -896,28 +1002,11 @@ def _head(
                 },
             )
 
-    # The picture's text is read once the speech that classifies it exists, and before
-    # translation, which is where the cards it keeps would go next. The profile is the
-    # language routing kept, not the first target: a Korean video aimed at English reads
-    # its picture with the Korean recognisers and attribution rule.
+    # The profile the on-screen stage reads the picture for is the language routing kept,
+    # not the first target: a Korean video aimed at English reads its picture with the
+    # Korean recognisers and attribution rule. The caller starts that read in its own
+    # thread so it overlaps translation instead of running here first.
     reference = _reference_profile(routing.kept, profiles, fallback)
-    onscreen_result: OnscreenResult | None = None
-    if onscreen is not None:
-        ocr = onscreen.ocr
-        if ocr is None and onscreen.ocr_for is not None and onscreen.engine != EngineName.OFF:
-            ocr = onscreen.ocr_for(reference)
-        with timing.timed("onscreen"):
-            onscreen_result = run_onscreen(
-                ingested.probe,
-                routing.kept,
-                job_dir,
-                profile=reference,
-                engine=onscreen.engine,
-                ocr=ocr,
-                frames=onscreen.frames,
-                on_progress=_progress_callback(on_progress, "onscreen"),
-            )
-        report("onscreen")
 
     return _Head(
         job=job,
@@ -927,11 +1016,12 @@ def _head(
         shipped=shipped,
         glossary=glossary,
         disagreements=disagreements,
-        onscreen=onscreen_result,
         glossary_warning=glossary_warning,
         device=transcriber.device,
         model=transcriber.model,
         resumed=resumed,
+        kept=routing.kept,
+        reference=reference,
         flagged=tuple(flagged),
         repairs=tuple(repairs),
         audit=tuple(audit_flags),
@@ -957,6 +1047,9 @@ def _tail(
     rescue_model: RescueModel | None = None,
     rescue_tools: RescueTools | None = None,
     on_progress: ProgressSink | None = None,
+    pool: WorkPool | None = None,
+    decode_gate: DecodeGate | None = None,
+    onscreen_job: _OnscreenRun | None = None,
 ) -> RunResult:
     """Translate, audit, rescue, fit and write one target, into its own working directory."""
     report = _reporter(on_stage)
@@ -1004,6 +1097,7 @@ def _tail(
 
     translation: TranslationResult
     reuse = head.resumed
+    ran_translate = False
     if to_translate:
         if translator is None:
             raise RunError(f"the target {target_tag} needs a translator for this speech")
@@ -1030,7 +1124,7 @@ def _tail(
                     glossary=head.glossary.pairs,
                     on_progress=_progress_callback(on_progress, "translate", target_tag),
                 )
-            report("translate")
+            ran_translate = True
             entries.update(translated.entries)
             translation = TranslationResult(
                 source_lang=translated.source_lang,
@@ -1081,17 +1175,27 @@ def _tail(
     if retranslate and translator is not None:
         order = [segment.id for segment in kept]
         by_id = {item.id: item for item in kept}
+        initial_texts = translation.translations
+        work: list[tuple[int, Segment, str, list[str]]] = []
         for line_id, reason in retranslate:
             segment = by_id.get(line_id)
             if segment is None:
                 continue
             position = order.index(line_id)
             previous = [
-                translation.translations.get(earlier, segment.text)
+                initial_texts.get(earlier, segment.text)
                 for earlier in order[max(0, position - PREVIOUS_LINE_LIMIT) : position]
             ]
-            current = translation.translations.get(line_id, segment.text)
+            work.append((line_id, segment, reason, previous))
+
+        def retranslate_one(
+            item: tuple[int, Segment, str, list[str]],
+        ) -> tuple[int, str | None, int, bool]:
+            line_id, segment, reason, previous = item
+            current = initial_texts.get(line_id, segment.text)
             feedback = reason
+            latest: str | None = None
+            replacements = 0
             fixed = False
             # Each re-translation goes back to the reviewer: a text is accepted only when
             # the reviewer no longer flags the line, not merely because it changed. Up to
@@ -1112,18 +1216,8 @@ def _tail(
                 if replacement is None:
                     break
                 current = replacement
-                entries[line_id] = TranslationEntry(
-                    text=replacement, chunk=0, attempt=FALLBACK_ATTEMPT
-                )
-                translation = TranslationResult(
-                    source_lang=translation.source_lang,
-                    target_lang=translation.target_lang,
-                    entries=dict(entries),
-                    chunks=translation.chunks,
-                    calls=translation.calls + 1,
-                    fingerprint=translation.fingerprint,
-                )
-                changed_text = True
+                latest = replacement
+                replacements += 1
                 if reviewer is None:
                     fixed = True
                     break
@@ -1148,8 +1242,30 @@ def _tail(
                     fixed = True
                     break
                 feedback = still[0].reason
+            return line_id, latest, replacements, fixed
+
+        if pool is None:
+            retranslated = [retranslate_one(item) for item in work]
+        else:
+            retranslated = pool.map_ordered(work, retranslate_one)
+        added_calls = 0
+        for line_id, latest, replacements, fixed in retranslated:
+            if replacements == 0 or latest is None:
+                continue
+            entries[line_id] = TranslationEntry(text=latest, chunk=0, attempt=FALLBACK_ATTEMPT)
+            added_calls += replacements
+            changed_text = True
             if fixed:
                 audit_flags = list(mark_fixed(audit_flags, line_id, FIX_TRANSLATED))
+        if added_calls:
+            translation = TranslationResult(
+                source_lang=translation.source_lang,
+                target_lang=translation.target_lang,
+                entries=dict(entries),
+                chunks=translation.chunks,
+                calls=translation.calls + added_calls,
+                fingerprint=translation.fingerprint,
+            )
     if changed_text:
         _write_translated(translation)
 
@@ -1173,7 +1289,13 @@ def _tail(
         if pending:
             with timing.timed("rescue_loop"):
                 accepted, outcomes = rescue_lines(
-                    kept, translation.translations, pending, tools=rescue, model=rescue_model
+                    kept,
+                    translation.translations,
+                    pending,
+                    tools=rescue,
+                    model=rescue_model,
+                    pool=pool,
+                    decode_gate=decode_gate,
                 )
             if accepted:
                 for line_id, text in accepted.items():
@@ -1193,6 +1315,15 @@ def _tail(
                 # translation stage and writes no translated.json; the rescued text
                 # reaches the cues and the SRT through the fit stage.
                 _write_translated(translation)
+
+    # The on-screen read has been running beside translation, review, re-translation and
+    # rescue; join it here, before fit and before the QA report exists. Its stage is
+    # reported ahead of translation so the documented stage order survives the overlap.
+    onscreen_result: OnscreenResult | None = None
+    if onscreen_job is not None:
+        onscreen_result = onscreen_job.collect(report)
+    if ran_translate:
+        report("translate")
 
     policy = CuePolicy(**cue.model_dump())
     fit_glossary = head.glossary.targets if to_translate else ()
@@ -1237,7 +1368,13 @@ def _tail(
     if rescue_model is not None and rescue is not None and offered:
         with timing.timed("rescue_loop"):
             accepted, outcomes = rescue_lines(
-                kept, translation.translations, offered, tools=rescue, model=rescue_model
+                kept,
+                translation.translations,
+                offered,
+                tools=rescue,
+                model=rescue_model,
+                pool=pool,
+                decode_gate=decode_gate,
             )
         if accepted:
             for line_id, text in accepted.items():
@@ -1334,10 +1471,10 @@ def _tail(
         flagged=flagged,
         audit=tuple(audit_flags),
     )
-    if head.onscreen is not None:
-        block = head.onscreen.qa.to_dict()
+    if onscreen_result is not None:
+        block = onscreen_result.qa.to_dict()
         block["untranslated_attribution"] = sum(
-            1 for card in head.onscreen.cards if card.kind == "attribution"
+            1 for card in onscreen_result.cards if card.kind == "attribution"
         )
         qa["onscreen"] = block
     qa_path = write_qa(work_dir / QA_FILENAME, qa)
@@ -1357,7 +1494,7 @@ def _tail(
         srt_path=written.get("srt"),
         qa_path=qa_path,
         disagreements=head.disagreements,
-        onscreen=head.onscreen,
+        onscreen=onscreen_result,
         ass_path=written.get("ass"),
         work_dir=work_dir,
         dropped=routing.dropped,
@@ -1384,6 +1521,32 @@ def _profiles(
     for target in targets:
         mapping.setdefault(str(target.tag), target)
     return mapping
+
+
+def _start_onscreen(
+    onscreen: OnscreenStage | None,
+    head: _Head,
+    *,
+    on_progress: ProgressSink | None,
+) -> _OnscreenRun | None:
+    """Build the on-screen worker for this job and start it; None with no stage."""
+    if onscreen is None:
+        return None
+    ocr = onscreen.ocr
+    if ocr is None and onscreen.ocr_for is not None and onscreen.engine != EngineName.OFF:
+        ocr = onscreen.ocr_for(head.reference)
+    run = _OnscreenRun(
+        probe=head.probe,
+        segments=head.kept,
+        job_dir=head.job.job_dir,
+        profile=head.reference,
+        engine=onscreen.engine,
+        ocr=ocr,
+        frames=onscreen.frames,
+        on_progress=_progress_callback(on_progress, "onscreen"),
+    )
+    run.start()
+    return run
 
 
 def run_targets(
@@ -1450,75 +1613,89 @@ def run_targets(
     profile_map = _profiles(profiles, target_list)
     job.job_dir.mkdir(parents=True, exist_ok=True)
     timing.reset()
+    reset_limiters()
     try:
-        with JobLock(job.job_dir):
-            head = _head(
-                job,
-                transcriber=transcriber,
-                nominator=nominator,
-                profiles=profile_map,
-                targets=target_tags,
-                fallback=target_list[0],
-                runner=runner,
-                on_stage=on_stage,
-                onscreen=onscreen,
-                source_path=source_path,
-                reading=reading,
-                labeller=labeller,
-                detector=detector,
-                localizer=localizer,
-                picker=picker,
-                repairer=repairer,
-                language_auditor=language_auditor,
-                language_tag_for=language_tag_for,
-                on_progress=on_progress,
-            )
-            shared = len(target_list) > 1
-            results: list[RunResult] = []
-            if checkpoint is not None:
-                checkpoint()
-            for target in target_list:
-                tag = str(target.tag)
-                routing = _route(job, head.segments, targets=(tag,), shipped=head.shipped)
-                translator: Translator | None = None
-                if _needs_translation(routing.kept, (tag,), head.shipped):
-                    if translator_for is None:
-                        raise RunError(
-                            f"the target {tag} needs a translator for the speech in this file"
+        with WorkPool(POOL_WORKERS) as pool:
+            decode_gate = DecodeGate()
+            onscreen_run: _OnscreenRun | None = None
+            try:
+                with JobLock(job.job_dir):
+                    head = _head(
+                        job,
+                        transcriber=transcriber,
+                        nominator=nominator,
+                        profiles=profile_map,
+                        targets=target_tags,
+                        fallback=target_list[0],
+                        runner=runner,
+                        on_stage=on_stage,
+                        source_path=source_path,
+                        reading=reading,
+                        labeller=labeller,
+                        detector=detector,
+                        localizer=localizer,
+                        picker=picker,
+                        repairer=repairer,
+                        language_auditor=language_auditor,
+                        language_tag_for=language_tag_for,
+                        on_progress=on_progress,
+                        pool=pool,
+                        decode_gate=decode_gate,
+                    )
+                    onscreen_run = _start_onscreen(onscreen, head, on_progress=on_progress)
+                    shared = len(target_list) > 1
+                    results: list[RunResult] = []
+                    if checkpoint is not None:
+                        checkpoint()
+                    for target in target_list:
+                        tag = str(target.tag)
+                        routing = _route(job, head.segments, targets=(tag,), shipped=head.shipped)
+                        translator: Translator | None = None
+                        if _needs_translation(routing.kept, (tag,), head.shipped):
+                            if translator_for is None:
+                                raise RunError(
+                                    f"the target {tag} needs a translator for the speech"
+                                    " in this file"
+                                )
+                            translator = translator_for(target)
+                        result = _tail(
+                            head,
+                            job=replace(job, target_lang=tag),
+                            routing=routing,
+                            target=target,
+                            translator=translator,
+                            cue=(cue_for or _target_cue)(target),
+                            condenser=condenser,
+                            on_stage=on_stage,
+                            work_dir=job.job_dir / tag if shared else job.job_dir,
+                            deliverables=deliverables or Deliverables(job.input_path.parent),
+                            reviewer=reviewer,
+                            rescue_model=rescue_model,
+                            rescue_tools=rescue_tools,
+                            on_progress=on_progress,
+                            pool=pool,
+                            decode_gate=decode_gate,
+                            onscreen_job=onscreen_run,
                         )
-                    translator = translator_for(target)
-                result = _tail(
-                    head,
-                    job=replace(job, target_lang=tag),
-                    routing=routing,
-                    target=target,
-                    translator=translator,
-                    cue=(cue_for or _target_cue)(target),
-                    condenser=condenser,
-                    on_stage=on_stage,
-                    work_dir=job.job_dir / tag if shared else job.job_dir,
-                    deliverables=deliverables or Deliverables(job.input_path.parent),
-                    reviewer=reviewer,
-                    rescue_model=rescue_model,
-                    rescue_tools=rescue_tools,
-                    on_progress=on_progress,
-                )
-                results.append(result)
-                if on_target is not None:
-                    on_target(result)
-                if checkpoint is not None:
-                    checkpoint()
-            timing.write(job.job_dir)
-            return RunSet(
-                job=head.job,
-                probe=head.probe,
-                audio=head.audio,
-                segments=head.segments,
-                glossary=head.glossary,
-                onscreen=head.onscreen,
-                disagreements=head.disagreements,
-                targets=tuple(results),
-            )
+                        results.append(result)
+                        if on_target is not None:
+                            on_target(result)
+                        if checkpoint is not None:
+                            checkpoint()
+                    timing.write(job.job_dir)
+                    return RunSet(
+                        job=head.job,
+                        probe=head.probe,
+                        audio=head.audio,
+                        segments=head.segments,
+                        glossary=head.glossary,
+                        onscreen=results[0].onscreen if results else None,
+                        disagreements=head.disagreements,
+                        targets=tuple(results),
+                    )
+            finally:
+                if onscreen_run is not None:
+                    onscreen_run.close()
     except JobLockedError as error:
         raise JobHeldError(str(error)) from error
 
@@ -1575,53 +1752,66 @@ def run_job(
     resolved_cue = resolved_target.cue if cue is None else cue
     job.job_dir.mkdir(parents=True, exist_ok=True)
     timing.reset()
+    reset_limiters()
     try:
-        with JobLock(job.job_dir):
-            head = _head(
-                job,
-                transcriber=transcriber,
-                nominator=nominator,
-                profiles=profile_map,
-                targets=(str(resolved_target.tag),),
-                fallback=resolved_target,
-                runner=runner,
-                on_stage=on_stage,
-                onscreen=onscreen,
-                source_path=source_path,
-                reading=reading,
-                labeller=labeller,
-                detector=detector,
-                localizer=localizer,
-                picker=picker,
-                repairer=repairer,
-                language_auditor=language_auditor,
-                language_tag_for=language_tag_for,
-                on_progress=on_progress,
-            )
-            routing = _route(
-                job,
-                head.segments,
-                targets=(str(resolved_target.tag),),
-                shipped=head.shipped,
-            )
-            result = _tail(
-                head,
-                job=job,
-                routing=routing,
-                target=resolved_target,
-                translator=translator,
-                cue=resolved_cue,
-                condenser=condenser,
-                on_stage=on_stage,
-                work_dir=job.job_dir,
-                deliverables=Deliverables(job.input_path.parent, ("srt",)),
-                reviewer=reviewer,
-                rescue_model=rescue_model,
-                rescue_tools=rescue_tools,
-                on_progress=on_progress,
-            )
-            timing.write(job.job_dir)
-            return result
+        with WorkPool(POOL_WORKERS) as pool:
+            decode_gate = DecodeGate()
+            onscreen_run: _OnscreenRun | None = None
+            try:
+                with JobLock(job.job_dir):
+                    head = _head(
+                        job,
+                        transcriber=transcriber,
+                        nominator=nominator,
+                        profiles=profile_map,
+                        targets=(str(resolved_target.tag),),
+                        fallback=resolved_target,
+                        runner=runner,
+                        on_stage=on_stage,
+                        source_path=source_path,
+                        reading=reading,
+                        labeller=labeller,
+                        detector=detector,
+                        localizer=localizer,
+                        picker=picker,
+                        repairer=repairer,
+                        language_auditor=language_auditor,
+                        language_tag_for=language_tag_for,
+                        on_progress=on_progress,
+                        pool=pool,
+                        decode_gate=decode_gate,
+                    )
+                    onscreen_run = _start_onscreen(onscreen, head, on_progress=on_progress)
+                    routing = _route(
+                        job,
+                        head.segments,
+                        targets=(str(resolved_target.tag),),
+                        shipped=head.shipped,
+                    )
+                    result = _tail(
+                        head,
+                        job=job,
+                        routing=routing,
+                        target=resolved_target,
+                        translator=translator,
+                        cue=resolved_cue,
+                        condenser=condenser,
+                        on_stage=on_stage,
+                        work_dir=job.job_dir,
+                        deliverables=Deliverables(job.input_path.parent, ("srt",)),
+                        reviewer=reviewer,
+                        rescue_model=rescue_model,
+                        rescue_tools=rescue_tools,
+                        on_progress=on_progress,
+                        pool=pool,
+                        decode_gate=decode_gate,
+                        onscreen_job=onscreen_run,
+                    )
+                    timing.write(job.job_dir)
+                    return result
+            finally:
+                if onscreen_run is not None:
+                    onscreen_run.close()
     except JobLockedError as error:
         raise JobHeldError(str(error)) from error
 
