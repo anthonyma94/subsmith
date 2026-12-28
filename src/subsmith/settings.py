@@ -55,7 +55,6 @@ KEY_ASSIGNMENT = re.compile(rf"^\s*(?P<key>{_KEY}(?:\.{_KEY})*)\s*=")
 TABLE_HEADER = re.compile(rf"^\[\[?(?P<header>{_KEY}(?:\.{_KEY})*)\]\]?\s*(?:#.*)?$")
 CONNECTION_TABLES: tuple[tuple[str, ...], ...] = (("translate",), ("onscreen", "llm"))
 CONNECTION_KEYS = ("base_url", "model", "api_key")
-DEFAULT_EXCLUDES = ["**/.*", "**/*.sample*", "**/Subs/**"]
 
 
 class ReferenceKind(StrEnum):
@@ -101,22 +100,6 @@ format = "both"
 name = "plex"
 location = "same_dir"
 target_languages = ["en"]
-
-[watch]
-include = []
-exclude = ["**/.*", "**/*.sample*", "**/Subs/**"]
-events = "auto"
-reconcile_interval_s = 900
-settle_s = 60
-max_attempts = 3
-job_timeout_s = 0
-
-[watch.burned_in]
-detect = true
-band = 0.4
-sample_interval_s = 10
-max_samples = 400
-min_coverage = 0.25
 """
 
 
@@ -240,44 +223,14 @@ class OutputSettings(_Strict):
         return value
 
 
-class BurnedInSettings(_Strict):
-    detect: bool = True
-    band: float = Field(default=0.4, gt=0, le=1)
-    sample_interval_s: float = Field(default=10, gt=0)
-    max_samples: int = Field(default=400, ge=1)
-    min_coverage: float = Field(default=0.25, ge=0, le=1)
-
-
-class WatchSettings(_Strict):
-    # Accepted from a v0.2.0 file and ignored: every spoken line's language is detected
-    # automatically, so a watch run has no source language.
-    source_lang: Tag | None = None
-    include: list[str] = Field(default_factory=list)
-    exclude: list[str] = Field(default_factory=lambda: list(DEFAULT_EXCLUDES))
-    events: Literal["auto", "scan"] = "auto"
-    reconcile_interval_s: int = Field(default=900, gt=0)
-    settle_s: int = Field(default=60, ge=0)
-    max_attempts: int = Field(default=3, ge=1)
-    job_timeout_s: int = Field(default=0, ge=0)
-    burned_in: BurnedInSettings = Field(default_factory=BurnedInSettings)
-
-    @field_validator("source_lang")
-    @classmethod
-    def _source_is_shipped(cls, value: Tag | None) -> Tag | None:
-        if value is None:
-            return None
-        _profile_or_refusal(value, note="watch uses one shipped source language tag")
-        return value
-
-
 class Settings(BaseSettings):
     """The whole file, with the TOML source as its only source."""
 
     model_config = SettingsConfigDict(
         extra="forbid",
         hide_input_in_errors=True,
-        # TOML keeps `[watch]` and `[Watch]` as two tables, so a case-sensitive read is
-        # what makes the second one an unknown table instead of a silent override.
+        # TOML keeps `[translate]` and `[Translate]` as two tables, so a case-sensitive read
+        # is what makes the second one an unknown table instead of a silent override.
         case_sensitive=True,
     )
 
@@ -286,7 +239,6 @@ class Settings(BaseSettings):
     display: DisplaySettings = Field(default_factory=DisplaySettings)
     onscreen: OnscreenSettings = Field(default_factory=OnscreenSettings)
     output: OutputSettings = Field(default_factory=OutputSettings)
-    watch: WatchSettings = Field(default_factory=WatchSettings)
     language: dict[ShippedTag, LanguageSettings] = Field(default_factory=dict)
 
     @field_validator("language", mode="before")
@@ -338,11 +290,6 @@ class Settings(BaseSettings):
 def settings_warnings(settings: Settings) -> tuple[str, ...]:
     """Accepted combinations worth one warning; the settings are still written as asked."""
     warnings: list[str] = []
-    if settings.watch.source_lang is not None:
-        warnings.append(
-            "watch.source_lang is ignored: the language of every spoken line is detected"
-            " automatically, so a watch run needs no source language"
-        )
     if settings.output.name == "jellyfin" and settings.output.location == "subs_folder":
         warnings.append(
             'output.name = "jellyfin" with output.location = "subs_folder": Jellyfin\'s'

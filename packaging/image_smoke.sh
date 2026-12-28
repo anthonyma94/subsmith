@@ -15,25 +15,10 @@ cuda=subsmith-image-smoke:cuda
 
 for image in "$cpu" "$cuda"; do
   "$runtime" run --rm "$image" --version | grep -q '^subsmith-cli '
-  # The default command is the watch loop; --once runs one reconciling pass so the
-  # smoke does not hang, and the image must declare that exact default.
-  cmd=$("$runtime" image inspect --format '{{json .Config.Cmd}}' "$image")
-  if [ "$cmd" != '["watch"]' ]; then
-    echo "image_smoke: $image default command is $cmd, expected [\"watch\"]" >&2
-    exit 1
-  fi
-  "$runtime" run --rm --entrypoint sh "$image" -c \
-    'subsmith-cli --home /app settings init && mkdir -p /media && subsmith-cli --home /app watch --once /media'
+  # A bare container runs the default command, which prints the usage page and exits 0.
+  "$runtime" run --rm "$image" | grep -q '^usage: subsmith-cli'
   "$runtime" run --rm --entrypoint sh "$image" -c \
     'subsmith-cli --home /app settings init && subsmith-cli --home /app settings check'
-  healthcheck=$("$runtime" image inspect --format '{{json .Config.Healthcheck}}' "$image")
-  case "$healthcheck" in
-    *subsmith-cli*status*) ;;
-    *)
-      echo "image_smoke: $image has no status healthcheck: $healthcheck" >&2
-      exit 1
-      ;;
-  esac
 done
 
 # Neither image may bake in the CUDA runtime: no CUDA wheels and no cuBLAS/cuDNN library.

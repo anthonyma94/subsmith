@@ -1,7 +1,7 @@
-"""`python -m subsmith.cli`: the runnable entry point a watch job child spawns.
+"""`python -m subsmith.cli`: the module entry point when the package itself is run.
 
-The console script calls `subsmith.cli:main` directly; a watch child starts
-`<python> -m subsmith.cli run --job ...` so the package itself has to be executable.
+The console script calls `subsmith.cli:main` directly; `<python> -m subsmith.cli` runs the
+same entry point inside the package.
 """
 
 from __future__ import annotations

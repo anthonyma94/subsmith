@@ -26,6 +26,7 @@ from typing import Any
 import pytest
 
 import subsmith.cli.run
+import subsmith.paths
 import subsmith.pipeline.run
 from subsmith.cli import main
 from subsmith.languages import LanguageProfile
@@ -36,7 +37,7 @@ from subsmith.languages.script import LATIN
 from subsmith.languages.tags import Tag
 from subsmith.models import ModelFiles, ModelInstall, ModelSpec
 from subsmith.onscreen import OnscreenStage
-from subsmith.paths import JobLock, app_paths
+from subsmith.paths import JOB_ID, JobLock, app_paths
 from subsmith.pipeline.glossary import NominatedTerm
 from subsmith.pipeline.interpretation import SpeechRun
 from subsmith.pipeline.protocols import ProgressCallback
@@ -419,9 +420,55 @@ def test_run_keeps_the_working_files_in_a_job_directory_under_the_app_data_jobs_
     assert len(job_dirs) == 1
     job_dir = job_dirs[0]
     assert job_dir.parent == jobs
+    assert JOB_ID.fullmatch(job_dir.name)
     for name in ("job.json", "segments.json", "glossary.tsv", "translated.json", "cues.json"):
         assert (job_dir / name).is_file(), name
     assert (job_dir / "qa.json").is_file()
+
+
+def test_a_run_without_home_puts_its_job_directory_under_the_platform_data_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "platform"
+    root.mkdir()
+
+    class RedirectedDirs:
+        def __init__(self, appname: str = "", appauthor: str | bool = "") -> None:
+            self._root = root
+
+        @property
+        def user_data_dir(self) -> str:
+            return str(self._root / "data")
+
+        @property
+        def user_config_dir(self) -> str:
+            return str(self._root / "config")
+
+        @property
+        def user_state_dir(self) -> str:
+            return str(self._root / "state")
+
+    monkeypatch.setattr(subsmith.paths, "PlatformDirs", RedirectedDirs)
+    config = root / "config"
+    config.mkdir(parents=True)
+    (config / "settings.toml").write_text(SETTINGS, encoding="utf-8")
+    video = write_video(tmp_path)
+
+    code = main(
+        ["run", str(video), "--source", "ko"],
+        transcriber=FakeTranscriber(),
+        runner=FakeMediaRunner(),
+        translator_for=lambda target: FakeTranslator(),
+        labeller=FakeLabeller(),
+        onscreen=OnscreenStage(engine=EngineName.OFF),
+    )
+    captured = capsys.readouterr()
+
+    assert code == 0, captured.err
+    job_dirs = [path for path in (root / "data" / "jobs").iterdir() if path.is_dir()]
+    assert len(job_dirs) == 1
+    assert JOB_ID.fullmatch(job_dirs[0].name)
+    assert (tmp_path / "input.en.srt").is_file()
 
 
 def test_the_event_stream_names_each_stage_once_in_order(
@@ -1496,14 +1543,16 @@ def test_a_job_file_inside_its_job_directory_is_not_rewritten(
 # --- A requested target the video already carries as an embedded track -----------------
 
 
+@pytest.mark.parametrize("answer", ["n", ""])
 def test_a_terminal_run_asks_before_extraction_and_declining_exits_zero(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
+    answer: str,
 ) -> None:
     home = write_home(tmp_path)
     video = write_video(tmp_path)
-    prompts = pretend_terminal(monkeypatch, "n")
+    prompts = pretend_terminal(monkeypatch, answer)
     runner = EmbeddedTrackRunner()
 
     code, out, err = run_cli(home, [str(video), "--source", "ko"], capsys, runner=runner)
@@ -1516,6 +1565,20 @@ def test_a_terminal_run_asks_before_extraction_and_declining_exits_zero(
     assert not (home / "data" / "jobs").exists()
     assert not (tmp_path / "input.en.srt").exists()
     assert not (tmp_path / "input.en.ass").exists()
+
+
+def test_a_terminal_run_with_no_requested_track_proceeds_without_asking(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    monkeypatch.setattr(subsmith.cli.run, "_is_terminal", lambda: True)
+    refuse_a_prompt(monkeypatch)
+
+    code, _, err = run_cli(home, [str(video), "--source", "ko"], capsys)
+
+    assert code == 0, err
+    assert (tmp_path / "input.en.srt").is_file()
 
 
 def test_a_terminal_run_answering_yes_generates_despite_the_embedded_track(
