@@ -403,7 +403,8 @@ class FasterWhisperRepairer:
             if hint:
                 options["hotwords"] = hint
             with timing.timed("repair_decode"):
-                raw_segments, _info = model.transcribe(samples[start:stop], **options)
+                raw_iter, _info = model.transcribe(samples[start:stop], **options)
+                raw_segments = list(raw_iter)
             pieces = []
             for raw in raw_segments:
                 built = transcriber._segment(raw, pass_index=segment.pass_index, id=0, offset_ms=ws)
@@ -530,8 +531,8 @@ class FasterWhisperLanguageAuditor:
         }
         try:
             with timing.timed("audit_decode"):
-                raws, _info = model.transcribe(piece, **options)
-            raws = list(raws)
+                raw_iter, _info = model.transcribe(piece, **options)
+                raws = list(raw_iter)
         except Exception:
             return None
         return self._mean_logprob(raws), raws
@@ -885,7 +886,8 @@ class FasterWhisperTranscriber:
                 "vad_filter": False,
             }
             with timing.timed("whisper_window_decode"):
-                raw_segments, _info = model.transcribe(piece, **options)
+                raw_iter, _info = model.transcribe(piece, **options)
+                raw_segments = list(raw_iter)
             for raw in raw_segments:
                 segment = self._segment(raw, pass_index=pass_index, id=0, offset_ms=win_start)
                 if segment is None:
