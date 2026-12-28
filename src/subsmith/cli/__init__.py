@@ -167,6 +167,7 @@ def _dispatch(
     detector: LanguageDetector | None,
     localizer: LineLocalizer | None = None,
     picker: Any = None,
+    reviewer: Any = None,
 ) -> int:
     """Route one verb to its module. The caller has already checked the verb name."""
     layout = paths if paths is not None else app_paths()
@@ -218,6 +219,7 @@ def _dispatch(
             detector=detector,
             localizer=localizer,
             picker=picker,
+            reviewer=reviewer,
         )
     if verb == "watch":
         _use_thread_write_lock()
@@ -248,6 +250,7 @@ def _help(
     detector: LanguageDetector | None,
     localizer: LineLocalizer | None = None,
     picker: Any = None,
+    reviewer: Any = None,
 ) -> int:
     """Print the top-level page, or hand `help <verb> [subverb]` to that verb's parser."""
     if not arguments:
@@ -286,6 +289,7 @@ def _help(
             detector=detector,
             localizer=localizer,
             picker=picker,
+            reviewer=reviewer,
         )
     except SystemExit as exit_request:
         # `settings` and `models` let argparse's `--help` exit 0; every verb's help is
@@ -308,6 +312,7 @@ def main(
     detector: LanguageDetector | None = None,
     localizer: LineLocalizer | None = None,
     picker: Any = None,
+    reviewer: Any = None,
 ) -> int:
     """Run one verb. The seams exist so each verb's wiring is testable without its world."""
     arguments = list(sys.argv[1:] if argv is None else argv)
@@ -339,6 +344,7 @@ def main(
             detector=detector,
             localizer=localizer,
             picker=picker,
+            reviewer=reviewer,
         )
     verb = arguments[0] if arguments else None
     if verb is None or verb not in VERBS:
@@ -368,6 +374,7 @@ def main(
         detector=detector,
         localizer=localizer,
         picker=picker,
+        reviewer=reviewer,
     )
 
 

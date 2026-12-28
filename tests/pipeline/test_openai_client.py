@@ -617,3 +617,90 @@ def test_an_empty_labelling_transcript_makes_no_call() -> None:
 
     assert labeller.label(()) == {}
     assert client.calls == []
+
+
+# --- the final-output reviewer: one call, the source beside the subtitle ----------------
+
+
+def output_lines() -> tuple[Any, ...]:
+    from subsmith.pipeline.audit import OutputLine
+
+    return (
+        OutputLine(
+            line_id=1, language="ko", source="오늘은 진짜 일찍 왔네요.", text="You came early."
+        ),
+        OutputLine(
+            line_id=2, language="ko", source="무슨 일 있어서 그래요?", text="What happened?"
+        ),
+    )
+
+
+def test_the_reviewer_reads_flagged_ids_with_reasons_and_sends_source_beside_subtitle() -> None:
+    from subsmith.pipeline.openai_client import OpenAIOutputReviewer
+
+    client = ScriptedChatClient([json_reply({})])
+    client.replies = [json.dumps({"flagged": [{"id": 2, "reason": "it says the wrong thing"}]})]
+    reviewer = OpenAIOutputReviewer(client=client)
+
+    flags = reviewer.review(output_lines(), context="a stage")
+
+    assert [(flag.line_id, flag.reason) for flag in flags] == [(2, "it says the wrong thing")]
+    assert len(client.calls) == 1
+    assert "a stage" in client.system_prompts[0]
+    payload = json.loads(client.user_payloads[0])
+    assert payload == [
+        {
+            "id": 1,
+            "language": "ko",
+            "source": "오늘은 진짜 일찍 왔네요.",
+            "subtitle": "You came early.",
+        },
+        {
+            "id": 2,
+            "language": "ko",
+            "source": "무슨 일 있어서 그래요?",
+            "subtitle": "What happened?",
+        },
+    ]
+
+
+def test_the_reviewer_retries_once_with_the_validation_error_and_recovers() -> None:
+    from subsmith.pipeline.openai_client import OpenAIOutputReviewer
+
+    client = ScriptedChatClient(
+        [
+            json.dumps({"flagged": [{"id": 99, "reason": "never asked"}]}),
+            json.dumps({"flagged": [{"id": 2, "reason": "wrong thing"}]}),
+        ]
+    )
+    reviewer = OpenAIOutputReviewer(client=client)
+
+    flags = reviewer.review(output_lines())
+
+    assert [(flag.line_id, flag.reason) for flag in flags] == [(2, "wrong thing")]
+    assert len(client.calls) == 2
+    assert "Correction" in client.system_prompts[1]
+
+
+def test_a_reviewer_reply_that_stays_invalid_is_audit_rejected() -> None:
+    from subsmith.pipeline.audit import AuditRejected
+    from subsmith.pipeline.openai_client import OpenAIOutputReviewer
+
+    bad = json.dumps({"flagged": [{"id": 99, "reason": "never asked"}]})
+    reviewer = OpenAIOutputReviewer(client=ScriptedChatClient([bad, bad]))
+
+    with pytest.raises(AuditRejected):
+        reviewer.review(output_lines())
+
+
+def test_a_reviewer_transport_failure_is_audit_unavailable_and_empty_input_makes_no_call() -> None:
+    from subsmith.pipeline.audit import AuditUnavailable
+    from subsmith.pipeline.openai_client import OpenAIOutputReviewer
+
+    reviewer = OpenAIOutputReviewer(client=ScriptedChatClient([RequestFailed("gateway down")]))
+    with pytest.raises(AuditUnavailable, match="gateway down"):
+        reviewer.review(output_lines())
+
+    quiet = ScriptedChatClient([json_reply({})])
+    assert OpenAIOutputReviewer(client=quiet).review(()) == ()
+    assert quiet.calls == []

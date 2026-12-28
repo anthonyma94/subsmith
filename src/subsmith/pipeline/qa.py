@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from subsmith.pipeline.audit import AUDIT_KINDS, AuditFlag
 from subsmith.pipeline.interpretation import DroppedSpan
 from subsmith.pipeline.output import write_json
 from subsmith.pipeline.types import FieldError
@@ -168,7 +169,7 @@ QA_FIELDS: tuple[str, ...] = (
     "dropped",
 )
 
-OPTIONAL_QA_FIELDS: tuple[str, ...] = ("onscreen", "flagged")
+OPTIONAL_QA_FIELDS: tuple[str, ...] = ("onscreen", "flagged", "audit")
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,6 +198,7 @@ class QaReport:
     dropped: tuple[DroppedSpan, ...] = ()
     onscreen: OnscreenReport | None = None
     flagged: tuple[tuple[int, str, str, str, str], ...] = ()
+    audit: tuple[AuditFlag, ...] = ()
 
     def __post_init__(self) -> None:
         for name in (
@@ -240,6 +242,13 @@ class QaReport:
                     f" got {item!r}"
                 )
         object.__setattr__(self, "flagged", flagged)
+        audit = tuple(self.audit)
+        for audit_index, entry in enumerate(audit):
+            if not isinstance(entry, AuditFlag):
+                raise FieldError(
+                    f"qa.audit[{audit_index}] must be an AuditFlag, got {type(entry).__name__}"
+                )
+        object.__setattr__(self, "audit", audit)
         if self.onscreen is not None and not isinstance(self.onscreen, OnscreenReport):
             raise FieldError(
                 f"qa.onscreen must be an OnscreenReport, got {type(self.onscreen).__name__}"
@@ -281,6 +290,8 @@ class QaReport:
                 }
                 for segment_id, reason, term, rendering, chosen in self.flagged
             ]
+        if self.audit:
+            payload["audit"] = [flag.to_dict() for flag in self.audit]
         return payload
 
     @classmethod
@@ -332,6 +343,31 @@ class QaReport:
                     _text(item.get("repair", ""), f"{where}.flagged[{index}].repair", blank=True),
                 )
             )
+        raw_audit = data.get("audit", [])
+        if not isinstance(raw_audit, list):
+            raise FieldError(f"{where}.audit must be a list, got {type(raw_audit).__name__}")
+        audit_items: list[AuditFlag] = []
+        for index, item in enumerate(raw_audit):
+            where_item = f"{where}.audit[{index}]"
+            allowed_audit = {"id", "kind", "reason", "fix"}
+            if not isinstance(item, Mapping):
+                raise FieldError(f"{where_item} must be an object")
+            unknown = sorted(set(item) - allowed_audit)
+            if unknown:
+                raise FieldError(f"{where_item} has unknown field(s): {', '.join(unknown)}")
+            kind = _text(_take(item, "kind", where_item), f"{where_item}.kind")
+            if kind not in AUDIT_KINDS:
+                raise FieldError(
+                    f"{where_item}.kind must be one of {', '.join(AUDIT_KINDS)}, got {kind!r}"
+                )
+            audit_items.append(
+                AuditFlag(
+                    line_id=_int(_take(item, "id", where_item), f"{where_item}.id"),
+                    kind=kind,
+                    reason=_text(_take(item, "reason", where_item), f"{where_item}.reason"),
+                    fix=_text(item.get("fix", ""), f"{where_item}.fix", blank=True),
+                )
+            )
         return cls(
             cue_count=data["cue_count"],
             covered_duration_ms=data["covered_duration_ms"],
@@ -355,6 +391,7 @@ class QaReport:
             dropped=tuple(dropped_spans),
             onscreen=onscreen,
             flagged=tuple(flagged),
+            audit=tuple(audit_items),
         )
 
 

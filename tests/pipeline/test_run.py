@@ -54,9 +54,11 @@ from tests.fakes import (
     GOLDEN_SEGMENTS_PASS_TWO,
     GOLDEN_TRANSLATIONS,
     FakeLabeller,
+    FakeLanguageAuditor,
     FakeLocalizer,
     FakeMediaRunner,
     FakeNominator,
+    FakeReviewer,
     FakeTranscriber,
     FakeTranslator,
 )
@@ -621,6 +623,122 @@ def test_an_unavailable_localization_check_leaves_the_run_unflagged(
     )
 
     assert "flagged" not in read_json(result.qa_path)
+    assert result.srt_path is not None
+
+
+def test_a_line_whose_audio_fits_another_language_is_redecoded_before_translation(
+    source: Path, tmp_path: Path
+) -> None:
+    from subsmith.pipeline.audit import LanguageFinding
+
+    job = make_job(source, tmp_path)
+    segment = GOLDEN_SEGMENTS[2]
+    finding = LanguageFinding(
+        line_id=segment.id,
+        language="ja",
+        text="今日来てくださって",
+        words=(Word(text="今日来てくださって", start_ms=segment.start_ms, end_ms=segment.end_ms),),
+        margin=0.5,
+    )
+    translator = FakeTranslator()
+
+    result = run_job(
+        job,
+        transcriber=FakeTranscriber(),
+        translator=translator,
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+        language_auditor=FakeLanguageAuditor({segment.id: finding}),
+    )
+
+    assert read_json(result.qa_path)["audit"] == [
+        {
+            "id": segment.id,
+            "kind": "language",
+            "reason": "its own audio matches ja better than the label ko",
+            "fix": "redecoded",
+        }
+    ]
+    # The replaced line is what the translator was asked to translate.
+    texts = {unit.id: unit.text for request in translator.requests for unit in request.units}
+    assert texts[segment.id] == "今日来てくださって"
+    assert result.srt_path is not None
+    assert "今日来てくださって" in result.srt_path.read_text(encoding="utf-8")
+
+
+def test_the_output_reviewer_flag_is_retranslated_and_recorded_in_qa(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path)
+    translator = FakeTranslator(dict(GOLDEN_TRANSLATIONS))
+    reviewer = FakeReviewer({2: "it says the wrong thing"})
+
+    def swap_on_reask(inner: FakeTranslator) -> None:
+        if len(inner.requests) == 2:
+            inner.canned[2] = "Is something the matter?"
+
+    translator.on_request = swap_on_reask
+    result = run_job(
+        job,
+        transcriber=FakeTranscriber(),
+        translator=translator,
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+        reviewer=reviewer,
+    )
+
+    assert len(reviewer.calls) == 1
+    qa = read_json(result.qa_path)
+    assert qa["audit"] == [
+        {
+            "id": 2,
+            "kind": "meaning",
+            "reason": "it says the wrong thing",
+            "fix": "translated",
+        }
+    ]
+    request = translator.requests[1]
+    assert [unit.id for unit in request.units] == [2]
+    assert request.feedback == "it says the wrong thing"
+    assert result.srt_path is not None
+    assert "Is something the matter?" in result.srt_path.read_text(encoding="utf-8")
+    assert "Is something going on?" not in result.srt_path.read_text(encoding="utf-8")
+
+
+def test_a_reviewer_flag_the_translator_answers_the_same_way_stays_unfixed_and_recorded(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path)
+    result = run_job(
+        job,
+        transcriber=FakeTranscriber(),
+        translator=FakeTranslator(dict(GOLDEN_TRANSLATIONS)),
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+        reviewer=FakeReviewer({2: "still wrong"}),
+    )
+
+    assert read_json(result.qa_path)["audit"] == [
+        {"id": 2, "kind": "meaning", "reason": "still wrong", "fix": ""}
+    ]
+    assert result.srt_path is not None
+    assert "Is something going on?" in result.srt_path.read_text(encoding="utf-8")
+
+
+def test_without_an_auditor_or_reviewer_the_run_records_no_audit_field(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path)
+    result = run_job(
+        job,
+        transcriber=FakeTranscriber(),
+        translator=FakeTranslator(),
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+    )
+
+    assert "audit" not in read_json(result.qa_path)
+    assert result.audit == ()
     assert result.srt_path is not None
 
 

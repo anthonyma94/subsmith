@@ -329,6 +329,44 @@ class FakeLocalizer:
         return self.flags
 
 
+class FakeReviewer:
+    """Answers canned output-review flags, or an error, and records each call."""
+
+    def __init__(
+        self,
+        flags: Mapping[int, Any] | Sequence[Any] | None = None,
+        *,
+        error: Exception | None = None,
+    ) -> None:
+        if isinstance(flags, Mapping):
+            self.flags = tuple(
+                value if not isinstance(value, str) else LineFlag(line_id=key, reason=value)
+                for key, value in flags.items()
+            )
+        else:
+            self.flags = tuple(flags or ())
+        self.error = error
+        self.calls: list[dict[str, object]] = []
+
+    def review(self, lines: Sequence[Any], *, context: str = "") -> tuple[Any, ...]:
+        self.calls.append({"lines": tuple(lines), "context": context})
+        if self.error is not None:
+            raise self.error
+        return self.flags
+
+
+class FakeLanguageAuditor:
+    """Answers a `LanguageFinding` per segment id, or None, and records each ask."""
+
+    def __init__(self, findings: Mapping[int, Any] | None = None) -> None:
+        self.findings = dict(findings or {})
+        self.calls: list[Any] = []
+
+    def better(self, segment: Any) -> Any:
+        self.calls.append(segment)
+        return self.findings.get(segment.id)
+
+
 class RecordingTranscriber:
     """Delegates to a transcriber and records every call for the slow end-to-end proof."""
 

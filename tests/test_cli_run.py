@@ -50,6 +50,7 @@ from tests.fakes import (
     FakeLocalizer,
     FakeMediaRunner,
     FakeNominator,
+    FakeReviewer,
     FakeTranscriber,
     FakeTranslator,
     RunDetection,
@@ -248,6 +249,7 @@ def run_cli(
     kwargs.setdefault("translator_for", lambda target: FakeTranslator())
     kwargs.setdefault("labeller", FakeLabeller())
     kwargs.setdefault("localizer", FakeLocalizer())
+    kwargs.setdefault("reviewer", FakeReviewer())
     kwargs.setdefault("onscreen", OnscreenStage(engine=EngineName.OFF))
     code = main(["--home", str(home), "run", *arguments], **kwargs)  # type: ignore[arg-type]
     captured = capsys.readouterr()
@@ -276,6 +278,7 @@ def run_cli_clocked(
     kwargs.setdefault("runner", FakeMediaRunner())
     kwargs.setdefault("translator_for", lambda target: FakeTranslator())
     kwargs.setdefault("localizer", FakeLocalizer())
+    kwargs.setdefault("reviewer", FakeReviewer())
     kwargs.setdefault("onscreen", OnscreenStage(engine=EngineName.OFF))
     code = subsmith.cli.run.main(
         arguments,
@@ -1896,6 +1899,7 @@ def test_quiet_run_keeps_only_written_paths_for_dropped_spans_and_keeps_json_eve
         "transcriber": FakeTranscriber(MIXED_SEGMENTS),
         "labeller": FakeLabeller(),
         "localizer": FakeLocalizer(),
+        "reviewer": FakeReviewer(),
         "runner": FakeMediaRunner(),
         "onscreen": OnscreenStage(engine=EngineName.OFF),
         "translator_for": lambda target: FakeTranslator(),
@@ -2039,6 +2043,39 @@ def test_the_cli_wires_the_localization_check_and_reports_its_flags_in_qa(
     qa = json.loads((job_dir / "qa.json").read_text(encoding="utf-8"))
     assert qa["flagged"] == [
         {"id": 2, "reason": "mis-heard name", "term": "", "rendering": "", "repair": ""}
+    ]
+
+
+def test_the_cli_wires_the_output_reviewer_and_reports_its_flags_in_qa(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    video = write_video(tmp_path)
+    reviewer = FakeReviewer({2: "it says the wrong thing"})
+
+    code, _, err = run_cli(
+        home,
+        [str(video), "--source", "ko"],
+        capsys,
+        transcriber=FakeTranscriber(),
+        labeller=FakeLabeller(),
+        reviewer=reviewer,
+    )
+
+    assert code == 0, err
+    assert len(reviewer.calls) == 1
+    first_call_lines = reviewer.calls[0]["lines"]
+    assert isinstance(first_call_lines, tuple)
+    assert len(first_call_lines) == 3
+    job_dir = next(path for path in (home / "data" / "jobs").iterdir() if path.is_dir())
+    qa = json.loads((job_dir / "qa.json").read_text(encoding="utf-8"))
+    assert qa["audit"] == [
+        {
+            "id": 2,
+            "kind": "meaning",
+            "reason": "it says the wrong thing",
+            "fix": "",
+        }
     ]
 
 

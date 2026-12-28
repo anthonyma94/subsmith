@@ -33,7 +33,13 @@ from subsmith.onscreen import OnscreenStage
 from subsmith.paths import app_paths
 from subsmith.pipeline.ingest import CommandResult
 from subsmith.pipeline.types import EngineName
-from tests.fakes import FakeLabeller, FakeMediaRunner, FakeTranscriber, FakeTranslator
+from tests.fakes import (
+    FakeLabeller,
+    FakeMediaRunner,
+    FakeReviewer,
+    FakeTranscriber,
+    FakeTranslator,
+)
 
 SETTINGS = """\
 [translate]
@@ -188,6 +194,7 @@ def run_a_job(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> tuple[Path,
         runner=FakeMediaRunner(),
         translator_for=lambda target: FakeTranslator(),
         labeller=FakeLabeller(),
+        reviewer=FakeReviewer(),
         onscreen=OnscreenStage(engine=EngineName.OFF),
     )
     err = capsys.readouterr().err
@@ -584,6 +591,7 @@ def run_two_target_job(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> tu
         runner=FakeMediaRunner(),
         translator_for=lambda target: FakeTranslator(),
         labeller=FakeLabeller(),
+        reviewer=FakeReviewer(),
         onscreen=OnscreenStage(engine=EngineName.OFF),
         registry=registry,
     )

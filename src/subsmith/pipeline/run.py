@@ -37,9 +37,20 @@ from subsmith.languages.profile import (
     LanguageProfile,
 )
 from subsmith.languages.profiles import REGISTRY
+from subsmith.languages.script import LATIN
 from subsmith.onscreen.run import OnscreenResult, OnscreenStage, resolve_engine, run_onscreen
 from subsmith.paths import JobLock, JobLockedError
 from subsmith.pipeline.ass import write_ass
+from subsmith.pipeline.audit import (
+    FIX_TRANSLATED,
+    AuditFlag,
+    LanguageAuditor,
+    OutputReviewer,
+    audit_cues,
+    audit_language,
+    audit_text,
+    mark_fixed,
+)
 from subsmith.pipeline.cues import CondenseHook, CuePolicy, FitResult, fit_cues
 from subsmith.pipeline.glossary import (
     GLOSSARY_FILENAME,
@@ -90,14 +101,22 @@ from subsmith.pipeline.protocols import (
 from subsmith.pipeline.qa import write_qa
 from subsmith.pipeline.repair import MeaningPicker, Repairer, RepairOutcome, repair_flagged
 from subsmith.pipeline.srt import write_srt
-from subsmith.pipeline.transcribe import FasterWhisperRepairer, FasterWhisperTranscriber
+from subsmith.pipeline.transcribe import (
+    FasterWhisperLanguageAuditor,
+    FasterWhisperRepairer,
+    FasterWhisperTranscriber,
+)
 from subsmith.pipeline.translate import (
+    FALLBACK_ATTEMPT,
+    PREVIOUS_LINE_LIMIT,
     TRANSLATED_FILENAME,
     TranslationEntry,
     TranslationResult,
     load_translated,
+    retranslate_line,
     source_lang_header,
     translate_segments,
+    write_translated,
 )
 from subsmith.pipeline.types import (
     PASS_ONE,
@@ -211,6 +230,7 @@ class RunResult:
     work_dir: Path | None = None
     dropped: tuple[DroppedSpan, ...] = ()
     flagged: tuple[tuple[int, str, str, str, str], ...] = ()
+    audit: tuple[AuditFlag, ...] = ()
 
     @property
     def deliverables(self) -> tuple[Path, ...]:
@@ -260,6 +280,7 @@ class _Head:
     resumed: bool
     flagged: tuple[LineFlag, ...] = ()
     repairs: tuple[RepairOutcome, ...] = ()
+    audit: tuple[AuditFlag, ...] = ()
 
 
 def _overlaps(first: Segment, second: Segment) -> int:
@@ -576,6 +597,7 @@ def _head(
     detector: LanguageDetector | None = None,
     localizer: LineLocalizer | None = None,
     picker: MeaningPicker | None = None,
+    language_auditor: LanguageAuditor | None = None,
     language_tag_for: Callable[[str], str | None] | None = None,
     on_progress: ProgressSink | None = None,
 ) -> _Head:
@@ -780,6 +802,35 @@ def _head(
                 },
             )
 
+    # The final-output audit's language check: a line whose own audio fits another shipped
+    # language better than its label is re-decoded in that language here, before the
+    # picture is read and before translation, so the replaced line is what is translated.
+    if language_auditor is None and isinstance(transcriber, FasterWhisperTranscriber):
+        candidates = tuple(
+            (profile.whisper, profile.script)
+            for profile in profiles.values()
+            if profile.script != LATIN
+        )
+        if candidates:
+            language_auditor = FasterWhisperLanguageAuditor(transcriber, candidates)
+    audit_flags: list[AuditFlag] = []
+    if language_auditor is not None and routing.kept:
+        language_flags, replacements = audit_language(routing.kept, language_auditor)
+        audit_flags.extend(language_flags)
+        if replacements:
+            replaced = {segment.id: segment for segment in replacements}
+            segments = tuple(replaced.get(segment.id, segment) for segment in segments)
+            routing = _route(job, segments, targets=targets, shipped=shipped)
+            write_json(
+                job_dir / SEGMENTS_FILENAME,
+                {
+                    "segments": [segment.to_dict() for segment in segments],
+                    "disagreements": list(disagreements),
+                    "glossary_warning": glossary_warning,
+                    "dropped": [span.to_dict() for span in routing.dropped],
+                },
+            )
+
     # The picture's text is read once the speech that classifies it exists, and before
     # translation, which is where the cards it keeps would go next. The profile is the
     # language routing kept, not the first target: a Korean video aimed at English reads
@@ -817,6 +868,7 @@ def _head(
         resumed=resumed,
         flagged=tuple(flagged),
         repairs=tuple(repairs),
+        audit=tuple(audit_flags),
     )
 
 
@@ -832,9 +884,10 @@ def _tail(
     on_stage: StageCallback | None,
     work_dir: Path,
     deliverables: Deliverables,
+    reviewer: OutputReviewer | None = None,
     on_progress: ProgressSink | None = None,
 ) -> RunResult:
-    """Translate, fit and write one target, into its own working directory."""
+    """Translate, audit, fit and write one target, into its own working directory."""
     report = _reporter(on_stage)
     target_tag = str(target.tag)
     try:
@@ -916,6 +969,60 @@ def _tail(
             calls=0,
         )
 
+    # The final-output audit's text check: the subtitle text of every translated line is
+    # shown beside the recognised source line in one gateway call; a flagged line is asked
+    # of the translator again with the reason as feedback, and the new text replaces it
+    # only when it differs. A line with no text at all is flagged without a call. A line
+    # written as spoken (already in the target language) is not reviewed: its subtitle is
+    # its source by design.
+    audit_flags = list(head.audit)
+    text_flags: tuple[AuditFlag, ...] = ()
+    retranslate: tuple[tuple[int, str], ...] = ()
+    if to_translate:
+        text_flags, retranslate = audit_text(
+            to_translate,
+            translation.translations,
+            reviewer=reviewer,
+            context=job.context,
+        )
+    audit_flags.extend(text_flags)
+    if retranslate and translator is not None:
+        order = [segment.id for segment in kept]
+        for line_id, reason in retranslate:
+            segment = next((item for item in kept if item.id == line_id), None)
+            if segment is None:
+                continue
+            position = order.index(line_id)
+            previous = [
+                translation.translations.get(earlier, segment.text)
+                for earlier in order[max(0, position - PREVIOUS_LINE_LIMIT) : position]
+            ]
+            current = translation.translations.get(line_id, segment.text)
+            replacement = retranslate_line(
+                segment,
+                translator,
+                target_lang=target_tag,
+                current=current,
+                feedback=reason,
+                context=job.context,
+                glossary=head.glossary.pairs,
+                previous_lines=previous,
+            )
+            if replacement is None:
+                continue
+            entries[line_id] = TranslationEntry(text=replacement, chunk=0, attempt=FALLBACK_ATTEMPT)
+            translation = TranslationResult(
+                source_lang=translation.source_lang,
+                target_lang=translation.target_lang,
+                entries=dict(entries),
+                chunks=translation.chunks,
+                calls=translation.calls + 1,
+                fingerprint=translation.fingerprint,
+            )
+            audit_flags = list(mark_fixed(audit_flags, line_id, FIX_TRANSLATED))
+        if any(flag.fix for flag in audit_flags):
+            write_translated(work_dir / TRANSLATED_FILENAME, translation)
+
     policy = CuePolicy(**cue.model_dump())
     fit_glossary = head.glossary.targets if to_translate else ()
     fingerprint = cue_fingerprint(
@@ -947,6 +1054,10 @@ def _tail(
     )
     if ran_fit:
         report("fit")
+
+    # The audit's coverage checks need the finished cues: every kept line must sit under a
+    # cue and every cue over a kept line. They add flags to `qa.json` and change nothing.
+    audit_flags.extend(audit_cues(kept, fitted.cues))
 
     stem = deliverable_stem(job.input_path, target.tag, deliverables.naming)
     written: dict[str, Path] = {}
@@ -996,6 +1107,7 @@ def _tail(
         glossary_warning=head.glossary_warning,
         dropped=routing.dropped,
         flagged=flagged,
+        audit=tuple(audit_flags),
     )
     if head.onscreen is not None:
         block = head.onscreen.qa.to_dict()
@@ -1025,6 +1137,7 @@ def _tail(
         work_dir=work_dir,
         dropped=routing.dropped,
         flagged=flagged,
+        audit=tuple(audit_flags),
     )
 
 
@@ -1070,6 +1183,8 @@ def run_targets(
     detector: LanguageDetector | None = None,
     localizer: LineLocalizer | None = None,
     picker: MeaningPicker | None = None,
+    language_auditor: LanguageAuditor | None = None,
+    reviewer: OutputReviewer | None = None,
     language_tag_for: Callable[[str], str | None] | None = None,
     on_progress: ProgressSink | None = None,
 ) -> RunSet:
@@ -1124,6 +1239,7 @@ def run_targets(
                 detector=detector,
                 localizer=localizer,
                 picker=picker,
+                language_auditor=language_auditor,
                 language_tag_for=language_tag_for,
                 on_progress=on_progress,
             )
@@ -1152,6 +1268,7 @@ def run_targets(
                     on_stage=on_stage,
                     work_dir=job.job_dir / tag if shared else job.job_dir,
                     deliverables=deliverables or Deliverables(job.input_path.parent),
+                    reviewer=reviewer,
                     on_progress=on_progress,
                 )
                 results.append(result)
@@ -1193,6 +1310,8 @@ def run_job(
     detector: LanguageDetector | None = None,
     localizer: LineLocalizer | None = None,
     picker: MeaningPicker | None = None,
+    language_auditor: LanguageAuditor | None = None,
+    reviewer: OutputReviewer | None = None,
     language_tag_for: Callable[[str], str | None] | None = None,
     on_progress: ProgressSink | None = None,
 ) -> RunResult:
@@ -1237,6 +1356,7 @@ def run_job(
                 detector=detector,
                 localizer=localizer,
                 picker=picker,
+                language_auditor=language_auditor,
                 language_tag_for=language_tag_for,
                 on_progress=on_progress,
             )
@@ -1257,6 +1377,7 @@ def run_job(
                 on_stage=on_stage,
                 work_dir=job.job_dir,
                 deliverables=Deliverables(job.input_path.parent, ("srt",)),
+                reviewer=reviewer,
                 on_progress=on_progress,
             )
     except JobLockedError as error:

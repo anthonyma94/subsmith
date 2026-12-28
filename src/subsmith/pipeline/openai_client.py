@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from subsmith.languages.profile import LanguageProfile
+from subsmith.pipeline.audit import AuditRejected, AuditUnavailable
 from subsmith.pipeline.glossary import MAX_TERMS, GlossaryError, NominatedTerm, NominatorError
 from subsmith.pipeline.labelling import (
     OTHER_LANGUAGE,
@@ -607,6 +608,90 @@ Answer again with one JSON object of the shape above, naming only ids that were 
 """
 
 
+# One call per target, after translation: the final subtitle text shown beside the source
+# line it came from. The English alone cannot show a defect upstream of translation; the
+# source beside it can.
+OUTPUT_REVIEW_TEMPLATE = """\
+You check the final subtitle text of one video against the recognised source line it was
+made from and the scene context.
+For every line you receive its id, the language it is spoken in, the recognised source
+text, and the final subtitle text a viewer will read. Flag a line only for a clear defect:
+- the subtitle says something the source does not (wrong meaning, a name the context
+  contradicts, an invented clause);
+- the subtitle drops a word or clause the source carries;
+- the subtitle is still in the source language or another script instead of the target
+  language, or is blank.
+Do not flag a line because another wording would read better, because slang is lost, or
+because the source line itself is short or odd: you judge the subtitle against the source
+it was given. Most lines are correct.
+Answer with one JSON object and nothing else:
+{{"flagged": [{{"id": 12, "reason": "one short sentence"}}]}}
+Answer {{"flagged": []}} when every line reads right.
+"""
+
+
+OUTPUT_REVIEW_CORRECTION_TEMPLATE = """
+
+## Correction
+Your previous answer was rejected: {error}
+Answer again with one JSON object of the shape above, naming only ids that were given.
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class OpenAIOutputReviewer:
+    """`OutputReviewer` over an OpenAI-compatible endpoint, one call per target."""
+
+    client: ChatClient
+
+    def review(
+        self,
+        lines: Sequence[Any],
+        *,
+        context: str = "",
+    ) -> tuple[Any, ...]:
+        if not lines:
+            return ()
+        system = OUTPUT_REVIEW_TEMPLATE
+        if context.strip():
+            system += f"\n## Scene context\n{context.strip()}\n"
+        payload = json.dumps(
+            [
+                {
+                    "id": line.line_id,
+                    "language": line.language or "",
+                    "source": line.source,
+                    "subtitle": line.text,
+                }
+                for line in lines
+            ],
+            ensure_ascii=False,
+        )
+        ids = tuple(line.line_id for line in lines)
+        system_with_correction = system
+        for attempt in (1, 2):
+            try:
+                content = _complete(
+                    self.client,
+                    (
+                        {"role": "system", "content": system_with_correction},
+                        {"role": "user", "content": payload},
+                    ),
+                    call="review",
+                )
+            except RequestFailed as error:
+                raise AuditUnavailable(str(error)) from error
+            try:
+                return validate_flags(_parse(content), ids)
+            except (ResponseRejected, LocalizationRejected) as error:
+                if attempt == 2:
+                    raise AuditRejected(str(error)) from error
+                system_with_correction = system + OUTPUT_REVIEW_CORRECTION_TEMPLATE.format(
+                    error=error
+                )
+        raise AssertionError("the retry loop returns or raises")
+
+
 def _parse_nominated(content: str) -> tuple[NominatedTerm, ...]:
     try:
         answer = json.loads(content)
@@ -673,6 +758,8 @@ __all__ = [
     "LOCALIZATION_TEMPLATE",
     "MEANING_PICKER_TEMPLATE",
     "NOMINATION_TEMPLATE",
+    "OUTPUT_REVIEW_CORRECTION_TEMPLATE",
+    "OUTPUT_REVIEW_TEMPLATE",
     "REFUSAL_MARKERS",
     "REFUSAL_STATUSES",
     "ChatClient",
@@ -680,6 +767,7 @@ __all__ = [
     "OpenAILanguageLabeller",
     "OpenAILineLocalizer",
     "OpenAIMeaningPicker",
+    "OpenAIOutputReviewer",
     "OpenAITermNominator",
     "OpenAITranslator",
     "chat_client_from_settings",

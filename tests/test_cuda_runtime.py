@@ -41,6 +41,7 @@ from tests.fakes import (
     FakeLanguageDetector,
     FakeMediaRunner,
     FakeNominator,
+    FakeReviewer,
     FakeTranscriber,
     FakeTranslator,
     RunDetection,
@@ -668,6 +669,7 @@ def test_a_provisioning_failure_runs_on_cpu_with_a_warning_naming_the_library(
         runner=FakeMediaRunner(),
         translator_for=lambda target: FakeTranslator(),
         nominator=FakeNominator(),
+        reviewer=FakeReviewer(),
         onscreen=OnscreenStage(engine=EngineName.OFF),
         detector=FakeLanguageDetector((RunDetection(SpeechRun(0, 60_000), "ko"),)),
     )

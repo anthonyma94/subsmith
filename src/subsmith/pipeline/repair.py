@@ -113,7 +113,7 @@ def repair_flagged(
     repaired = replace(
         segment,
         text=candidate.text,
-        words=_words_within(candidate.words, segment.start_ms, segment.end_ms),
+        words=words_within(candidate.words, segment.start_ms, segment.end_ms),
         language=candidate.language or segment.language,
     )
     return repaired, RepairOutcome(
@@ -124,7 +124,7 @@ def repair_flagged(
     )
 
 
-def _words_within(words: Sequence[Word], start_ms: int, end_ms: int) -> tuple[Word, ...]:
+def words_within(words: Sequence[Word], start_ms: int, end_ms: int) -> tuple[Word, ...]:
     """The candidate's words that fall inside the line's span, clamped to it.
 
     A repaired candidate was decoded from a longer window, so its word times reach past
@@ -149,4 +149,5 @@ __all__ = [
     "RepairOutcome",
     "Repairer",
     "repair_flagged",
+    "words_within",
 ]

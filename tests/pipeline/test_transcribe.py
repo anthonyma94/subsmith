@@ -17,13 +17,16 @@ from typing import Any
 
 import pytest
 
+from subsmith.languages.script import HANGUL, JAPANESE
+from subsmith.pipeline.audit import LANGUAGE_MARGIN, LanguageFinding
 from subsmith.pipeline.interpretation import SpeechRun
 from subsmith.pipeline.transcribe import (
+    FasterWhisperLanguageAuditor,
     FasterWhisperTranscriber,
     TranscriptionError,
     resolve_device,
 )
-from subsmith.pipeline.types import PASS_ONE, PASS_TWO
+from subsmith.pipeline.types import PASS_ONE, PASS_TWO, Segment, Word
 
 
 def raw_segment(start: float, end: float, text: str, *words: tuple[str, float, float]) -> Any:
@@ -665,3 +668,109 @@ def test_a_local_model_directory_is_opened_without_fetching_weights(
     transcriber.transcribe(Path("audio.wav"))
 
     assert factory.created[0][0] == str(model_dir)
+
+
+# --- the language auditor: a line's own audio against its label ------------------------
+
+
+def scored_segment(start: float, end: float, text: str, logprob: float) -> Any:
+    """One object shaped like a faster-whisper segment, with an avg_logprob."""
+    return SimpleNamespace(
+        start=start,
+        end=end,
+        text=text,
+        avg_logprob=logprob,
+        words=[SimpleNamespace(word=text, start=start, end=end)],
+    )
+
+
+class LanguageScoringModel(SliceLanguageModel):
+    """Forced decodes answer from `by_language`: language -> (score, text)."""
+
+    def __init__(self, by_language: dict[str, tuple[float, str]]) -> None:
+        super().__init__()
+        self.by_language = by_language
+        self.forced_languages: list[str] = []
+
+    def transcribe(self, audio: Any, **options: Any) -> tuple[Any, Any]:
+        language = str(options.get("language", ""))
+        self.forced_languages.append(language)
+        if language in self.by_language:
+            score, text = self.by_language[language]
+            segment = scored_segment(0.0, 1.0, text, score)
+            if text == "":
+                return iter([]), SimpleNamespace(duration=self.duration, language=language)
+            return iter([segment]), SimpleNamespace(duration=self.duration, language=language)
+        return iter([]), SimpleNamespace(duration=self.duration, language=language)
+
+
+def auditor_for(
+    by_language: dict[str, tuple[float, str]],
+) -> tuple[FasterWhisperLanguageAuditor, LanguageScoringModel]:
+    model = LanguageScoringModel(by_language)
+    transcriber = FasterWhisperTranscriber(
+        "tiny",
+        device="cpu",
+        model_factory=Factory(model),
+        audio_loader=lambda _path: RecordingSamples(160_000),
+        speech_segmenter=lambda _samples: [{"start": 0, "end": 160_000}],
+    )
+    transcriber.transcribe(Path("audio.wav"))
+    model.forced_languages.clear()
+    auditor = FasterWhisperLanguageAuditor(
+        transcriber, (("ko", HANGUL), ("ja", JAPANESE)), margin=LANGUAGE_MARGIN
+    )
+    return auditor, model
+
+
+def test_a_line_whose_own_audio_fits_another_language_better_is_reported() -> None:
+    auditor, model = auditor_for(
+        {"ko": (-0.79, "오늘 와주셔서"), "ja": (-0.29, "今日来てくださって")}
+    )
+    segment = Segment(
+        id=13,
+        start_ms=0,
+        end_ms=1_000,
+        text="오늘 와주셔서",
+        words=(Word(text="오늘", start_ms=0, end_ms=1_000),),
+        language="ko",
+    )
+
+    finding = auditor.better(segment)
+
+    assert isinstance(finding, LanguageFinding)
+    assert finding.language == "ja"
+    assert finding.text == "今日来てくださって"
+    assert finding.margin == round(-0.29 - -0.79, 3)
+    assert [word.text for word in finding.words] == ["今日来てくださって"]
+    assert model.forced_languages == ["ko", "ja"]
+
+
+def test_a_margin_under_the_threshold_or_a_label_that_agrees_keeps_the_line() -> None:
+    close, _ = auditor_for({"ko": (-0.41, "오늘 와주셔서"), "ja": (-0.37, "今日来てくださって")})
+    segment = Segment(
+        id=1,
+        start_ms=0,
+        end_ms=1_000,
+        text="오늘 와주셔서",
+        words=(Word(text="오늘", start_ms=0, end_ms=1_000),),
+        language="ko",
+    )
+    assert close.better(segment) is None
+
+    agrees, _ = auditor_for({"ko": (-0.20, "오늘 와주셔서"), "ja": (-0.90, "今日来てくださって")})
+    assert agrees.better(segment) is None
+
+
+def test_a_candidate_whose_text_is_not_in_its_own_script_is_not_a_finding() -> None:
+    auditor, _ = auditor_for({"ko": (-0.79, "오늘 와주셔서"), "ja": (-0.29, "오늘 와주셔서")})
+    segment = Segment(
+        id=1,
+        start_ms=0,
+        end_ms=1_000,
+        text="오늘 와주셔서",
+        words=(Word(text="오늘", start_ms=0, end_ms=1_000),),
+        language="ko",
+    )
+
+    assert auditor.better(segment) is None

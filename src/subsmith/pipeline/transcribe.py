@@ -426,6 +426,133 @@ class FasterWhisperRepairer:
         return out
 
 
+class FasterWhisperLanguageAuditor:
+    """Re-decodes a line's own slice in the other candidate languages and compares scores.
+
+    Candidates are `(token, script)` pairs the caller admits (a Latin-script language is
+    never one: the recogniser treats it as a translation target, finding 03). The line's
+    labelled language is decoded the same way as the baseline; another candidate wins only
+    when its avg_logprob beats the baseline by `LANGUAGE_MARGIN`, its text is written in
+    its own script and it is not blank. Everything is temperature 0, beam 1, on the same
+    samples the transcriber already decoded.
+    """
+
+    def __init__(
+        self,
+        transcriber: FasterWhisperTranscriber,
+        candidates: Sequence[tuple[str, Any]],
+        *,
+        margin: float | None = None,
+    ) -> None:
+        from subsmith.pipeline.audit import LANGUAGE_MARGIN
+
+        self._transcriber = transcriber
+        self._candidates = tuple(candidates)
+        self._margin = LANGUAGE_MARGIN if margin is None else margin
+
+    def better(self, segment: Any) -> Any:
+        from subsmith.pipeline.audit import LanguageFinding
+        from subsmith.pipeline.repair import words_within
+
+        transcriber = self._transcriber
+        samples = transcriber._samples
+        model = transcriber._model
+        if samples is None or model is None:
+            return None
+        label = (segment.language or "").strip().lower()
+        if not label:
+            return None
+        start = round(segment.start_ms * SAMPLE_RATE_HZ / _MILLI)
+        stop = round(segment.end_ms * SAMPLE_RATE_HZ / _MILLI)
+        if stop <= start:
+            return None
+        piece = samples[start:stop]
+        baseline = self._score(model, piece, label)
+        if baseline is None or baseline == float("-inf"):
+            return None
+        best: tuple[float, str, list[Any]] | None = None
+        for token, script in self._candidates:
+            key = token.strip().lower()
+            if not key or key == label:
+                continue
+            decoded = self._decode(model, piece, key)
+            if decoded is None:
+                continue
+            score, raws = decoded
+            if score == float("-inf"):
+                continue
+            text = " ".join((getattr(raw, "text", "") or "").strip() for raw in raws).strip()
+            if not text or not script.covers(text):
+                continue
+            if score < baseline + self._margin:
+                continue
+            if best is None or score > best[0]:
+                best = (score, key, raws)
+        if best is None:
+            return None
+        score, key, raws = best
+        pieces = [
+            built
+            for raw in raws
+            if (
+                built := transcriber._segment(
+                    raw, pass_index=segment.pass_index, id=segment.id, offset_ms=segment.start_ms
+                )
+            )
+            is not None
+        ]
+        text = " ".join(piece.text.strip() for piece in pieces).strip()
+        words = words_within(
+            tuple(word for piece in pieces for word in piece.words),
+            segment.start_ms,
+            segment.end_ms,
+        )
+        if not text or not words:
+            return None
+        return LanguageFinding(
+            line_id=segment.id,
+            language=key,
+            text=text,
+            words=words,
+            margin=round(score - baseline, 3),
+        )
+
+    def _decode(self, model: Any, piece: Any, language: str) -> tuple[float, list[Any]] | None:
+        options: dict[str, Any] = {
+            "language": language,
+            "temperature": [TRANSCRIBE_TEMPERATURE],
+            "beam_size": 1,
+            "word_timestamps": True,
+            "condition_on_previous_text": False,
+            "vad_filter": False,
+        }
+        try:
+            raws, _info = model.transcribe(piece, **options)
+            raws = list(raws)
+        except Exception:
+            return None
+        return self._mean_logprob(raws), raws
+
+    def _score(self, model: Any, piece: Any, language: str) -> float | None:
+        decoded = self._decode(model, piece, language)
+        if decoded is None:
+            return None
+        score, raws = decoded
+        if not raws:
+            return None
+        return score
+
+    @staticmethod
+    def _mean_logprob(raws: Sequence[Any]) -> float:
+        values = [
+            float(value)
+            for raw in raws
+            if isinstance(value := getattr(raw, "avg_logprob", None), int | float)
+            and not isinstance(value, bool)
+        ]
+        return min(values) if values else float("-inf")
+
+
 class FasterWhisperTranscriber:
     """A `Transcriber` over faster-whisper, with the model loaded on first use."""
 
@@ -833,6 +960,7 @@ __all__ = [
     "SENTENCE_MIN_MS",
     "TRANSCRIBE_TEMPERATURE",
     "VAD_CHUNK_MS",
+    "FasterWhisperLanguageAuditor",
     "FasterWhisperRepairer",
     "FasterWhisperTranscriber",
     "TranscriptionError",

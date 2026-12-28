@@ -158,6 +158,7 @@ def measure_qa(
     glossary_warning: str = "",
     dropped: Sequence[DroppedSpan] = (),
     flagged: Sequence[tuple[int, str, str, str, str]] = (),
+    audit: Sequence[Any] = (),
 ) -> dict[str, Any]:
     """Every field of the report, computed from the artifacts they describe."""
     cue_list = tuple(cues)
@@ -170,44 +171,48 @@ def measure_qa(
         1 for previous, cue in itertools.pairwise(cue_list) if cue.start_ms < previous.end_ms
     )
     adjustments = [adjustment for cue in cue_list for adjustment in cue.adjustments]
-    return {
-        "cue_count": len(cue_list),
-        "covered_duration_ms": sum(durations),
-        "average_cps": round(sum(speeds) / len(speeds), 3) if speeds else 0.0,
-        "longest_line": max((len(line) for cue in cue_list for line in cue.lines), default=0),
-        "overlap_count": overlaps,
-        "max_cue_to_word_delta_ms": max(
-            (_cue_to_word_delta(cue, segment_list) for cue in cue_list), default=0
-        ),
-        "trims": sum(1 for adjustment in adjustments if adjustment.kind == "trim"),
-        "condenses": sum(1 for adjustment in adjustments if adjustment.kind == "condense"),
-        "glossary_warnings": list(glossary_audit(cue_list, segment_list, glossary)),
-        "glossary_warning": glossary_warning,
-        "first_speech_onset_ms": onset_ms,
-        "first_cue_start_ms": cue_list[0].start_ms if cue_list else None,
-        "untranslated_count": len(untranslated),
-        "pass_disagreements": list(disagreements),
-        "offset_ms": offset_ms,
-        "device": device,
-        "model": model,
-        "source_tag": source_tag,
-        "target_tag": target_tag,
-        "dropped": [span.to_dict() for span in dropped],
-    } | (
+    return (
         {
-            "flagged": [
-                {
-                    "id": segment_id,
-                    "reason": reason,
-                    "term": term,
-                    "rendering": rendering,
-                    "repair": chosen,
-                }
-                for segment_id, reason, term, rendering, chosen in flagged
-            ]
+            "cue_count": len(cue_list),
+            "covered_duration_ms": sum(durations),
+            "average_cps": round(sum(speeds) / len(speeds), 3) if speeds else 0.0,
+            "longest_line": max((len(line) for cue in cue_list for line in cue.lines), default=0),
+            "overlap_count": overlaps,
+            "max_cue_to_word_delta_ms": max(
+                (_cue_to_word_delta(cue, segment_list) for cue in cue_list), default=0
+            ),
+            "trims": sum(1 for adjustment in adjustments if adjustment.kind == "trim"),
+            "condenses": sum(1 for adjustment in adjustments if adjustment.kind == "condense"),
+            "glossary_warnings": list(glossary_audit(cue_list, segment_list, glossary)),
+            "glossary_warning": glossary_warning,
+            "first_speech_onset_ms": onset_ms,
+            "first_cue_start_ms": cue_list[0].start_ms if cue_list else None,
+            "untranslated_count": len(untranslated),
+            "pass_disagreements": list(disagreements),
+            "offset_ms": offset_ms,
+            "device": device,
+            "model": model,
+            "source_tag": source_tag,
+            "target_tag": target_tag,
+            "dropped": [span.to_dict() for span in dropped],
         }
-        if flagged
-        else {}
+        | (
+            {
+                "flagged": [
+                    {
+                        "id": segment_id,
+                        "reason": reason,
+                        "term": term,
+                        "rendering": rendering,
+                        "repair": chosen,
+                    }
+                    for segment_id, reason, term, rendering, chosen in flagged
+                ]
+            }
+            if flagged
+            else {}
+        )
+        | ({"audit": [flag.to_dict() for flag in audit]} if audit else {})
     )
 
 

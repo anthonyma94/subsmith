@@ -327,3 +327,64 @@ def test_progress_reports_each_finished_chunk_against_the_planned_count(tmp_path
     )
 
     assert seen == [(1, 3), (2, 3), (3, 3)]
+
+
+# --- one line asked again with a reviewer's reason -------------------------------------
+
+
+def test_a_retranslated_line_takes_the_new_text_when_it_differs() -> None:
+    from subsmith.pipeline.translate import retranslate_line
+
+    segment = GOLDEN_SEGMENTS[1]
+    translator = FakeTranslator({segment.id: "Something else entirely."})
+
+    text = retranslate_line(
+        segment,
+        translator,
+        target_lang="en",
+        current="Is something going on?",
+        feedback="it says the wrong thing",
+        context="a stage",
+        glossary=(("지효", "Jihyo"),),
+        previous_lines=("You really came early today.",),
+    )
+
+    assert text == "Something else entirely."
+    request = translator.requests[0]
+    assert [unit.id for unit in request.units] == [segment.id]
+    assert request.feedback == "it says the wrong thing"
+    assert request.context == "a stage"
+    assert request.glossary == (("지효", "Jihyo"),)
+    assert request.previous_lines == ("You really came early today.",)
+
+
+def test_a_retranslated_line_that_repeats_itself_or_is_blank_is_not_accepted() -> None:
+    from subsmith.pipeline.translate import retranslate_line
+
+    segment = GOLDEN_SEGMENTS[1]
+    same = retranslate_line(
+        segment,
+        FakeTranslator({segment.id: "Is something going on?"}),
+        target_lang="en",
+        current="Is something going on?",
+        feedback="wrong",
+    )
+    assert same is None
+
+    blank = retranslate_line(
+        segment,
+        FakeTranslator({segment.id: "   "}),
+        target_lang="en",
+        current="Is something going on?",
+        feedback="wrong",
+    )
+    assert blank is None
+
+    dead = retranslate_line(
+        segment,
+        FakeTranslator(raises=RequestFailed("gateway down")),
+        target_lang="en",
+        current="Is something going on?",
+        feedback="wrong",
+    )
+    assert dead is None

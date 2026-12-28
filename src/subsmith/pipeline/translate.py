@@ -517,6 +517,47 @@ def translate_segments(
     )
 
 
+def retranslate_line(
+    segment: Segment,
+    translator: Translator,
+    *,
+    target_lang: str,
+    current: str,
+    feedback: str,
+    context: str = "",
+    glossary: Sequence[tuple[str, str]] = (),
+    previous_lines: Sequence[str] = (),
+) -> str | None:
+    """Ask the translator for one line again with a reviewer's reason as feedback.
+
+    Returns the new subtitle text only when the answer is a single non-blank string that
+    differs from `current`; a failed call, a rejected answer or the same text again returns
+    None, and the caller keeps what it had.
+    """
+    unit = TranslationUnit(
+        id=segment.id,
+        text=segment.text,
+        language=(segment.language or "").strip().lower(),
+    )
+    request = TranslationRequest(
+        units=(unit,),
+        source_lang=unit.language or source_lang_header((segment,)),
+        target_lang=target_lang,
+        context=context,
+        glossary=_chunk_glossary(Chunk(index=0, units=(unit,), language=unit.language), glossary),
+        previous_lines=tuple(previous_lines),
+        feedback=feedback,
+    )
+    calls = _Calls()
+    texts, _attempts, _error = _ask_chunk(
+        Chunk(index=0, units=(unit,), language=unit.language), request, translator, calls
+    )
+    text = texts.get(segment.id)
+    if text is None or not text.strip() or text.strip() == current.strip():
+        return None
+    return text
+
+
 def write_translated(path: Path, result: TranslationResult) -> Path:
     """Write `translated.json` in one replace, so a kill never leaves half a file."""
     path = Path(path)
@@ -665,6 +706,7 @@ __all__ = [
     "TranslationResult",
     "chunk_segments",
     "load_translated",
+    "retranslate_line",
     "source_lang_header",
     "translate_segments",
     "translation_fingerprint",
