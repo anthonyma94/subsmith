@@ -99,3 +99,30 @@ def test_the_repaired_segment_keeps_the_line_span_and_takes_the_candidates_words
     assert (repaired.start_ms, repaired.end_ms) == (SEG.start_ms, SEG.end_ms)
     assert repaired.words == words
     assert outcome is not None
+
+
+def test_a_repaired_lines_words_are_clamped_to_its_span() -> None:
+    # A wider-window decode word-times the neighbouring lines too; words outside the
+    # flagged span are dropped and words straddling an edge are clamped to it.
+    words = (
+        Word("전", SEG.start_ms - 600, SEG.start_ms - 100),
+        Word("앞", SEG.start_ms - 300, SEG.start_ms + 200),
+        Word("안", SEG.start_ms + 400, SEG.end_ms - 400),
+        Word("뒤", SEG.end_ms - 200, SEG.end_ms + 300),
+        Word("밖", SEG.end_ms + 500, SEG.end_ms + 900),
+    )
+    candidate = replace(_candidate("new text", "back"), words=words)
+    repaired, outcome = repair_flagged(
+        SEG,
+        flag=FLAG,
+        repairer=FakeRepairer((_candidate(SEG.text, "original"), candidate)),
+        picker=FakePicker(1),
+    )
+
+    assert (repaired.start_ms, repaired.end_ms) == (SEG.start_ms, SEG.end_ms)
+    assert [(word.text, word.start_ms, word.end_ms) for word in repaired.words] == [
+        ("앞", SEG.start_ms, SEG.start_ms + 200),
+        ("안", SEG.start_ms + 400, SEG.end_ms - 400),
+        ("뒤", SEG.end_ms - 200, SEG.end_ms),
+    ]
+    assert outcome is not None
