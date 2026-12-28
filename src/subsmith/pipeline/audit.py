@@ -53,6 +53,11 @@ FIX_NONE = ""
 FIX_TRANSLATED = "translated"
 FIX_REDECODED = "redecoded"
 
+# A flagged line's re-translation is sent back to the reviewer, and retried with the new
+# reason, up to this many times. A line still flagged after the last retry stays unfixed
+# and is what the rescue tool is offered.
+AUDIT_RETRY_LIMIT = 3
+
 
 class AuditError(Exception):
     """The final-output audit's model call could not return a usable answer."""
@@ -277,6 +282,7 @@ __all__ = [
     "AUDIT_KINDS",
     "AUDIT_LANGUAGE",
     "AUDIT_MEANING",
+    "AUDIT_RETRY_LIMIT",
     "AUDIT_UNCOVERED",
     "FIX_NONE",
     "FIX_REDECODED",

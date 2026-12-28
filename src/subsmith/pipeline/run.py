@@ -42,9 +42,11 @@ from subsmith.onscreen.run import OnscreenResult, OnscreenStage, resolve_engine,
 from subsmith.paths import JobLock, JobLockedError
 from subsmith.pipeline.ass import write_ass
 from subsmith.pipeline.audit import (
+    AUDIT_RETRY_LIMIT,
     FIX_TRANSLATED,
     AuditFlag,
     LanguageAuditor,
+    OutputLine,
     OutputReviewer,
     audit_cues,
     audit_language,
@@ -1001,10 +1003,12 @@ def _tail(
             context=job.context,
         )
     audit_flags.extend(text_flags)
+    changed_text = False
     if retranslate and translator is not None:
         order = [segment.id for segment in kept]
+        by_id = {item.id: item for item in kept}
         for line_id, reason in retranslate:
-            segment = next((item for item in kept if item.id == line_id), None)
+            segment = by_id.get(line_id)
             if segment is None:
                 continue
             position = order.index(line_id)
@@ -1013,30 +1017,65 @@ def _tail(
                 for earlier in order[max(0, position - PREVIOUS_LINE_LIMIT) : position]
             ]
             current = translation.translations.get(line_id, segment.text)
-            replacement = retranslate_line(
-                segment,
-                translator,
-                target_lang=target_tag,
-                current=current,
-                feedback=reason,
-                context=job.context,
-                glossary=head.glossary.pairs,
-                previous_lines=previous,
-            )
-            if replacement is None:
-                continue
-            entries[line_id] = TranslationEntry(text=replacement, chunk=0, attempt=FALLBACK_ATTEMPT)
-            translation = TranslationResult(
-                source_lang=translation.source_lang,
-                target_lang=translation.target_lang,
-                entries=dict(entries),
-                chunks=translation.chunks,
-                calls=translation.calls + 1,
-                fingerprint=translation.fingerprint,
-            )
-            audit_flags = list(mark_fixed(audit_flags, line_id, FIX_TRANSLATED))
-        if any(flag.fix for flag in audit_flags):
-            write_translated(work_dir / TRANSLATED_FILENAME, translation)
+            feedback = reason
+            fixed = False
+            # Each re-translation goes back to the reviewer: a text is accepted only when
+            # the reviewer no longer flags the line, not merely because it changed. Up to
+            # AUDIT_RETRY_LIMIT tries; a line still flagged afterwards is left unfixed so
+            # the rescue tool is offered it.
+            for _attempt in range(AUDIT_RETRY_LIMIT):
+                replacement = retranslate_line(
+                    segment,
+                    translator,
+                    target_lang=target_tag,
+                    current=current,
+                    feedback=feedback,
+                    context=job.context,
+                    glossary=head.glossary.pairs,
+                    previous_lines=previous,
+                )
+                if replacement is None:
+                    break
+                current = replacement
+                entries[line_id] = TranslationEntry(
+                    text=replacement, chunk=0, attempt=FALLBACK_ATTEMPT
+                )
+                translation = TranslationResult(
+                    source_lang=translation.source_lang,
+                    target_lang=translation.target_lang,
+                    entries=dict(entries),
+                    chunks=translation.chunks,
+                    calls=translation.calls + 1,
+                    fingerprint=translation.fingerprint,
+                )
+                changed_text = True
+                if reviewer is None:
+                    fixed = True
+                    break
+                try:
+                    recheck = reviewer.review(
+                        [
+                            OutputLine(
+                                line_id=line_id,
+                                language=(segment.language or "").strip().lower(),
+                                source=segment.text,
+                                text=replacement,
+                            )
+                        ],
+                        context=job.context,
+                    )
+                except Exception:
+                    fixed = True
+                    break
+                still = [flag for flag in recheck if flag.line_id == line_id]
+                if not still:
+                    fixed = True
+                    break
+                feedback = still[0].reason
+            if fixed:
+                audit_flags = list(mark_fixed(audit_flags, line_id, FIX_TRANSLATED))
+    if changed_text:
+        write_translated(work_dir / TRANSLATED_FILENAME, translation)
 
     # The rescue tool: a bounded orchestrator loop over the lines the audit flagged and
     # left unfixed, with the audio (listen) and the translator (translate) as its two

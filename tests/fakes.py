@@ -330,21 +330,24 @@ class FakeLocalizer:
 
 
 class FakeReviewer:
-    """Answers canned output-review flags, or an error, and records each call."""
+    """Answers canned output-review flags, or an error, and records each call.
+
+    `flags` is answered on every call. With `script`, each call takes the next entry
+    (a mapping of id to reason, a sequence of flags, or None for a clean answer) and a
+    call past the end answers clean.
+    """
 
     def __init__(
         self,
         flags: Mapping[int, Any] | Sequence[Any] | None = None,
         *,
         error: Exception | None = None,
+        script: Sequence[Any] | None = None,
     ) -> None:
-        if isinstance(flags, Mapping):
-            self.flags = tuple(
-                value if not isinstance(value, str) else LineFlag(line_id=key, reason=value)
-                for key, value in flags.items()
-            )
-        else:
-            self.flags = tuple(flags or ())
+        self.flags = _review_flags(flags)
+        self.script: list[tuple[Any, ...]] | None = (
+            None if script is None else [_review_flags(entry) for entry in script]
+        )
         self.error = error
         self.calls: list[dict[str, object]] = []
 
@@ -352,7 +355,20 @@ class FakeReviewer:
         self.calls.append({"lines": tuple(lines), "context": context})
         if self.error is not None:
             raise self.error
-        return self.flags
+        if self.script is None:
+            return self.flags
+        if not self.script:
+            return ()
+        return self.script.pop(0)
+
+
+def _review_flags(flags: Mapping[int, Any] | Sequence[Any] | None) -> tuple[Any, ...]:
+    if isinstance(flags, Mapping):
+        return tuple(
+            value if not isinstance(value, str) else LineFlag(line_id=key, reason=value)
+            for key, value in flags.items()
+        )
+    return tuple(flags or ())
 
 
 class FakeRescueModel:

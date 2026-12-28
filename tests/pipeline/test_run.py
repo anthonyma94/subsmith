@@ -673,7 +673,7 @@ def test_the_output_reviewer_flag_is_retranslated_and_recorded_in_qa(
 ) -> None:
     job = make_job(source, tmp_path)
     translator = FakeTranslator(dict(GOLDEN_TRANSLATIONS))
-    reviewer = FakeReviewer({2: "it says the wrong thing"})
+    reviewer = FakeReviewer(script=[{2: "it says the wrong thing"}, None])
 
     def swap_on_reask(inner: FakeTranslator) -> None:
         if len(inner.requests) == 2:
@@ -689,7 +689,10 @@ def test_the_output_reviewer_flag_is_retranslated_and_recorded_in_qa(
         reviewer=reviewer,
     )
 
-    assert len(reviewer.calls) == 1
+    assert len(reviewer.calls) == 2
+    recheck_lines = reviewer.calls[1]["lines"]
+    assert isinstance(recheck_lines, tuple)
+    assert [line.text for line in recheck_lines] == ["Is something the matter?"]
     qa = read_json(result.qa_path)
     assert qa["audit"] == [
         {
@@ -705,6 +708,118 @@ def test_the_output_reviewer_flag_is_retranslated_and_recorded_in_qa(
     assert result.srt_path is not None
     assert "Is something the matter?" in result.srt_path.read_text(encoding="utf-8")
     assert "Is something going on?" not in result.srt_path.read_text(encoding="utf-8")
+
+
+def test_a_retranslation_is_rechecked_three_times_with_each_new_reason_then_left_unfixed(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path)
+    translator = FakeTranslator(dict(GOLDEN_TRANSLATIONS))
+
+    def reword_each_time(inner: FakeTranslator) -> None:
+        if len(inner.requests) >= 2:
+            inner.canned[2] = f"Reworded {len(inner.requests) - 1}."
+
+    translator.on_request = reword_each_time
+    reviewer = FakeReviewer(
+        script=[{2: "wrong"}, {2: "still wrong 1"}, {2: "still wrong 2"}, {2: "still wrong 3"}]
+    )
+    result = run_job(
+        job,
+        transcriber=FakeTranscriber(),
+        translator=translator,
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+        reviewer=reviewer,
+    )
+
+    assert len(translator.requests) == 4
+    assert [request.feedback for request in translator.requests[1:]] == [
+        "wrong",
+        "still wrong 1",
+        "still wrong 2",
+    ]
+    assert len(reviewer.calls) == 4
+    rechecks = [call["lines"] for call in reviewer.calls[1:]]
+    for lines in rechecks:
+        assert isinstance(lines, tuple)
+    assert [[line.text for line in lines] for lines in rechecks if isinstance(lines, tuple)] == [
+        ["Reworded 1."],
+        ["Reworded 2."],
+        ["Reworded 3."],
+    ]
+    assert read_json(result.qa_path)["audit"] == [
+        {"id": 2, "kind": "meaning", "reason": "wrong", "fix": ""}
+    ]
+    assert result.srt_path is not None
+    assert "Reworded 3." in result.srt_path.read_text(encoding="utf-8")
+
+
+def test_a_line_still_flagged_after_three_retries_is_offered_to_the_rescue_model(
+    source: Path, tmp_path: Path
+) -> None:
+    from subsmith.pipeline.rescue import RescueAction
+
+    job = make_job(source, tmp_path)
+    translator = FakeTranslator(dict(GOLDEN_TRANSLATIONS))
+
+    def reword_each_time(inner: FakeTranslator) -> None:
+        if len(inner.requests) >= 2:
+            inner.canned[2] = f"Reworded {len(inner.requests) - 1}."
+
+    translator.on_request = reword_each_time
+    reviewer = FakeReviewer(
+        script=[{2: "wrong"}, {2: "still wrong 1"}, {2: "still wrong 2"}, {2: "still wrong 3"}]
+    )
+    rescue_model = FakeRescueModel([RescueAction(kind="accept", text="Rescued wording.")])
+    result = run_job(
+        job,
+        transcriber=FakeTranscriber(),
+        translator=translator,
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+        reviewer=reviewer,
+        rescue_model=rescue_model,
+        rescue_tools=FakeRescueTools(),
+    )
+
+    assert len(rescue_model.requests) == 1
+    assert rescue_model.requests[0].subtitle == "Reworded 3."
+    assert read_json(result.qa_path)["audit"] == [
+        {"id": 2, "kind": "meaning", "reason": "wrong", "fix": "rescued"}
+    ]
+    assert result.srt_path is not None
+    assert "Rescued wording." in result.srt_path.read_text(encoding="utf-8")
+
+
+def test_a_retranslation_that_satisfies_the_reviewer_on_the_second_try_is_accepted(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path)
+    translator = FakeTranslator(dict(GOLDEN_TRANSLATIONS))
+
+    def reword_each_time(inner: FakeTranslator) -> None:
+        if len(inner.requests) >= 2:
+            inner.canned[2] = f"Reworded {len(inner.requests) - 1}."
+
+    translator.on_request = reword_each_time
+    reviewer = FakeReviewer(script=[{2: "wrong"}, {2: "still wrong"}, None])
+    result = run_job(
+        job,
+        transcriber=FakeTranscriber(),
+        translator=translator,
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+        reviewer=reviewer,
+    )
+
+    assert len(translator.requests) == 3
+    assert len(reviewer.calls) == 3
+    assert read_json(result.qa_path)["audit"] == [
+        {"id": 2, "kind": "meaning", "reason": "wrong", "fix": "translated"}
+    ]
+    assert result.srt_path is not None
+    assert "Reworded 2." in result.srt_path.read_text(encoding="utf-8")
 
 
 def test_a_reviewer_flag_the_translator_answers_the_same_way_stays_unfixed_and_recorded(
