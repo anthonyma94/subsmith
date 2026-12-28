@@ -93,6 +93,21 @@ JAPANESE_SEGMENTS: tuple[Segment, ...] = (
 )
 
 
+# One Japanese line to translate and one English line already in the target language,
+# which the pipeline writes as spoken (to_translate holds only line 1).
+MIXED_SEGMENTS: tuple[Segment, ...] = (
+    JAPANESE_SEGMENTS[0],
+    Segment(
+        id=2,
+        start_ms=3400,
+        end_ms=4900,
+        text="hello there",
+        words=(Word(text="hello there", start_ms=3400, end_ms=4900),),
+        language="en",
+    ),
+)
+
+
 @pytest.fixture
 def source(tmp_path: Path) -> Path:
     path = tmp_path / "input.mkv"
@@ -897,6 +912,174 @@ def test_the_rescue_model_that_gives_up_leaves_the_flag_unfixed(
     ]
     assert result.srt_path is not None
     assert "Is something going on?" in result.srt_path.read_text(encoding="utf-8")
+
+
+def test_a_mixed_target_rescue_writes_only_the_translated_ids(source: Path, tmp_path: Path) -> None:
+    from subsmith.pipeline.rescue import RescueAction
+
+    job = make_job(source, tmp_path, source_lang="ja", target_lang="en")
+    rescue_model = FakeRescueModel([RescueAction(kind="accept", text="Rescued greeting.")])
+    result = run_job(
+        job,
+        transcriber=FakeTranscriber(MIXED_SEGMENTS),
+        translator=FakeTranslator({1: "Hello, world."}),
+        pair=load_pair("ja", "en"),
+        runner=FakeMediaRunner(),
+        labeller=FakeLabeller({1: "ja", 2: "en"}),
+        localizer=FakeLocalizer({1: "mis-heard name"}),
+        rescue_model=rescue_model,
+        rescue_tools=FakeRescueTools(),
+    )
+
+    assert len(rescue_model.requests) == 1
+    payload = read_json(job.job_dir / "translated.json")
+    assert sorted(payload["translations"]) == ["1"]
+    assert payload["translations"]["1"]["text"] == "Rescued greeting."
+    assert read_json(result.qa_path)["audit"] == [
+        {"id": 1, "kind": "meaning", "reason": "mis-heard name", "fix": "rescued"}
+    ]
+    assert result.srt_path is not None
+    assert "Rescued greeting." in result.srt_path.read_text(encoding="utf-8")
+
+    resumed_translator = FakeTranslator()
+    stages: list[str] = []
+    resumed = run_job(
+        replace(job, overwrite=True),
+        transcriber=FakeTranscriber(MIXED_SEGMENTS),
+        translator=resumed_translator,
+        pair=load_pair("ja", "en"),
+        runner=FakeMediaRunner(),
+        labeller=FakeLabeller({1: "ja", 2: "en"}),
+        localizer=FakeLocalizer({1: "mis-heard name"}),
+        rescue_model=FakeRescueModel([RescueAction(kind="accept", text="Rescued greeting.")]),
+        rescue_tools=FakeRescueTools(),
+        on_stage=lambda stage, status: stages.append(stage),
+    )
+
+    assert resumed_translator.requests == []
+    assert stages == ["write"]
+    assert resumed.srt_path is not None
+    assert "Rescued greeting." in resumed.srt_path.read_text(encoding="utf-8")
+
+
+def test_a_mixed_target_retranslation_writes_only_the_translated_ids(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path, source_lang="ja", target_lang="en")
+    translator = FakeTranslator({1: "Hello, world."})
+
+    def swap_on_reask(inner: FakeTranslator) -> None:
+        if len(inner.requests) == 2:
+            inner.canned[1] = "Good evening, world."
+
+    translator.on_request = swap_on_reask
+    result = run_job(
+        job,
+        transcriber=FakeTranscriber(MIXED_SEGMENTS),
+        translator=translator,
+        pair=load_pair("ja", "en"),
+        runner=FakeMediaRunner(),
+        labeller=FakeLabeller({1: "ja", 2: "en"}),
+        reviewer=FakeReviewer(script=[{1: "it says the wrong thing"}, None]),
+    )
+
+    payload = read_json(job.job_dir / "translated.json")
+    assert sorted(payload["translations"]) == ["1"]
+    assert payload["translations"]["1"]["text"] == "Good evening, world."
+    assert read_json(result.qa_path)["audit"] == [
+        {"id": 1, "kind": "meaning", "reason": "it says the wrong thing", "fix": "translated"}
+    ]
+    assert result.srt_path is not None
+    assert "Good evening, world." in result.srt_path.read_text(encoding="utf-8")
+
+    resumed_translator = FakeTranslator()
+    stages: list[str] = []
+    resumed = run_job(
+        replace(job, overwrite=True),
+        transcriber=FakeTranscriber(MIXED_SEGMENTS),
+        translator=resumed_translator,
+        pair=load_pair("ja", "en"),
+        runner=FakeMediaRunner(),
+        labeller=FakeLabeller({1: "ja", 2: "en"}),
+        on_stage=lambda stage, status: stages.append(stage),
+    )
+
+    assert resumed_translator.requests == []
+    assert stages == ["write"]
+    assert resumed.srt_path is not None
+    assert "Good evening, world." in resumed.srt_path.read_text(encoding="utf-8")
+
+
+def test_a_mixed_target_post_fit_rescue_writes_only_the_translated_ids(
+    source: Path, tmp_path: Path, monkeypatch: Any
+) -> None:
+    from subsmith.pipeline import run as pipeline_run
+    from subsmith.pipeline.cues import FitResult
+    from subsmith.pipeline.cues import fit_cues as real_fit_cues
+    from subsmith.pipeline.rescue import RescueAction
+
+    job = make_job(source, tmp_path, source_lang="ja", target_lang="en")
+    rescue_model = FakeRescueModel([RescueAction(kind="accept", text="Rescued greeting.")])
+    fitted_once = False
+
+    def fit_dropping_line_one(
+        segments: Any, translations: Any, policy: Any, *, condenser: Any = None, glossary: Any = ()
+    ) -> FitResult:
+        nonlocal fitted_once
+        fitted = real_fit_cues(
+            segments, translations, policy, condenser=condenser, glossary=glossary
+        )
+        if not fitted_once:
+            fitted_once = True
+            # The first fit leaves the translated line under no cue, as a dropped line does.
+            cues = tuple(cue for cue in fitted.cues if cue.id != 1)
+            return FitResult(cues=cues, adjustments=())
+        return fitted
+
+    monkeypatch.setattr(pipeline_run, "fit_cues", fit_dropping_line_one)
+    result = run_job(
+        job,
+        transcriber=FakeTranscriber(MIXED_SEGMENTS),
+        translator=FakeTranslator({1: "Hello, world."}),
+        pair=load_pair("ja", "en"),
+        runner=FakeMediaRunner(),
+        labeller=FakeLabeller({1: "ja", 2: "en"}),
+        rescue_model=rescue_model,
+        rescue_tools=FakeRescueTools(),
+    )
+
+    assert len(rescue_model.requests) == 1
+    assert "reaches no subtitle cue" in rescue_model.requests[0].reason
+    payload = read_json(job.job_dir / "translated.json")
+    assert sorted(payload["translations"]) == ["1"]
+    assert payload["translations"]["1"]["text"] == "Rescued greeting."
+    assert read_json(result.qa_path)["audit"] == [
+        {
+            "id": 1,
+            "kind": "uncovered",
+            "reason": "the line at 1240-2740 ms reaches no subtitle cue",
+            "fix": "rescued",
+        }
+    ]
+    assert result.srt_path is not None
+    assert "Rescued greeting." in result.srt_path.read_text(encoding="utf-8")
+
+    resumed_translator = FakeTranslator()
+    stages: list[str] = []
+    resumed = run_job(
+        replace(job, overwrite=True),
+        transcriber=FakeTranscriber(MIXED_SEGMENTS),
+        translator=resumed_translator,
+        pair=load_pair("ja", "en"),
+        runner=FakeMediaRunner(),
+        labeller=FakeLabeller({1: "ja", 2: "en"}),
+        on_stage=lambda stage, status: stages.append(stage),
+    )
+
+    assert resumed_translator.requests == []
+    assert stages == ["write"]
+    assert resumed.srt_path is not None
+    assert "Rescued greeting." in resumed.srt_path.read_text(encoding="utf-8")
 
 
 def test_without_an_auditor_or_reviewer_the_run_records_no_audit_field(

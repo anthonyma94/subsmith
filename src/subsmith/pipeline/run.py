@@ -984,6 +984,24 @@ def _tail(
     entries: dict[int, TranslationEntry] = {
         segment.id: TranslationEntry(text=segment.text, chunk=0, attempt=0) for segment in spoken
     }
+
+    def _write_translated(result: TranslationResult) -> None:
+        """Write `translated.json` for the translated lines only.
+
+        `entries` holds a spoken line too, so fit and QA can read its subtitle text, but
+        `load_translated` accepts the file only when its ids are exactly `to_translate`;
+        a spoken id in it would make a resumed run reject a fingerprint-matching file and
+        translate the job again. A target with nothing to translate writes no file.
+        """
+        if not to_translate:
+            return
+        translated_ids = {segment.id for segment in to_translate}
+        written = replace(
+            result,
+            entries={key: entry for key, entry in result.entries.items() if key in translated_ids},
+        )
+        write_translated(work_dir / TRANSLATED_FILENAME, written)
+
     translation: TranslationResult
     reuse = head.resumed
     if to_translate:
@@ -1133,7 +1151,7 @@ def _tail(
             if fixed:
                 audit_flags = list(mark_fixed(audit_flags, line_id, FIX_TRANSLATED))
     if changed_text:
-        write_translated(work_dir / TRANSLATED_FILENAME, translation)
+        _write_translated(translation)
 
     # The rescue tool: a bounded orchestrator loop over the lines the audit flagged and
     # left unfixed, with the audio (listen) and the translator (translate) as its two
@@ -1174,8 +1192,7 @@ def _tail(
                 # A same-language target has nothing to translate, so it runs no
                 # translation stage and writes no translated.json; the rescued text
                 # reaches the cues and the SRT through the fit stage.
-                if to_translate:
-                    write_translated(work_dir / TRANSLATED_FILENAME, translation)
+                _write_translated(translation)
 
     policy = CuePolicy(**cue.model_dump())
     fit_glossary = head.glossary.targets if to_translate else ()
@@ -1234,8 +1251,7 @@ def _tail(
                 fingerprint=translation.fingerprint,
             )
             # Same-language targets write no translated.json, as above.
-            if to_translate:
-                write_translated(work_dir / TRANSLATED_FILENAME, translation)
+            _write_translated(translation)
             fingerprint = cue_fingerprint(
                 kept,
                 translation.translations,
