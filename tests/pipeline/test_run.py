@@ -2216,6 +2216,82 @@ def test_a_same_language_target_offers_its_unfixed_flag_to_rescue(
     assert result.srt_path == source.parent / "input.ko.srt"
     assert result.srt_path is not None
     assert "안녕히 가세요" in result.srt_path.read_text(encoding="utf-8")
+    # Nothing was translated for a same-language target, so no translated.json exists.
+    assert not (job.job_dir / "translated.json").exists()
+
+
+def test_a_same_language_post_fit_rescue_writes_no_translated_json(
+    source: Path, tmp_path: Path, monkeypatch: Any
+) -> None:
+    from subsmith.pipeline import run as pipeline_run
+    from subsmith.pipeline.cues import FitResult
+    from subsmith.pipeline.cues import fit_cues as real_fit_cues
+    from subsmith.pipeline.rescue import RescueAction
+
+    class KoreanModel:
+        """A recognition model whose one line is Korean speech."""
+
+        def detect_language(self, *, audio: Any) -> tuple[str, float, list[tuple[str, float]]]:
+            return "ko", 0.95, [("ko", 0.95)]
+
+        def transcribe(self, audio: Any, **options: object) -> tuple[Any, Any]:
+            raw = SimpleNamespace(
+                start=0.0,
+                end=1.0,
+                text=" 안녕하세요",
+                words=[SimpleNamespace(word=" 안녕하세요", start=0.0, end=1.0)],
+            )
+            return iter([raw]), SimpleNamespace(duration=1.0, language="ko")
+
+    transcriber = FasterWhisperTranscriber(
+        "tiny",
+        device="cpu",
+        model_factory=lambda *args, **kwargs: KoreanModel(),
+        audio_loader=lambda _path: [0.0] * 16_000,
+        speech_segmenter=lambda samples: [{"start": 0, "end": len(samples)}],
+    )
+    rescue_model = FakeRescueModel([RescueAction(kind="accept", text="안녕히 가세요")])
+    job = make_job(source, tmp_path, source_lang="ko", target_lang="ko")
+    fitted_once = False
+
+    def fit_dropping_the_only_line(
+        segments: Any, translations: Any, policy: Any, *, condenser: Any = None, glossary: Any = ()
+    ) -> FitResult:
+        nonlocal fitted_once
+        fitted = real_fit_cues(
+            segments, translations, policy, condenser=condenser, glossary=glossary
+        )
+        if not fitted_once:
+            fitted_once = True
+            # The first fit leaves the only line under no cue, as a dropped line does.
+            return FitResult(cues=(), adjustments=())
+        return fitted
+
+    monkeypatch.setattr(pipeline_run, "fit_cues", fit_dropping_the_only_line)
+    result = run_job(
+        job,
+        transcriber=transcriber,
+        translator=None,
+        pair=load_pair("ko", "ko"),
+        runner=FakeMediaRunner(),
+        labeller=FakeLabeller({1: "ko"}),
+        rescue_model=rescue_model,
+    )
+
+    assert len(rescue_model.requests) == 1
+    assert "reaches no subtitle cue" in rescue_model.requests[0].reason
+    assert read_json(result.qa_path)["audit"] == [
+        {
+            "id": 1,
+            "kind": "uncovered",
+            "reason": "the line at 0-1000 ms reaches no subtitle cue",
+            "fix": "rescued",
+        }
+    ]
+    assert result.srt_path is not None
+    assert "안녕히 가세요" in result.srt_path.read_text(encoding="utf-8")
+    # Nothing was translated for a same-language target, so no translated.json exists.
+    assert not (job.job_dir / "translated.json").exists()
 
 
 def test_a_coverage_flag_raised_after_fit_is_offered_to_rescue_and_refitted(

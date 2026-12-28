@@ -1171,7 +1171,11 @@ def _tail(
                     calls=translation.calls + sum(outcome.steps for outcome in outcomes),
                     fingerprint=translation.fingerprint,
                 )
-                write_translated(work_dir / TRANSLATED_FILENAME, translation)
+                # A same-language target has nothing to translate, so it runs no
+                # translation stage and writes no translated.json; the rescued text
+                # reaches the cues and the SRT through the fit stage.
+                if to_translate:
+                    write_translated(work_dir / TRANSLATED_FILENAME, translation)
 
     policy = CuePolicy(**cue.model_dump())
     fit_glossary = head.glossary.targets if to_translate else ()
@@ -1229,7 +1233,9 @@ def _tail(
                 calls=translation.calls + sum(outcome.steps for outcome in outcomes),
                 fingerprint=translation.fingerprint,
             )
-            write_translated(work_dir / TRANSLATED_FILENAME, translation)
+            # Same-language targets write no translated.json, as above.
+            if to_translate:
+                write_translated(work_dir / TRANSLATED_FILENAME, translation)
             fingerprint = cue_fingerprint(
                 kept,
                 translation.translations,
