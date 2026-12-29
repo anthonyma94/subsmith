@@ -7,6 +7,7 @@ sits behind, so these tests need no ffmpeg binary and no video file.
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Sequence
 from typing import Protocol
 
 from subsmith.onscreen.types import FieldError, Frame
@@ -30,13 +31,14 @@ def sample_times(duration_ms: int) -> tuple[int, ...]:
 
 
 class FrameSource(Protocol):
-    """The seam frames come through, one per sampled time."""
+    """The seam frames come through, in sample order."""
 
-    def frame_at(self, time_ms: int) -> Frame:
-        """Return the frame at `time_ms`.
+    def frames(self, times: Sequence[int]) -> Iterator[Frame]:
+        """Yield one frame per sampled second the picture has, stamped with its time.
 
-        The real source seeks the video with ffmpeg through ingest's runner seam and
-        returns packed RGB pixels. A source that cannot read the seek raises rather
+        The real source runs one ffmpeg pass and streams the stills it selected; a sample
+        the picture has no frame for is simply absent from the stream, and the caller
+        counts it as a hole. A source that cannot read the picture at all raises rather
         than returning a frame from another time.
         """
         ...

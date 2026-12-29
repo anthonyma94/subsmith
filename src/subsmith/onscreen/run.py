@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import json
 import os
+from collections import deque
 from collections.abc import Callable, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -25,11 +27,15 @@ from subsmith.onscreen.classify import is_dialogue_caption
 from subsmith.onscreen.engine import OcrEngine
 from subsmith.onscreen.grouping import FrameRead, group_cards
 from subsmith.onscreen.sampling import FrameSource, sample_times
-from subsmith.onscreen.types import ONSCREEN_FILENAME, Card
+from subsmith.onscreen.types import ONSCREEN_FILENAME, Card, Fragment, Frame
 from subsmith.pipeline.protocols import ProgressCallback
 from subsmith.pipeline.types import EngineName, Probe, Segment
 
 ENGINES: tuple[EngineName, ...] = tuple(EngineName)
+
+# How many sampled seconds are read at once. The decoder streams stills in sample order
+# and each still is independent once it arrives, so only the OCR work is pooled.
+ONSCREEN_WORKERS = 4
 
 ENGINE_OFF_NOTE = (
     "onscreen engine is off: no frame was read, so onscreen.json is an empty list "
@@ -173,6 +179,45 @@ def _write_onscreen(job_dir: Path, cards: Sequence[Card]) -> Path:
     return path
 
 
+@dataclass(frozen=True, slots=True)
+class _SampleOutcome:
+    """What one sampled second produced: its kept fragments, or the hole it is."""
+
+    index: int
+    time_ms: int
+    fragments: tuple[Fragment, ...] = ()
+    discarded: int = 0
+    failure: str | None = None
+
+
+def _ocr_sample(
+    index: int,
+    time_ms: int,
+    frame: Frame,
+    ocr: OcrEngine,
+    segments: Sequence[Segment],
+) -> _SampleOutcome:
+    """Read one decoded still and classify its fragments against the speech.
+
+    Anything the engine raises propagates out of the worker. Per-second work touches no
+    shared state, so each call can run on its own thread.
+    """
+    found = tuple(ocr.read(frame))
+    kept: list[Fragment] = []
+    discarded = 0
+    for fragment in found:
+        if is_dialogue_caption(fragment, segments, time_ms):
+            discarded += 1
+        else:
+            kept.append(fragment)
+    return _SampleOutcome(
+        index=index,
+        time_ms=time_ms,
+        fragments=tuple(kept),
+        discarded=discarded,
+    )
+
+
 def run_onscreen(
     probe: Probe,
     segments: Sequence[Segment],
@@ -182,6 +227,7 @@ def run_onscreen(
     engine: EngineName = EngineName.LOCAL,
     ocr: OcrEngine | None = None,
     frames: FrameSource | None = None,
+    workers: int = ONSCREEN_WORKERS,
     on_progress: ProgressCallback | None = None,
 ) -> OnscreenResult:
     """Read the picture's text into `onscreen.json` and return what it found.
@@ -190,9 +236,14 @@ def run_onscreen(
     fragment is compared against. `profile` is the source language profile, which
     supplies the attribution rule. `frames` is the seam the real extractor sits
     behind, and `ocr` the engine; the local engine needs both and `off` ignores them.
+    `workers` bounds how many stills are read at once: the frame source streams them in
+    sample order, the pool reads and classifies them, and the collector stitches results
+    in sample order.
     `on_progress` is called once per sampled second with the finished count and the
     sample count, which is the onscreen stage's progress source.
     """
+    if workers < 1:
+        raise ValueError(f"workers must be at least 1, got {workers}")
     engine = resolve_engine(engine)
     directory = Path(job_dir)
     cards: tuple[Card, ...] = ()
@@ -229,37 +280,99 @@ def run_onscreen(
         return OnscreenResult(cards=cards, qa=qa, path=path)
 
     times = sample_times(probe.duration_ms)
+    outcomes: list[_SampleOutcome | None] = [None] * len(times)
+    positions = {time_ms: index for index, time_ms in enumerate(times)}
+    reported = 0
     reads: list[FrameRead] = []
     missed: list[int] = []
-    first_failure: str = ""
+    first_failure = ""
     fragments_read = 0
     discarded = 0
-    for index, time_ms in enumerate(times):
-        try:
-            frame = frames.frame_at(time_ms)
-        except OnscreenError as error:
-            # A sample past the end of the picture is a hole, not a failed job: the times
-            # are counted in the block's notes so a gap is stated rather than silent.
-            missed.append(time_ms)
-            first_failure = first_failure or str(error)
+
+    def report_ready() -> None:
+        nonlocal reported
+        while reported < len(times) and outcomes[reported] is not None:
+            reported += 1
             if on_progress is not None:
-                on_progress(index + 1, len(times))
-            continue
-        if frame.time_ms != time_ms:
-            raise OnscreenError(
-                f"frame source answered {frame.time_ms} ms for the {time_ms} ms sample"
+                on_progress(reported, len(times))
+
+    def record(outcome: _SampleOutcome) -> None:
+        outcomes[outcome.index] = outcome
+        report_ready()
+
+    def hole(index: int, failure: str) -> None:
+        record(_SampleOutcome(index=index, time_ms=times[index], failure=failure))
+
+    stream_failure: str | None = None
+    last_seen = -1
+    window = 2 * workers
+    executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="subsmith-onscreen-read")
+    pending: deque[Future[_SampleOutcome]] = deque()
+    stream = iter(frames.frames(times))
+    try:
+        while True:
+            try:
+                frame = next(stream)
+            except StopIteration:
+                break
+            except OnscreenError as error:
+                stream_failure = str(error)
+                break
+            index = positions.get(frame.time_ms)
+            if index is None:
+                raise OnscreenError(
+                    f"frame source stamped a frame at {frame.time_ms} ms, "
+                    "which is not one of the sampled seconds"
+                )
+            if index <= last_seen:
+                raise OnscreenError(
+                    f"frame source returned {frame.time_ms} ms after {times[last_seen]} ms"
+                )
+            for skipped in range(last_seen + 1, index):
+                hole(skipped, f"no frame was decoded for the {times[skipped]} ms sample")
+            pending.append(executor.submit(_ocr_sample, index, frame.time_ms, frame, ocr, segments))
+            last_seen = index
+            if len(pending) >= window:
+                record(pending.popleft().result())
+        while pending:
+            record(pending.popleft().result())
+    except BaseException:
+        for future in pending:
+            future.cancel()
+        raise
+    finally:
+        close = getattr(stream, "close", None)
+        if close is not None:
+            close()
+        executor.shutdown(wait=True, cancel_futures=True)
+
+    stream_notes = tuple(getattr(frames, "notes", ()))
+    for index in range(last_seen + 1, len(times)):
+        hole(
+            index,
+            stream_failure or f"no frame was decoded for the {times[index]} ms sample",
+        )
+
+    filled = [outcome for outcome in outcomes if outcome is not None]
+    if len(filled) != len(times):
+        raise OnscreenError("the on-screen sample table lost a sampled second")
+    for outcome in filled:
+        if outcome.failure is not None:
+            # A sample the picture could not supply is a hole, not a failed job: the
+            # times are counted in the block's notes so a gap is stated rather than
+            # silent.
+            missed.append(outcome.time_ms)
+            first_failure = first_failure or outcome.failure
+        else:
+            fragments_read += len(outcome.fragments) + outcome.discarded
+            discarded += outcome.discarded
+            reads.append(
+                FrameRead(
+                    index=outcome.index,
+                    time_ms=outcome.time_ms,
+                    fragments=outcome.fragments,
+                )
             )
-        found = tuple(ocr.read(frame))
-        fragments_read += len(found)
-        kept = []
-        for fragment in found:
-            if is_dialogue_caption(fragment, segments, time_ms):
-                discarded += 1
-            else:
-                kept.append(fragment)
-        reads.append(FrameRead(index=index, time_ms=time_ms, fragments=tuple(kept)))
-        if on_progress is not None:
-            on_progress(index + 1, len(times))
 
     if times and len(missed) == len(times):
         raise OnscreenError(
@@ -276,6 +389,7 @@ def run_onscreen(
         notes.append(NO_SAMPLE_NOTE)
     if missed:
         notes.append(_missed_note(missed, len(times)))
+    notes.extend(str(note) for note in stream_notes)
     if engine == EngineName.LOCAL and ocr.provider == "cpu":
         notes.append(CPU_PROVIDER_NOTE)
     qa = OnscreenQa(

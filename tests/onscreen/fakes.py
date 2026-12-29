@@ -6,9 +6,8 @@ answers from a script keyed by sample time and records every frame it read, so a
 assert what the stage asked the engine, not only what came back.
 """
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 
-from subsmith.onscreen.frames import FrameError
 from subsmith.onscreen.types import Box, Fragment, Frame
 
 FRAME_WIDTH = 16
@@ -34,22 +33,23 @@ def fragment(
 
 
 class FakeFrameSource:
-    """Hands out a blank frame at every requested time, and records the requests.
+    """Streams a blank frame for every requested time, and records the requests.
 
-    `fail_on` names the times no frame can be read at, which is what a picture that ends
-    before its container looks like: those samples raise the frame error the real source
-    raises, and every other sample still answers.
+    `fail_on` names the times the picture has no frame for: those samples are absent
+    from the stream, the way a second ffmpeg could not decode is absent from its output.
     """
 
     def __init__(self, fail_on: Iterable[int] = ()) -> None:
         self.times: list[int] = []
         self.fail_on = frozenset(fail_on)
+        self.notes: list[str] = []
 
-    def frame_at(self, time_ms: int) -> Frame:
-        self.times.append(time_ms)
-        if time_ms in self.fail_on:
-            raise FrameError(f"ffmpeg decoded no frame at {time_ms} ms")
-        return blank_frame(time_ms)
+    def frames(self, times: Sequence[int]) -> Iterator[Frame]:
+        for time_ms in times:
+            self.times.append(time_ms)
+            if time_ms in self.fail_on:
+                continue
+            yield blank_frame(time_ms)
 
 
 class FakeEngine:

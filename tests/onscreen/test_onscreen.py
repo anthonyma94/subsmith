@@ -10,11 +10,15 @@ ffmpeg binary is touched by any of them.
 """
 
 import json
+import threading
+from collections.abc import Iterator, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+import subsmith.onscreen.run as onscreen_run
 from subsmith.languages import load_pair
 from subsmith.onscreen import (
     ONSCREEN_FILENAME,
@@ -25,7 +29,7 @@ from subsmith.onscreen import (
 )
 from subsmith.onscreen.run import OnscreenError, OnscreenResult
 from subsmith.onscreen.run import run_onscreen as run_lane
-from subsmith.onscreen.types import Box, Frame
+from subsmith.onscreen.types import Box, Fragment, Frame
 from subsmith.pipeline.types import EngineName, Probe, Segment, Stream
 from tests.onscreen.fakes import FakeEngine, FakeFrameSource, blank_frame, fragment
 
@@ -495,12 +499,16 @@ def test_a_frame_stamped_for_another_second_is_refused_and_writes_no_card_file(
     tmp_path: Path,
 ) -> None:
     class MisstampedFrames:
-        """Answers every request with a frame stamped a second later."""
+        """Stamps every frame half a second away from the second it was asked for."""
 
-        def frame_at(self, time_ms: int) -> Frame:
-            return blank_frame(time_ms + 1000)
+        def frames(self, times: Sequence[int]) -> Iterator[Frame]:
+            for time_ms in times:
+                yield blank_frame(time_ms + 500)
 
-    with pytest.raises(OnscreenError, match=r"frame source answered 1000 ms for the 0 ms sample"):
+    with pytest.raises(
+        OnscreenError,
+        match=r"frame source stamped a frame at 500 ms, which is not one of the sampled seconds",
+    ):
         run_onscreen(
             probe(3000),
             (),
@@ -555,3 +563,210 @@ def test_an_unreadable_picture_names_the_count_and_first_failure_not_every_time(
     message = str(refusal.value)
     assert "could not be read at any of the 120 sampled seconds" in message
     assert len(message) < 300
+
+
+# --- sampled seconds are read concurrently and collected in sample order ---------------
+
+
+class RendezvousEngine:
+    """Holds its first read until a second thread is also inside `read`."""
+
+    def __init__(self, script: dict[int, str]) -> None:
+        self.provider = "fake"
+        self.script = script
+        self.lock = threading.Lock()
+        self.active = 0
+        self.max_active = 0
+        self.first_entered = threading.Event()
+        self.second_entered = threading.Event()
+        self.overlapped = False
+
+    def read(self, frame: Frame) -> tuple[Fragment, ...]:
+        with self.lock:
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+            first = not self.first_entered.is_set()
+            if first:
+                self.first_entered.set()
+        try:
+            if first:
+                self.overlapped = self.second_entered.wait(3.0)
+            else:
+                self.second_entered.set()
+            text = self.script.get(frame.time_ms, "")
+            return (fragment(text),) if text else ()
+        finally:
+            with self.lock:
+                self.active -= 1
+
+
+def test_sampled_seconds_overlap_and_the_cards_match_a_serial_pass(tmp_path: Path) -> None:
+    script = {
+        0: "구독과 좋아요",
+        1000: "구독과 좋아요",
+        2000: "좋아요 눌러주세요",
+        4000: "구독과 좋아요",
+    }
+    serial = run_onscreen(
+        probe(6000),
+        (),
+        tmp_path / "serial",
+        engine=EngineName.LOCAL,
+        ocr=FakeEngine({time: (fragment(text),) for time, text in script.items()}),
+        frames=FakeFrameSource(),
+        workers=1,
+    )
+    engine = RendezvousEngine(script)
+    progress: list[tuple[int, int]] = []
+    concurrent = run_onscreen(
+        probe(6000),
+        (),
+        tmp_path / "concurrent",
+        engine=EngineName.LOCAL,
+        ocr=engine,
+        frames=FakeFrameSource(),
+        workers=4,
+        on_progress=lambda current, total: progress.append((current, total)),
+    )
+
+    assert engine.overlapped is True
+    assert engine.max_active >= 2
+    assert concurrent.cards == serial.cards
+    assert concurrent.qa.to_dict() == serial.qa.to_dict()
+    assert onscreen_json(tmp_path / "concurrent") == onscreen_json(tmp_path / "serial")
+    assert progress == [(1, 6), (2, 6), (3, 6), (4, 6), (5, 6), (6, 6)]
+
+
+class BlockingEngine:
+    """Holds every read until the test releases it, counting the reads that started."""
+
+    def __init__(self) -> None:
+        self.provider = "fake"
+        self.lock = threading.Lock()
+        self.started = threading.Event()
+        self.release = threading.Event()
+        self.reads = 0
+
+    def read(self, frame: Frame) -> tuple[Fragment, ...]:
+        with self.lock:
+            self.reads += 1
+        self.started.set()
+        self.release.wait(5.0)
+        return ()
+
+
+class _ResultSignal:
+    """A submitted future that records the first call asking for its result."""
+
+    def __init__(self, future: Future[Any], awaited: threading.Event) -> None:
+        self.future = future
+        self.awaited = awaited
+
+    def result(self) -> Any:
+        self.awaited.set()
+        return self.future.result()
+
+    def cancel(self) -> bool:
+        return self.future.cancel()
+
+
+class AwaitSignalExecutor(ThreadPoolExecutor):
+    """The real pool, handing out futures that signal when their result is awaited."""
+
+    def __init__(self, *args: Any, awaited: threading.Event, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.awaited = awaited
+
+    def submit(self, fn: Any, /, *args: Any, **kwargs: Any) -> Any:
+        return _ResultSignal(super().submit(fn, *args, **kwargs), self.awaited)
+
+
+def test_the_pool_keeps_at_most_eight_future_stills_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    awaited = threading.Event()
+    engine = BlockingEngine()
+    frames = FakeFrameSource()
+    asked_while_pending: list[int] = []
+
+    def pool(**kwargs: Any) -> AwaitSignalExecutor:
+        return AwaitSignalExecutor(awaited=awaited, **kwargs)
+
+    monkeypatch.setattr(onscreen_run, "ThreadPoolExecutor", pool)
+
+    def observe_first_result() -> None:
+        if awaited.wait(5.0):
+            asked_while_pending.append(len(frames.times))
+        engine.release.set()
+
+    observer = threading.Thread(target=observe_first_result, daemon=True)
+    observer.start()
+    result = run_onscreen(
+        probe(9000),
+        (),
+        tmp_path,
+        engine=EngineName.LOCAL,
+        ocr=engine,
+        frames=frames,
+        workers=4,
+    )
+    observer.join()
+
+    assert asked_while_pending == [8]
+    assert result.qa.frames_sampled == 9
+    assert engine.reads == 9
+    assert onscreen_json(tmp_path) == []
+
+
+def test_a_failing_second_stops_the_run_and_writes_no_card_file(tmp_path: Path) -> None:
+    class FailingEngine(FakeEngine):
+        def read(self, frame: Frame) -> tuple[Fragment, ...]:
+            if frame.time_ms == 2000:
+                raise OnscreenError("the engine failed at 2000 ms")
+            return super().read(frame)
+
+    with pytest.raises(OnscreenError, match="the engine failed at 2000 ms"):
+        run_onscreen(
+            probe(4000),
+            (),
+            tmp_path,
+            engine=EngineName.LOCAL,
+            ocr=FailingEngine(),
+            frames=FakeFrameSource(),
+            workers=2,
+        )
+
+    assert not (tmp_path / ONSCREEN_FILENAME).exists()
+
+
+def test_zero_workers_is_refused_before_a_frame_is_read(tmp_path: Path) -> None:
+    frames = FakeFrameSource()
+
+    with pytest.raises(ValueError, match="at least 1"):
+        run_onscreen(
+            probe(3000),
+            (),
+            tmp_path,
+            engine=EngineName.LOCAL,
+            ocr=FakeEngine(),
+            frames=frames,
+            workers=0,
+        )
+
+    assert frames.times == []
+
+
+def test_a_restart_note_from_the_frame_source_reaches_the_qa_block(tmp_path: Path) -> None:
+    frames = FakeFrameSource()
+    frames.notes.append("ffmpeg failed at the 0 ms sample (exit 1); restarted from 0 ms")
+
+    result = run_onscreen(
+        probe(3000),
+        (),
+        tmp_path,
+        engine=EngineName.LOCAL,
+        ocr=FakeEngine(),
+        frames=frames,
+    )
+
+    assert result.qa.notes == ("ffmpeg failed at the 0 ms sample (exit 1); restarted from 0 ms",)
