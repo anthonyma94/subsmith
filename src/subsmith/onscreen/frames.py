@@ -1,23 +1,26 @@
-"""Frames from the video itself: one still per sample, decoded by ffmpeg.
+"""Frames from the video itself: one still per sampled second, read from one ffmpeg pass.
 
-The stage samples once a second, and each sample seeks to its own time and asks for one
-still rather than striding the whole file, so a two hour video costs the same per frame as
-a short clip. The still arrives on stdout as a binary PPM, which carries its own width and
-height in its header, so the box coordinates later stages report are already in source
-pixels and nothing here has to guess the picture's size.
+A single ffmpeg process decodes the file once and keeps the first frame at or after every
+whole second: the filter's `prev_selected_t` state selects the same frame a seek to that
+second returns. The stills arrive on stdout as a sequence of binary PPM images, and each
+selected frame's timestamp is read from the `showinfo` line on stderr, so a still carries
+the second it belongs to instead of an ordinal. A reader thread drains stderr while the
+stream is parsed, so showinfo lines never fill a pipe and stall ffmpeg.
 
-No frame is written to disk. The capture seam is a separate, byte-oriented protocol rather
-than the text runner ingest uses, because PPM pixels are not text; the tests answer from a
-built PPM payload, so no test needs ffmpeg or a video file.
+No frame is written to disk. The seam is `OpenProcess`, so tests answer from built PPM
+payloads and scripted showinfo lines without starting ffmpeg or touching a video file.
 """
 
 from __future__ import annotations
 
+import queue
+import re
 import subprocess
-from collections.abc import Sequence
+import threading
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import IO, Protocol
 
 from subsmith.onscreen.run import OnscreenError
 from subsmith.onscreen.types import Frame
@@ -27,64 +30,120 @@ PPM_MAGIC = b"P6"
 PPM_MAXVAL = 255
 CHANNELS = 3
 _DETAIL_LIMIT = 400
+_ERROR_LINES = 8
 _WHITESPACE = b" \t\r\n"
+_PTS_TIME = re.compile(r"pts_time:([0-9]+(?:\.[0-9]+)?)")
+
+# Keep the first frame at or after every whole second. `floor(t)` advances the threshold
+# to the next second only when a frame's own second has been passed, so drift never
+# accumulates and the choice matches a seek to that second.
+_SELECT = "select='isnan(prev_selected_t)+gte(t,floor(prev_selected_t)+1)',showinfo"
 
 
 class FrameError(OnscreenError):
     """A sampled frame could not be read back, and the time it was asked for is named."""
 
 
-class FrameCapture(Protocol):
-    """The seam one still comes through: a command in, its standard output out."""
+class ProcessStream(Protocol):
+    """The pipes of one running decoder: stdout bytes, stderr lines, exit state."""
 
-    def capture(self, argv: Sequence[str]) -> bytes:
-        """Run one command and return stdout, raising `FrameError` if it failed."""
+    @property
+    def stdout(self) -> IO[bytes]:
+        """Where the PPM stills arrive."""
+        ...
+
+    @property
+    def stderr(self) -> IO[bytes]:
+        """Where ffmpeg writes its log lines, showinfo included."""
+        ...
+
+    def wait(self) -> int:
+        """Wait for the process and return its exit code."""
+        ...
+
+    def poll(self) -> int | None:
+        """Return the exit code if the process has ended, else None."""
+        ...
+
+    def terminate(self) -> None:
+        """Ask the process to stop."""
+        ...
+
+    def kill(self) -> None:
+        """Stop the process immediately."""
         ...
 
 
-@dataclass(frozen=True, slots=True)
-class SubprocessCapture:
-    """The real capture: the only code in this module that starts a process."""
+OpenProcess = Callable[[Sequence[str]], ProcessStream]
 
-    def capture(self, argv: Sequence[str]) -> bytes:
+
+@dataclass(frozen=True, slots=True)
+class _PopenStream:
+    """The real process behind `ProcessStream`, with both pipes non-optional."""
+
+    process: subprocess.Popen[bytes]
+    stdout: IO[bytes]
+    stderr: IO[bytes]
+
+    def wait(self) -> int:
+        return self.process.wait()
+
+    def poll(self) -> int | None:
+        return self.process.poll()
+
+    def terminate(self) -> None:
+        self.process.terminate()
+
+    def kill(self) -> None:
+        self.process.kill()
+
+
+class SubprocessOpen:
+    """The real opener: one ffmpeg process with piped stdout and stderr."""
+
+    def __call__(self, argv: Sequence[str]) -> ProcessStream:
         try:
-            completed = subprocess.run(list(argv), capture_output=True, check=False)
+            process = subprocess.Popen(
+                list(argv),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
         except OSError as error:
             raise FrameError(f"ffmpeg could not be started: {error}") from error
-        if completed.returncode != 0:
-            detail = completed.stderr.decode("utf-8", "replace").strip()[:_DETAIL_LIMIT]
-            raise FrameError(f"ffmpeg could not read a frame: {detail or 'no error text'}")
-        return completed.stdout
+        if process.stdout is None or process.stderr is None:  # pragma: no cover - PIPEs set
+            raise FrameError("ffmpeg was started without both pipes")
+        return _PopenStream(process=process, stdout=process.stdout, stderr=process.stderr)
 
 
-def frame_argv(video: Path, time_ms: int) -> list[str]:
-    """One ffmpeg call that decodes the still at `time_ms` as a PPM on stdout.
+def pass_argv(video: Path) -> list[str]:
+    """One ffmpeg pass that writes the sampled stills as an RGB PPM stream on stdout.
 
-    The seek sits before the input so ffmpeg jumps to the key frame and decodes forward
-    from it, and the output timestamp restarts at zero, which is why the result is stamped
-    with the time that was asked for rather than with anything ffmpeg reports.
+    `-fps_mode passthrough` disables output frame duplication, so stdout carries exactly
+    the frames the `select` filter kept; audio, subtitle and data streams are skipped
+    because only the picture is read.
     """
     return [
         FFMPEG,
         "-nostdin",
         "-hide_banner",
         "-loglevel",
-        "error",
-        "-ss",
-        f"{time_ms / 1000:.3f}",
+        "info",
         "-i",
         str(video),
-        "-frames:v",
-        "1",
         "-an",
         "-sn",
         "-dn",
+        "-vf",
+        _SELECT,
+        "-pix_fmt",
+        "rgb24",
+        "-fps_mode",
+        "passthrough",
         "-f",
         "image2pipe",
         "-vcodec",
         "ppm",
-        "-pix_fmt",
-        "rgb24",
         "-",
     ]
 
@@ -116,12 +175,7 @@ def _header_tokens(payload: bytes, wanted: int) -> tuple[tuple[bytes, ...], int]
 
 
 def parse_ppm(payload: bytes) -> tuple[int, int, bytes]:
-    """Width, height and packed RGB bytes from a binary PPM still.
-
-    ffmpeg writes `P6`, the size, the maxval and then the pixels, and the pixels can hold
-    any byte, so the header is read forward from the start and the body is taken as the
-    rest of the payload.
-    """
+    """Width, height and packed RGB bytes from a binary PPM still held in memory."""
     if not payload.startswith(PPM_MAGIC):
         raise FrameError("the still is not a binary PPM (no P6 header)")
     (raw_width, raw_height, raw_maxval), offset = _header_tokens(payload, 3)
@@ -142,20 +196,160 @@ def parse_ppm(payload: bytes) -> tuple[int, int, bytes]:
     return width, height, pixels
 
 
+def _next_token(stream: IO[bytes], *, first: bool) -> bytes | None:
+    """One PPM header token from `stream`, skipping whitespace and comments.
+
+    Returns None only when the stream is already at its end before any token of a still.
+    """
+    while True:
+        byte = stream.read(1)
+        if byte == b"":
+            if first:
+                return None
+            raise FrameError("the still's PPM header ended before its size")
+        if byte in _WHITESPACE:
+            continue
+        if byte == b"#":
+            while True:
+                comment = stream.read(1)
+                if comment in (b"", b"\n"):
+                    break
+            continue
+        break
+    token = bytearray()
+    while byte not in _WHITESPACE:
+        token.extend(byte)
+        byte = stream.read(1)
+        if byte == b"":
+            break
+    return bytes(token)
+
+
+def _read_exact(stream: IO[bytes], count: int) -> bytes:
+    """Read exactly `count` bytes from the stream or refuse a truncated picture."""
+    chunks: list[bytes] = []
+    remaining = count
+    while remaining > 0:
+        chunk = stream.read(remaining)
+        if not chunk:
+            raise FrameError(
+                f"the PPM stream ended after {count - remaining} of {count} pixel bytes"
+            )
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
+def read_ppm(stream: IO[bytes]) -> tuple[int, int, bytes] | None:
+    """The next binary PPM still from `stream`, or None at a clean end of stream."""
+    tokens: list[bytes] = []
+    while len(tokens) < 4:
+        token = _next_token(stream, first=not tokens)
+        if token is None:
+            return None
+        tokens.append(token)
+    if tokens[0] != PPM_MAGIC:
+        raise FrameError("the still is not a binary PPM (no P6 header)")
+    try:
+        width, height, maxval = int(tokens[1]), int(tokens[2]), int(tokens[3])
+    except ValueError as error:
+        raise FrameError(f"the still's PPM header is not three numbers: {tokens[1]!r}") from error
+    if width <= 0 or height <= 0:
+        raise FrameError(f"the still reports a {width}x{height} picture")
+    if maxval != PPM_MAXVAL:
+        raise FrameError(f"the still's PPM maxval is {maxval}, not {PPM_MAXVAL}")
+    pixels = _read_exact(stream, width * height * CHANNELS)
+    return width, height, pixels
+
+
+def _drain_stderr(
+    stream: IO[bytes],
+    stamps: queue.Queue[float | None],
+    errors: list[str],
+) -> None:
+    """Read ffmpeg's stderr to its end, queueing each still's time and keeping errors."""
+    try:
+        for raw in stream:
+            line = raw.decode("utf-8", "replace").rstrip("\r\n")
+            match = _PTS_TIME.search(line) if "Parsed_showinfo" in line else None
+            if match is not None:
+                stamps.put(float(match.group(1)))
+            elif line.strip():
+                errors.append(line.strip())
+                if len(errors) > _ERROR_LINES:
+                    del errors[0]
+    except OSError, ValueError:  # pragma: no cover - closed from the reading side
+        pass
+    finally:
+        stamps.put(None)
+
+
 class FfmpegFrameSource:
-    """The `FrameSource` a job reads: one still per sampled time, decoded on demand."""
+    """The `FrameSource` a job reads: one ffmpeg pass, stills streamed in sample order."""
 
-    def __init__(self, video: str | Path, *, capture: FrameCapture | None = None) -> None:
+    def __init__(self, video: str | Path, *, open: OpenProcess | None = None) -> None:
         self._video = Path(video)
-        self._capture = capture if capture is not None else SubprocessCapture()
+        self._open = SubprocessOpen() if open is None else open
 
-    def frame_at(self, time_ms: int) -> Frame:
-        """The frame at `time_ms`, or a refusal naming the time and the file."""
-        payload = self._capture.capture(frame_argv(self._video, time_ms))
-        if not payload:
-            raise FrameError(f"ffmpeg decoded no frame at {time_ms} ms from {self._video}")
-        width, height, pixels = parse_ppm(payload)
-        return Frame(time_ms=time_ms, width=width, height=height, pixels=pixels)
+    def frames(self, times: Sequence[int]) -> Iterator[Frame]:
+        """Yield one still for each sampled second the video has, stamped with its time.
+
+        Each yielded frame carries the whole second it was selected for. A second the
+        video does not reach is simply absent from the stream; the caller counts it as a
+        hole. An ffmpeg failure raises `FrameError` after any stills already yielded.
+        """
+        requested = tuple(times)
+        if not requested:
+            return
+        expected = set(requested)
+        last = requested[-1]
+        process = self._open(pass_argv(self._video))
+        stamps: queue.Queue[float | None] = queue.Queue()
+        errors: list[str] = []
+        stderr_reader = threading.Thread(
+            target=_drain_stderr,
+            args=(process.stderr, stamps, errors),
+            name="subsmith-ffmpeg-stderr",
+            daemon=True,
+        )
+        stderr_reader.start()
+        complete = False
+        try:
+            while True:
+                parsed = read_ppm(process.stdout)
+                if parsed is None:
+                    break
+                width, height, pixels = parsed
+                stamp = stamps.get()
+                if stamp is None:
+                    raise FrameError("ffmpeg printed no time for a still in its stream")
+                time_ms = round(stamp * 1000) // 1000 * 1000
+                if time_ms > last:
+                    complete = True
+                    break
+                if time_ms not in expected:
+                    continue
+                yield Frame(time_ms=time_ms, width=width, height=height, pixels=pixels)
+                if time_ms == last:
+                    complete = True
+                    break
+            if not complete:
+                code = process.wait()
+                if code != 0:
+                    stderr_reader.join()
+                    detail = errors[-1] if errors else ""
+                    suffix = f": {detail[:_DETAIL_LIMIT]}" if detail else ""
+                    raise FrameError(f"ffmpeg could not read the video (exit {code}){suffix}")
+        finally:
+            if process.poll() is None:
+                # We stopped reading stdout, so ffmpeg may be blocked writing the next
+                # still into a full pipe; SIGKILL ends it at once, SIGTERM could wait
+                # until the pipe is drained.
+                process.kill()
+                process.wait()
+            process.stdout.close()
+            stderr_reader.join()
+            process.stderr.close()
 
 
 __all__ = [
@@ -164,9 +358,11 @@ __all__ = [
     "PPM_MAGIC",
     "PPM_MAXVAL",
     "FfmpegFrameSource",
-    "FrameCapture",
     "FrameError",
-    "SubprocessCapture",
-    "frame_argv",
+    "OpenProcess",
+    "ProcessStream",
+    "SubprocessOpen",
     "parse_ppm",
+    "pass_argv",
+    "read_ppm",
 ]

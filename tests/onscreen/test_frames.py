@@ -1,23 +1,26 @@
-"""Frames from the video: one still per sampled time, read out of ffmpeg's PPM output.
+"""Frames from the video: one ffmpeg pass, stills read off its PPM stream.
 
-Every test answers from a built PPM payload or a fake capture, so none of them starts
-ffmpeg or needs a video file. The argv is asserted from the outside, the way the stage's
-sampling rule is: the frame source must ask for exactly the time the sampler chose.
+Every test answers from a built PPM payload and scripted showinfo lines through a fake
+process, so none of them starts ffmpeg or needs a video file. The argv is asserted from
+the outside, the way the stage's sampling rule is: one pass for the whole video, no seek.
 """
 
+import io
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 from types import SimpleNamespace
+from typing import BinaryIO
 
 import pytest
 
 from subsmith.onscreen.frames import (
     FfmpegFrameSource,
     FrameError,
-    SubprocessCapture,
-    frame_argv,
+    SubprocessOpen,
     parse_ppm,
+    pass_argv,
+    read_ppm,
 )
 
 WIDTH = 3
@@ -30,43 +33,152 @@ def ppm(*, width: int = WIDTH, height: int = HEIGHT, header: bytes = b"") -> byt
     return b"P6\n" + header + b"%d %d\n255\n" % (width, height) + BODY
 
 
-class FakeCapture:
-    """Answers every command with one payload and records the commands."""
+def showinfo(pts_time: float) -> str:
+    """One selected frame's showinfo line as ffmpeg prints it at info level."""
+    return (
+        "[Parsed_showinfo_1 @ 0x0] n:   0 pts: 0 "
+        f"pts_time:{pts_time} duration: 1 fmt:rgb24 s:3x2 i:P iskey:1 type:I checksum:0"
+    )
 
-    def __init__(self, payload: bytes) -> None:
-        self.payload = payload
+
+class FakeProcess:
+    """A scripted decoder process: fixed stdout bytes, stderr lines and exit code."""
+
+    def __init__(self, stdout: bytes, stderr: Sequence[str], *, code: int = 0) -> None:
+        self.stdout: BinaryIO = io.BytesIO(stdout)
+        self.stderr: BinaryIO = io.BytesIO(("".join(line + "\n" for line in stderr)).encode())
+        self.code = code
+        self.terminated = False
+        self.killed = False
+        self._ended = False
+
+    def wait(self) -> int:
+        self._ended = True
+        return self.code
+
+    def poll(self) -> int | None:
+        return self.code if self._ended else None
+
+    def terminate(self) -> None:
+        self.terminated = True
+        self._ended = True
+
+    def kill(self) -> None:
+        self.killed = True
+        self._ended = True
+
+
+class FakeOpen:
+    """Hands out one scripted process and records the command it was asked to run."""
+
+    def __init__(self, process: FakeProcess) -> None:
+        self.process = process
         self.argvs: list[list[str]] = []
 
-    def capture(self, argv: Sequence[str]) -> bytes:
+    def __call__(self, argv: Sequence[str]) -> FakeProcess:
         self.argvs.append(list(argv))
-        return self.payload
+        return self.process
 
 
-def test_a_still_becomes_a_frame_with_the_size_its_header_states() -> None:
-    capture = FakeCapture(ppm())
+def test_the_pass_asks_for_first_frames_after_every_second_without_seeking(
+    tmp_path: Path,
+) -> None:
+    argv = pass_argv(tmp_path / "input.mkv")
 
-    frame = FfmpegFrameSource("input.mkv", capture=capture).frame_at(2000)
-
-    assert (frame.time_ms, frame.width, frame.height) == (2000, WIDTH, HEIGHT)
-    assert frame.pixels == BODY
-
-
-def test_the_seek_asks_for_exactly_the_sampled_time(tmp_path: Path) -> None:
-    capture = FakeCapture(ppm())
-
-    FfmpegFrameSource(tmp_path / "input.mkv", capture=capture).frame_at(2500)
-
-    argv = capture.argvs[0]
-    assert argv[argv.index("-ss") + 1] == "2.500"
+    assert "-ss" not in argv
     assert argv[argv.index("-i") + 1] == str(tmp_path / "input.mkv")
-    assert argv[argv.index("-frames:v") + 1] == "1"
+    assert argv[argv.index("-f") + 1] == "image2pipe"
+    assert argv[argv.index("-vcodec") + 1] == "ppm"
+    assert argv[argv.index("-pix_fmt") + 1] == "rgb24"
+    assert argv[argv.index("-fps_mode") + 1] == "passthrough"
+    for flag in ("-an", "-sn", "-dn"):
+        assert flag in argv
+    graph = argv[argv.index("-vf") + 1]
+    assert "select=" in graph
+    assert "showinfo" in graph
+    assert "prev_selected_t" in graph
 
 
-def test_a_header_comment_does_not_hide_the_size() -> None:
-    width, height, pixels = parse_ppm(ppm(header=b"# written by a test\n"))
+def test_stills_are_stamped_by_the_time_ffmpeg_reports(tmp_path: Path) -> None:
+    process = FakeProcess(ppm() + ppm(), [showinfo(0.059), showinfo(1.027)])
+    opener = FakeOpen(process)
+    source = FfmpegFrameSource(tmp_path / "input.mkv", open=opener)
 
-    assert (width, height) == (WIDTH, HEIGHT)
-    assert pixels == BODY
+    frames = list(source.frames([0, 1000]))
+
+    assert [frame.time_ms for frame in frames] == [0, 1000]
+    assert [(frame.width, frame.height, frame.pixels) for frame in frames] == [
+        (WIDTH, HEIGHT, BODY),
+        (WIDTH, HEIGHT, BODY),
+    ]
+    assert opener.argvs == [pass_argv(tmp_path / "input.mkv")]
+    assert process.killed is True
+
+
+def test_a_second_without_a_still_is_absent_from_the_stream(tmp_path: Path) -> None:
+    process = FakeProcess(ppm() + ppm(), [showinfo(0.0), showinfo(2.028)])
+    source = FfmpegFrameSource(tmp_path / "input.mkv", open=FakeOpen(process))
+
+    frames = list(source.frames([0, 1000, 2000]))
+
+    assert [frame.time_ms for frame in frames] == [0, 2000]
+
+
+def test_a_stream_shorter_than_the_samples_ends_cleanly(tmp_path: Path) -> None:
+    process = FakeProcess(ppm(), [showinfo(0.0)], code=0)
+    source = FfmpegFrameSource(tmp_path / "input.mkv", open=FakeOpen(process))
+
+    frames = list(source.frames([0, 1000]))
+
+    assert [frame.time_ms for frame in frames] == [0]
+
+
+def test_stills_after_the_last_sample_are_not_read(tmp_path: Path) -> None:
+    process = FakeProcess(ppm() * 3, [showinfo(0.0), showinfo(1.0), showinfo(2.0)])
+    source = FfmpegFrameSource(tmp_path / "input.mkv", open=FakeOpen(process))
+
+    frames = list(source.frames([0, 1000]))
+
+    assert [frame.time_ms for frame in frames] == [0, 1000]
+    assert process.killed is True
+
+
+def test_an_ffmpeg_failure_after_stills_raises_with_its_error(tmp_path: Path) -> None:
+    process = FakeProcess(
+        ppm(), [showinfo(0.0), "Invalid data found when processing input"], code=1
+    )
+    source = FfmpegFrameSource(tmp_path / "input.mkv", open=FakeOpen(process))
+
+    with pytest.raises(FrameError, match=r"exit 1\): Invalid data found"):
+        list(source.frames([0, 1000]))
+
+
+def test_a_truncated_still_is_refused(tmp_path: Path) -> None:
+    process = FakeProcess(ppm()[:-3], [showinfo(0.0)])
+    source = FfmpegFrameSource(tmp_path / "input.mkv", open=FakeOpen(process))
+
+    with pytest.raises(FrameError, match=r"the PPM stream ended after"):
+        list(source.frames([0]))
+
+
+def test_a_still_carried_with_no_time_in_the_log_is_refused(tmp_path: Path) -> None:
+    process = FakeProcess(ppm(), [])
+    source = FfmpegFrameSource(tmp_path / "input.mkv", open=FakeOpen(process))
+
+    with pytest.raises(FrameError, match="printed no time for a still"):
+        list(source.frames([0]))
+
+
+def test_read_ppm_reads_stills_in_order_and_ends_cleanly() -> None:
+    stream = io.BytesIO(ppm(header=b"# written by a test\n") + ppm())
+
+    first = read_ppm(stream)
+    second = read_ppm(stream)
+    end = read_ppm(stream)
+
+    assert first == (WIDTH, HEIGHT, BODY)
+    assert second == (WIDTH, HEIGHT, BODY)
+    assert end is None
 
 
 def test_a_malformed_payload_is_refused_with_both_sizes() -> None:
@@ -76,26 +188,12 @@ def test_a_malformed_payload_is_refused_with_both_sizes() -> None:
         parse_ppm(b"\x89PNG\r\n\x1a\n")
 
 
-def test_a_time_the_video_does_not_reach_is_refused_by_name(tmp_path: Path) -> None:
-    capture = FakeCapture(b"")
-
-    with pytest.raises(FrameError, match=r"no frame at 9000 ms from .*input.mkv"):
-        FfmpegFrameSource(tmp_path / "input.mkv", capture=capture).frame_at(9000)
-
-
-def test_a_capture_failure_reports_a_frame_error(
+def test_a_missing_ffmpeg_binary_is_refused(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    def failed(argv: Sequence[str], **kwargs: object) -> SimpleNamespace:
-        return SimpleNamespace(returncode=1, stdout=b"", stderr=b"Invalid data found\n")
-
-    monkeypatch.setattr(subprocess, "run", failed)
-    with pytest.raises(FrameError, match="Invalid data found"):
-        SubprocessCapture().capture(frame_argv(tmp_path / "input.mkv", 0))
-
     def missing(argv: Sequence[str], **kwargs: object) -> SimpleNamespace:
         raise FileNotFoundError(2, "No such file or directory", argv[0])
 
-    monkeypatch.setattr(subprocess, "run", missing)
+    monkeypatch.setattr(subprocess, "Popen", missing)
     with pytest.raises(FrameError, match="could not be started"):
-        SubprocessCapture().capture(frame_argv(tmp_path / "input.mkv", 0))
+        SubprocessOpen()(pass_argv(tmp_path / "input.mkv"))

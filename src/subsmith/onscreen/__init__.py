@@ -11,7 +11,7 @@ merges into `qa.json`; `engine = off` writes an empty list and says so.
 from subsmith.models import ModelError, ModelFiles
 from subsmith.onscreen.classify import is_attribution, is_dialogue_caption, normalise
 from subsmith.onscreen.engine import OcrEngine
-from subsmith.onscreen.frames import FfmpegFrameSource, FrameError, SubprocessCapture, parse_ppm
+from subsmith.onscreen.frames import FfmpegFrameSource, FrameError, parse_ppm, read_ppm
 from subsmith.onscreen.grouping import (
     COLLISION_GAP_MS,
     HOLD_MAX_MS,
@@ -75,7 +75,6 @@ __all__ = [
     "OnscreenQa",
     "OnscreenResult",
     "OnscreenStage",
-    "SubprocessCapture",
     "attribution_cards",
     "group_cards",
     "is_attribution",
@@ -83,6 +82,7 @@ __all__ = [
     "normalise",
     "parse_ppm",
     "plan_provider",
+    "read_ppm",
     "resolve_engine",
     "run_onscreen",
     "sample_times",

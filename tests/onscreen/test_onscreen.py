@@ -11,6 +11,7 @@ ffmpeg binary is touched by any of them.
 
 import json
 import threading
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -496,12 +497,16 @@ def test_a_frame_stamped_for_another_second_is_refused_and_writes_no_card_file(
     tmp_path: Path,
 ) -> None:
     class MisstampedFrames:
-        """Answers every request with a frame stamped a second later."""
+        """Stamps every frame half a second away from the second it was asked for."""
 
-        def frame_at(self, time_ms: int) -> Frame:
-            return blank_frame(time_ms + 1000)
+        def frames(self, times: Sequence[int]) -> Iterator[Frame]:
+            for time_ms in times:
+                yield blank_frame(time_ms + 500)
 
-    with pytest.raises(OnscreenError, match=r"frame source answered 1000 ms for the 0 ms sample"):
+    with pytest.raises(
+        OnscreenError,
+        match=r"frame source stamped a frame at 500 ms, which is not one of the sampled seconds",
+    ):
         run_onscreen(
             probe(3000),
             (),
