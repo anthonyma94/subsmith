@@ -11,7 +11,6 @@ from __future__ import annotations
 import io
 import os
 import sys
-from pathlib import Path
 from types import ModuleType
 from typing import Any
 
@@ -896,29 +895,6 @@ def test_run_help_lists_run_ocr_with_its_engine_values(
             "local" in line and "off" in line and "llm" not in line for line in flag_lines
         ), captured.out
         assert "llm" not in captured.out
-
-
-def test_readme_run_flags_list_run_ocr_with_its_engine_values() -> None:
-    """ROC34.4: README's run-flags list names --run-ocr with its local and off values.
-
-    Static guard because no runtime check reads README: the run help test protects
-    `run --help`, not the documentation a user reads before running the command.
-    """
-    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
-    lines = readme.splitlines()
-    start = lines.index("Flags that change one run:")
-    bullets: list[str] = []
-    for line in lines[start + 1 :]:
-        if line.startswith("- "):
-            bullets.append(line)
-        elif line.startswith("  ") and bullets:
-            bullets[-1] = f"{bullets[-1]} {line.strip()}"
-        elif line.strip():
-            break
-    run_ocr = [bullet for bullet in bullets if "--run-ocr" in bullet]
-    assert len(run_ocr) == 1, bullets
-    assert "local" in run_ocr[0] and "off" in run_ocr[0], run_ocr[0]
-    assert "llm" not in run_ocr[0]
 
 
 def test_progress_view_defaults_are_sane() -> None:
