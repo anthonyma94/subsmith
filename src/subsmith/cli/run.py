@@ -48,7 +48,7 @@ from subsmith.onscreen.device import ocr_fallback_warning, plan_ocr_device
 from subsmith.onscreen.engine import OcrEngine
 from subsmith.onscreen.frames import FfmpegFrameSource
 from subsmith.onscreen.onnx_engine import OnnxOcrEngine
-from subsmith.onscreen.run import OnscreenError, OnscreenStage
+from subsmith.onscreen.run import OnscreenError, OnscreenStage, resolve_engine
 from subsmith.paths import (
     AppPaths,
     app_paths,
@@ -468,6 +468,23 @@ def _translator_factory(
     return build
 
 
+def _run_ocr_override(value: str | None) -> EngineName | None:
+    """The engine `--run-ocr` selects for this invocation, checked before settings load.
+
+    `resolve_engine` owns the engine vocabulary so the flag and `[onscreen] engine` cannot
+    drift; `llm` keeps its not-in-this-build refusal, and any other word is a usage error
+    that names the flag, its two values and the word given.
+    """
+    if value is None:
+        return None
+    try:
+        return resolve_engine(value)
+    except OnscreenError as error:
+        if value == EngineName.LLM:
+            raise ConfigurationError(str(error)) from error
+        raise ConfigurationError(f"--run-ocr must be local or off, got {value!r}") from error
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="subsmith-cli run",
@@ -496,6 +513,11 @@ def _parser() -> argparse.ArgumentParser:
         "--regenerate",
         action="store_true",
         help="generate even when the video already carries an embedded track for a target",
+    )
+    parser.add_argument(
+        "--run-ocr",
+        metavar="{local,off}",
+        help="read on-screen text for this run only, overriding [onscreen] engine",
     )
     parser.add_argument(
         "--json",
@@ -753,6 +775,7 @@ def _execute(
     target_tags: Sequence[str],
     settings: Settings,
     paths: AppPaths,
+    onscreen_engine: EngineName,
     options: argparse.Namespace,
     events: _Events,
     interrupts: InterruptGuard,
@@ -830,9 +853,10 @@ def _execute(
                 nominator = _LazyNominator(slot)
         # Last of the wiring, so a run that a setting already refuses pays for no model set.
         # `off` is the one engine that reads nothing: the stage is absent rather than built
-        # and then skipped, so a run with it resolves no model. Settings load already refused
-        # `llm`.
-        if onscreen is None and settings.onscreen.engine != EngineName.OFF:
+        # and then skipped, so a run with it resolves no model. The resolved engine is the
+        # `--run-ocr` value when passed, else the settings value; `llm` was refused by
+        # whichever supplied it.
+        if onscreen is None and onscreen_engine != EngineName.OFF:
             prelude.phase(PRELUDE_ONSCREEN)
             onscreen = build_onscreen(
                 job,
@@ -1018,6 +1042,7 @@ def _run(
     rescue_model: Any = None,
 ) -> bool:
     """Run every named job and report whether at least one video was processed."""
+    override = _run_ocr_override(options.run_ocr)
     if options.job is not None and options.videos:
         raise ConfigurationError("give either a video or --job <file>, not both")
     if options.job is None and not options.videos:
@@ -1029,6 +1054,7 @@ def _run(
             " video in its own invocation"
         )
     settings = load_settings(paths.settings, environ=environ)
+    onscreen_engine = override if override is not None else settings.onscreen.engine
     jobs: list[tuple[JobConfig, list[str]]] = []
     if options.job is not None:
         job, targets = _job_from_file(options)
@@ -1067,6 +1093,7 @@ def _run(
             target_tags=targets,
             settings=settings,
             paths=paths,
+            onscreen_engine=onscreen_engine,
             options=options,
             events=events,
             interrupts=interrupts,

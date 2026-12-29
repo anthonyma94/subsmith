@@ -880,6 +880,23 @@ def test_help_with_a_verb_prints_that_verbs_own_help_and_an_unknown_verb_exits_t
     assert "name a verb" in bare.err
 
 
+def test_run_help_lists_run_ocr_with_its_engine_values(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """ROC34.1: run --help and help run name local and off on the --run-ocr line."""
+    for arguments in (["run", "--help"], ["help", "run"]):
+        code = main(arguments)
+        captured = capsys.readouterr()
+        assert code == 0, captured.err
+        assert "usage: subsmith-cli run" in captured.out
+        flag_lines = [line for line in captured.out.splitlines() if "--run-ocr" in line]
+        assert flag_lines, captured.out
+        assert any(
+            "local" in line and "off" in line and "llm" not in line for line in flag_lines
+        ), captured.out
+        assert "llm" not in captured.out
+
+
 def test_progress_view_defaults_are_sane() -> None:
     # A plan with no steps is a programming error, not a silent empty view.
     with pytest.raises(ValueError, match="at least one step"):

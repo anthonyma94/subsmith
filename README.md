@@ -276,6 +276,9 @@ Flags that change one run:
 - `--job <file>` runs from a `job.json` instead of a video, and `--job-dir <dir>` names
   the job directory.
 - `--context` supplies scene context for the translator.
+- `--run-ocr <engine>` sets the on-screen reader for this run only, overriding
+  `[onscreen] engine`: `local` reads the picture, `off` skips it. Nothing is written back
+  to the settings file or `job.json`.
 - `--overwrite` replaces an existing deliverable, keeping the previous file as `.bak`.
 - `--regenerate` generates even when the video already carries an embedded subtitle track
   for a target language. On a terminal `run` asks first; without a terminal or under
