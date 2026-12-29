@@ -309,7 +309,9 @@ def _apply_onscreen_override(data: dict[str, Any], engine: EngineName | None) ->
     if engine is None:
         return data
     table = data.get("onscreen")
-    if not isinstance(table, Mapping):
+    if table is None:
+        table = {}
+    elif not isinstance(table, Mapping):
         return data
     overridden = dict(table)
     overridden["engine"] = str(engine)

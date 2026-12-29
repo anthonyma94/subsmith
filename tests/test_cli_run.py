@@ -93,6 +93,7 @@ def write_home(
     name: str = "plex",
     location: str = "same_dir",
     onscreen_device: str = "auto",
+    onscreen_table: bool = True,
 ) -> Path:
     """A `--home` layout with a complete settings file; job directories go under its data."""
     home = tmp_path / "home"
@@ -101,7 +102,9 @@ def write_home(
         text = text.replace('format = "both"\n', "")
     elif format != "both":
         text = text.replace('format = "both"', f'format = "{format}"')
-    if engine != "off":
+    if not onscreen_table:
+        text = text.replace('[onscreen]\nengine = "off"\n', "")
+    elif engine != "off":
         text = text.replace('engine = "off"', f'engine = "{engine}"')
     if onscreen_device != "auto":
         text = text.replace(
@@ -1453,13 +1456,18 @@ def test_the_onscreen_engine_setting_decides_whether_the_stage_runs(
         assert report["onscreen"]["engine"] == "local"
 
 
+@pytest.mark.parametrize("stored", ["local", "absent"])
 def test_run_ocr_off_flag_skips_the_onscreen_stage_and_writes_no_onscreen_file(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
+    stored: str,
 ) -> None:
-    """ROC34.1 / ROC34.3: --run-ocr off over a local settings file reads nothing."""
-    home = write_home(tmp_path, engine="local")
+    """ROC34.1 / ROC34.3: --run-ocr off reads nothing, with `engine = local` or no table."""
+    if stored == "absent":
+        home = write_home(tmp_path, onscreen_table=False)
+    else:
+        home = write_home(tmp_path, engine="local")
     video = write_video(tmp_path)
     calls: list[str] = []
 
