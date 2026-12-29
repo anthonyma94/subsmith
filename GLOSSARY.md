@@ -301,11 +301,11 @@ Where: `src/subsmith/pipeline/interpretation.py` (`DroppedSpan`, `route_lines`),
 The lines a run writes on stdout as its steps and deliverables complete: a progress line per
 finished step (and, when piped, throttled running lines and a line at each phase change) in
 the `subsmith-cli: <step>/<total> <caption>: ...` shape, and `wrote <path>` per deliverable.
-A run that processed at least one video exits 0 with one closing line after its last
-outcome line, `subsmith-cli: finished in <duration>`, the wall time of the whole invocation;
-a non-zero exit, an interrupted run and a run whose inputs were all skipped print neither
-that line nor its event. Under `--json` stdout holds one JSON object per line and the human
-rendering moves to stderr, so stdout is nothing but parseable objects; a stage event carries
+A successful run exits 0 with one closing line after its last outcome line,
+`subsmith-cli: finished in <duration>`, the wall time of the whole invocation; a non-zero
+exit and an interrupted run print neither that line nor its event. Under `--json` stdout
+holds one JSON object per line and the human rendering moves to stderr, so stdout is
+nothing but parseable objects; a stage event carries
 `stage`, `stage_id`, `pass`, `caption`, `phase`, `status`, `step`, `total`, `fraction`,
 `eta_ms` and `elapsed_ms`, plus `target` for a per-target step, and the closing event is
 `{"event": "finished", "elapsed_ms": <int>}` on stdout while its human line goes to stderr.
@@ -972,26 +972,18 @@ one release, and a file whose speech is in one language needs no translation key
 accepts several target
 languages, recognizing once, labelling and routing every decoded line, and translating,
 fitting and writing each target in turn, and
-exits 0 when every target is written; before
-any job directory exists it applies the skip rule's embedded-track verdict, asking on a
-terminal whether to generate anyway (Enter or `n` declines with exit 0, one skip event and
-no extraction) and generating without asking under `--regenerate`. Without a terminal, or
-under `--json`, it does not generate by default and its event names `--regenerate`; a skip
-on one video leaves the rest of a multi-video invocation to run, and the probe taken for the
-verdict is the one extraction reuses. It prints one line per target naming that target's
+exits 0 when every target is written. It prints one line per target naming that target's
 dropped spans in `qa.json`, with the target word added when the job has several targets; a
 file whose only speech has no shipped language profile exits 1 naming the labels detected
 and writes no subtitle.
 `--json` makes stdout one JSON object per event with human lines on stderr (`dropped`
 carries the dropped spans, and the target tag when the job has several targets); one SIGINT
 stops the run after the stage it is in and exits 130, and a second SIGINT ends it at once.
-A run that processed at least one video closes with `subsmith-cli: finished in <duration>`,
-the wall time of the whole invocation, after its last outcome line; a non-zero exit, an
-interrupt and a run whose inputs were all skipped print neither that line nor a `finished`
-event.
+A successful run closes with `subsmith-cli: finished in <duration>`, the wall time of the
+whole invocation, after its last `wrote` line; a non-zero exit or an interrupt prints
+neither that line nor a `finished` event.
 
-Where: `src/subsmith/cli/run.py` (`main`, `_embedded_matches`),
-`src/subsmith/cli/__init__.py`
+Where: `src/subsmith/cli/run.py` (`main`), `src/subsmith/cli/__init__.py`
 
 ## screen budget
 
@@ -1073,17 +1065,13 @@ Where: `src/subsmith/pipeline/skip.py` (`_marker_of`, `SIDECAR_SUFFIXES`, `SIDEC
 The answer to whether a requested target language already exists for a video, read per
 target in cost order from a sidecar, a sidecar in a subtitle folder, then an embedded
 subtitle track whose marker resolves to the target, with forced and commentary tracks
-refused. A found target is not generated again, the `missing` list names the rest, and the
-evidence for a match carries the raw marker read and the tag it resolved to. A marker that
-names the language without the region a target requires is a near miss, kept in
-`near_misses` and not a skip. `run` applies the rule to an embedded track before extraction,
-asking on a terminal or naming `--regenerate` instead, and hands the probe read for that
-verdict to ingest instead of probing the input a second time; `probe` prints the same
-verdict for each target.
+refused. The `missing` list names the targets with no match, and the evidence for a match
+carries the raw marker read and the tag it resolved to. A marker that names the language
+without the region a target requires is a near miss, kept in `near_misses` and not a match.
+`probe` reports the rule's verdict for each target; `run` does not consult it and always
+generates every requested target.
 
-Where: `src/subsmith/pipeline/skip.py` (`decide`, `Decision`),
-`src/subsmith/pipeline/ingest.py` (`MediaReading`, `read_media`), `src/subsmith/cli/run.py`
-(`_embedded_matches`), `src/subsmith/cli/probe.py`
+Where: `src/subsmith/pipeline/skip.py` (`decide`, `Decision`), `src/subsmith/cli/probe.py`
 
 ## speech run
 
@@ -1215,8 +1203,8 @@ errors and final paths only. Third-party noise is silent by default: Hugging Fac
 logging is set to error with its progress bars disabled (`HF_HUB_DISABLE_PROGRESS_BARS`),
 and the OCR engine sets onnxruntime's logger severity to error immediately before it opens
 sessions; `--verbose` restores warnings and bars. Under `--quiet` a non-JSON run prints only
-written paths: the skip, dropped and finished human lines are suppressed, while their
-structured events still go out under `--json`.
+written paths: the dropped and finished human lines are suppressed, while their structured
+events still go out under `--json`.
 
 Where: `src/subsmith/cli/log.py` (`Verbosity`, `configure_third_party`, `onnx_severity`),
 `src/subsmith/onscreen/onnx_engine.py` (`set_logger_severity`),
