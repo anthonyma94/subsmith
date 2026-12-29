@@ -259,6 +259,27 @@ def test_recheck_evidence_is_the_window_plus_same_kind_glossary_lines() -> None:
     assert candidate.source == "TWICEのJUHIです"
 
 
+def test_recheck_evidence_finds_a_same_kind_name_in_another_capitalisation() -> None:
+    segments = tuple(
+        _line(index, "TZUYU is here" if index == 2 else "hello") for index in range(1, 11)
+    )
+    rows = (
+        GlossaryRow("지효", "Jihyo", "person"),
+        GlossaryRow("ツウィ", "Tzuyu", "person"),
+        GlossaryRow("東京", "Tokyo", "place"),
+    )
+    texts = {segment.id: f"sub {segment.id}" for segment in segments}
+    texts[1] = "Hello, I'm JIHYO from TWICE"
+    texts[9] = "Hello, I'm Tzuyu from TWICE"
+    flag = EarlierFlag(9, "term", "wrong member", term="ツウィ", rendering="Tzuyu")
+
+    evidence = recheck_evidence(segments, texts, 9, earlier=flag, glossary=rows)
+
+    # Lines 1 and 2 sit far outside the window around 9 and carry person rows only in a
+    # different capitalisation, one in the subtitle and one in the source text.
+    assert [line.line_id for line in evidence] == [1, 2, 6, 7, 8, 9, 10]
+
+
 def test_recheck_evidence_without_a_glossary_row_is_only_the_window() -> None:
     segments = tuple(_line(index, "plain text") for index in range(1, 11))
     rows = (GlossaryRow("ツウィ", "Tzuyu", "person"),)

@@ -24,6 +24,7 @@ line flagged and not fixed stays in `qa.json` under `audit`.
 
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Protocol
@@ -176,6 +177,11 @@ class OutputReviewer(Protocol):
         ...
 
 
+def _fold(text: str) -> str:
+    """Text folded for matching: compatibility-normalised and casefolded."""
+    return unicodedata.normalize("NFKC", text).casefold()
+
+
 def glossary_note(flag: EarlierFlag | LineFlag, glossary: Sequence[GlossaryRow]) -> str:
     """The note (kind) of the glossary row a flag's term or rendering names, or "".
 
@@ -183,12 +189,12 @@ def glossary_note(flag: EarlierFlag | LineFlag, glossary: Sequence[GlossaryRow])
     the row's target, casefolded. The note is the reviewer's cue for which rows are the
     same kind of thing (every person row, every place row).
     """
-    term = (flag.term or "").strip().casefold()
-    rendering = (flag.rendering or "").strip().casefold()
+    term = _fold((flag.term or "").strip())
+    rendering = _fold((flag.rendering or "").strip())
     for row in glossary:
-        if term and term == row.source.strip().casefold():
+        if term and term == _fold(row.source.strip()):
             return row.note.strip()
-        if rendering and rendering == row.target.strip().casefold():
+        if rendering and rendering == _fold(row.target.strip()):
             return row.note.strip()
     return ""
 
@@ -206,9 +212,9 @@ def recheck_evidence(
     The flagged line is always included, with `texts` giving its candidate subtitle.
     `REVIEW_NEIGHBOURS` lines either side of it in `segments` are included for flow.
     Every other line whose source or subtitle carries a glossary term of the same note
-    (kind) as the flagged flag's row is included, which is where a repeated name is
-    contradicted ("each member introduces herself once"); a flag naming no glossary row
-    gets the neighbours only. Lines keep their segment order.
+    (kind) as the flagged flag's row is included, ignoring case and Unicode width, which
+    is where a repeated name is contradicted ("each member introduces herself once"); a
+    flag naming no glossary row gets the neighbours only. Lines keep their segment order.
     """
     ordered = list(segments)
     index = next((i for i, segment in enumerate(ordered) if segment.id == line_id), None)
@@ -222,7 +228,7 @@ def recheck_evidence(
     note = glossary_note(earlier, glossary)
     if note:
         terms = {
-            term
+            _fold(term)
             for row in glossary
             if row.note.strip() == note
             for term in (row.source.strip(), row.target.strip())
@@ -230,7 +236,9 @@ def recheck_evidence(
         }
         for segment in ordered:
             text = str(texts.get(segment.id, "")).strip() or segment.text
-            if any(term in segment.text or term in text for term in terms):
+            source_folded = _fold(segment.text)
+            text_folded = _fold(text)
+            if any(term in source_folded or term in text_folded for term in terms):
                 chosen.add(segment.id)
     return tuple(
         OutputLine(
