@@ -12,11 +12,13 @@ ffmpeg binary is touched by any of them.
 import json
 import threading
 from collections.abc import Iterator, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+import subsmith.onscreen.run as onscreen_run
 from subsmith.languages import load_pair
 from subsmith.onscreen import (
     ONSCREEN_FILENAME,
@@ -633,6 +635,87 @@ def test_sampled_seconds_overlap_and_the_cards_match_a_serial_pass(tmp_path: Pat
     assert concurrent.qa.to_dict() == serial.qa.to_dict()
     assert onscreen_json(tmp_path / "concurrent") == onscreen_json(tmp_path / "serial")
     assert progress == [(1, 6), (2, 6), (3, 6), (4, 6), (5, 6), (6, 6)]
+
+
+class BlockingEngine:
+    """Holds every read until the test releases it, counting the reads that started."""
+
+    def __init__(self) -> None:
+        self.provider = "fake"
+        self.lock = threading.Lock()
+        self.started = threading.Event()
+        self.release = threading.Event()
+        self.reads = 0
+
+    def read(self, frame: Frame) -> tuple[Fragment, ...]:
+        with self.lock:
+            self.reads += 1
+        self.started.set()
+        self.release.wait(5.0)
+        return ()
+
+
+class _ResultSignal:
+    """A submitted future that records the first call asking for its result."""
+
+    def __init__(self, future: Future[Any], awaited: threading.Event) -> None:
+        self.future = future
+        self.awaited = awaited
+
+    def result(self) -> Any:
+        self.awaited.set()
+        return self.future.result()
+
+    def cancel(self) -> bool:
+        return self.future.cancel()
+
+
+class AwaitSignalExecutor(ThreadPoolExecutor):
+    """The real pool, handing out futures that signal when their result is awaited."""
+
+    def __init__(self, *args: Any, awaited: threading.Event, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.awaited = awaited
+
+    def submit(self, fn: Any, /, *args: Any, **kwargs: Any) -> Any:
+        return _ResultSignal(super().submit(fn, *args, **kwargs), self.awaited)
+
+
+def test_the_pool_keeps_at_most_eight_future_stills_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    awaited = threading.Event()
+    engine = BlockingEngine()
+    frames = FakeFrameSource()
+    asked_while_pending: list[int] = []
+
+    def pool(**kwargs: Any) -> AwaitSignalExecutor:
+        return AwaitSignalExecutor(awaited=awaited, **kwargs)
+
+    monkeypatch.setattr(onscreen_run, "ThreadPoolExecutor", pool)
+
+    def observe_first_result() -> None:
+        if awaited.wait(5.0):
+            asked_while_pending.append(len(frames.times))
+        engine.release.set()
+
+    observer = threading.Thread(target=observe_first_result, daemon=True)
+    observer.start()
+    result = run_onscreen(
+        probe(9000),
+        (),
+        tmp_path,
+        engine=EngineName.LOCAL,
+        ocr=engine,
+        frames=frames,
+        workers=4,
+    )
+    observer.join()
+
+    assert asked_while_pending == [8]
+    assert result.qa.frames_sampled == 9
+    assert engine.reads == 9
+    assert onscreen_json(tmp_path) == []
 
 
 def test_a_failing_second_stops_the_run_and_writes_no_card_file(tmp_path: Path) -> None:

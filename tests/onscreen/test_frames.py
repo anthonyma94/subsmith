@@ -18,7 +18,6 @@ from subsmith.onscreen.frames import (
     FfmpegFrameSource,
     FrameError,
     SubprocessOpen,
-    parse_ppm,
     pass_argv,
     read_ppm,
 )
@@ -106,9 +105,7 @@ def test_the_pass_asks_for_first_frames_after_every_second_without_seeking(
     for flag in ("-an", "-sn", "-dn"):
         assert flag in argv
     graph = argv[argv.index("-vf") + 1]
-    assert "select=" in graph
-    assert "showinfo" in graph
-    assert "prev_selected_t" in graph
+    assert graph == "select='isnan(prev_selected_t)+gte(t,floor(prev_selected_t)+1)',showinfo"
 
 
 def test_a_restarted_pass_seeks_before_the_input(tmp_path: Path) -> None:
@@ -211,6 +208,87 @@ def test_a_stream_that_fails_again_without_progress_stops_retrying(tmp_path: Pat
     assert "1000 ms sample" in source.notes[-1]
 
 
+def test_a_retry_that_exits_cleanly_with_no_new_still_stops_retrying(tmp_path: Path) -> None:
+    first = FakeProcess(ppm() * 2, [showinfo(0), showinfo(1), "boom"], code=1)
+    second = FakeProcess(ppm() * 2, [showinfo(0), showinfo(1)], code=0)
+    opener = SequenceOpen(first, second)
+    source = FfmpegFrameSource(tmp_path / "input.mkv", open=opener)
+    seen: list[int] = []
+
+    with pytest.raises(FrameError, match=r"exit 1\): boom"):
+        for frame in source.frames([0, 1000, 2000, 3000]):
+            seen.append(frame.time_ms)
+
+    assert seen == [0, 1000]
+    assert len(opener.argvs) == 2
+    assert "stopped retrying" in source.notes[-1]
+    assert "1000 ms sample" in source.notes[-1]
+    assert "exit 1" in source.notes[-1]
+
+
+def test_a_restart_before_three_seconds_clamps_to_zero_and_keeps_stamps(
+    tmp_path: Path,
+) -> None:
+    first = FakeProcess(ppm() * 2, [showinfo(0), showinfo(1), "boom"], code=1)
+    second = FakeProcess(
+        ppm() * 4,
+        [showinfo(0), showinfo(1), showinfo(2), showinfo(3)],
+        code=0,
+    )
+    opener = SequenceOpen(first, second)
+    source = FfmpegFrameSource(tmp_path / "input.mkv", open=opener)
+
+    frames = list(source.frames([0, 1000, 2000, 3000]))
+
+    assert [frame.time_ms for frame in frames] == [0, 1000, 2000, 3000]
+    assert len(opener.argvs) == 2
+    assert "-ss" not in opener.argvs[1]
+    assert any(
+        "failed at the 1000 ms sample" in note and "restarted from 0 ms" in note
+        for note in source.notes
+    )
+
+
+def test_a_stream_that_keeps_making_progress_stops_at_the_restart_cap(tmp_path: Path) -> None:
+    attempts = [
+        FakeProcess(ppm() * 2, [showinfo(0), showinfo(1), "corrupt"], code=1),
+        FakeProcess(ppm() * 3, [showinfo(0), showinfo(1), showinfo(2), "corrupt"], code=1),
+        FakeProcess(
+            ppm() * 4,
+            [showinfo(0), showinfo(1), showinfo(2), showinfo(3), "corrupt"],
+            code=1,
+        ),
+        FakeProcess(
+            ppm() * 5,
+            [showinfo(0), showinfo(1), showinfo(2), showinfo(3), showinfo(4), "corrupt"],
+            code=1,
+        ),
+        FakeProcess(
+            ppm() * 5,
+            [showinfo(0), showinfo(1), showinfo(2), showinfo(3), showinfo(4), "corrupt"],
+            code=1,
+        ),
+        FakeProcess(
+            ppm() * 5,
+            [showinfo(0), showinfo(1), showinfo(2), showinfo(3), showinfo(4), "corrupt"],
+            code=1,
+        ),
+    ]
+    opener = SequenceOpen(*attempts)
+    source = FfmpegFrameSource(tmp_path / "input.mkv", open=opener)
+    seen: list[int] = []
+
+    with pytest.raises(FrameError, match=r"exit 1\): corrupt"):
+        for frame in source.frames([second * 1000 for second in range(10)]):
+            seen.append(frame.time_ms)
+
+    assert seen == [second * 1000 for second in range(7)]
+    assert len(opener.argvs) == 6
+    assert len(source.notes) == 6
+    assert "stopped retrying" in source.notes[-1]
+    assert "6000 ms sample" in source.notes[-1]
+
+
 def test_a_truncated_still_is_refused_after_retrying(tmp_path: Path) -> None:
     first = FakeProcess(ppm()[:-3], [showinfo(0.0)])
     second = FakeProcess(ppm()[:-3], [showinfo(0.0)])
@@ -248,11 +326,22 @@ def test_read_ppm_reads_stills_in_order_and_ends_cleanly() -> None:
     assert end is None
 
 
-def test_a_malformed_payload_is_refused_with_both_sizes() -> None:
-    with pytest.raises(FrameError, match=r"the still is 15 bytes; a 3x2 RGB picture is 18"):
-        parse_ppm(ppm()[:-3])
-    with pytest.raises(FrameError, match="no P6 header"):
-        parse_ppm(b"\x89PNG\r\n\x1a\n")
+def test_read_ppm_refuses_a_malformed_header_and_names_the_cause() -> None:
+    cases = (
+        (b"P3\n3 2\n255\n", "no P6 header"),
+        (b"P6\nwide 2\n255\n", r"not three numbers: b'wide'"),
+        (b"P6\n0 2\n255\n", "reports a 0x2 picture"),
+        (b"P6\n3 2\n65535\n", "maxval is 65535, not 255"),
+        (b"P6\n3 2", "header ended before its size"),
+    )
+    for payload, cause in cases:
+        with pytest.raises(FrameError, match=cause):
+            read_ppm(io.BytesIO(payload))
+
+
+def test_read_ppm_refuses_a_truncated_picture() -> None:
+    with pytest.raises(FrameError, match=r"the PPM stream ended after 15 of 18 pixel bytes"):
+        read_ppm(io.BytesIO(ppm()[:-3]))
 
 
 def test_a_missing_ffmpeg_binary_is_refused(

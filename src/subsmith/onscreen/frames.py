@@ -377,6 +377,8 @@ class FfmpegFrameSource:
         emitted_through = -1
         restarts = 0
         start_ms = 0
+        failed_at = 0
+        last_error: FrameError | None = None
         while True:
             progressed = False
             try:
@@ -386,21 +388,31 @@ class FfmpegFrameSource:
                     emitted_through = frame.time_ms
                     progressed = True
                     yield frame
-                return
             except FrameError as error:
-                point_ms = emitted_through if emitted_through >= 0 else start_ms
-                restart_from = max(0, point_ms - RETRY_BACK_MS)
+                failed_at = emitted_through if emitted_through >= 0 else start_ms
+                last_error = error
+                restart_from = max(0, failed_at - RETRY_BACK_MS)
                 if restarts >= MAX_RESTARTS or (restarts >= 1 and not progressed):
-                    self._notes.append(
-                        f"ffmpeg failed at the {point_ms} ms sample ({error}); stopped retrying"
-                    )
+                    self._stopped(failed_at, error)
                     raise
                 self._notes.append(
-                    f"ffmpeg failed at the {point_ms} ms sample ({error}); "
+                    f"ffmpeg failed at the {failed_at} ms sample ({error}); "
                     f"restarted from {restart_from} ms"
                 )
                 restarts += 1
                 start_ms = restart_from
+                continue
+            # A retry that ended cleanly without producing a single new still has
+            # nothing further to give, so it ends the retries exactly like a retry
+            # that failed again: the last failure is named and raised.
+            if restarts >= 1 and not progressed and last_error is not None:
+                self._stopped(failed_at, last_error)
+                raise last_error
+            return
+
+    def _stopped(self, point_ms: int, error: FrameError) -> None:
+        """Record the final note that restarts ended at `point_ms` because of `error`."""
+        self._notes.append(f"ffmpeg failed at the {point_ms} ms sample ({error}); stopped retrying")
 
 
 __all__ = [
