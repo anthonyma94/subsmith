@@ -1450,6 +1450,238 @@ def test_the_onscreen_engine_setting_decides_whether_the_stage_runs(
         assert report["onscreen"]["engine"] == "local"
 
 
+def test_run_ocr_off_flag_skips_the_onscreen_stage_and_writes_no_onscreen_file(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ROC34.1 / ROC34.3: --run-ocr off over a local settings file reads nothing."""
+    home = write_home(tmp_path, engine="local")
+    video = write_video(tmp_path)
+    calls: list[str] = []
+
+    def forbidden_resolve(pair: object, **kwargs: object) -> ModelInstall:
+        calls.append("resolve")
+        raise AssertionError("--run-ocr off must not resolve an OCR model")
+
+    def forbidden_engine(*args: object, **kwargs: object) -> FakeEngine:
+        calls.append("engine")
+        raise AssertionError("--run-ocr off must not build an OCR engine")
+
+    def forbidden_frames(path: Path) -> FakeFrameSource:
+        calls.append("frames")
+        raise AssertionError("--run-ocr off must not decode a frame")
+
+    monkeypatch.setattr(subsmith.cli.run, "resolve_for_pair", forbidden_resolve)
+    monkeypatch.setattr(
+        subsmith.cli.run.OnnxOcrEngine, "for_language", staticmethod(forbidden_engine)
+    )
+    monkeypatch.setattr(subsmith.cli.run, "FfmpegFrameSource", forbidden_frames)
+
+    code, out, err = run_cli(
+        home,
+        [str(video), "--source", "ko", "--run-ocr", "off"],
+        capsys,
+        onscreen=None,
+    )
+
+    assert code == 0, err
+    assert calls == []
+    assert "reading on-screen text" not in stages_of(out)
+    assert " 1/8 checking video streams:" in out
+    assert (tmp_path / "input.en.srt").is_file()
+    assert (tmp_path / "input.en.ass").is_file()
+    job_dir = next(path for path in (home / "data" / "jobs").iterdir() if path.is_dir())
+    assert not (job_dir / "onscreen.json").exists()
+    report = json.loads((job_dir / "qa.json").read_text(encoding="utf-8"))
+    assert "onscreen" not in report
+
+
+def test_run_ocr_local_flag_overrides_a_settings_file_that_turns_ocr_off(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ROC34.2 / ROC34.3: --run-ocr local reads the picture despite engine = off."""
+    home = write_home(tmp_path, engine="off")
+    settings_path = home / "config" / "settings.toml"
+    before = settings_path.read_text(encoding="utf-8")
+    video = write_video(tmp_path)
+    install = model_install(tmp_path)
+    resolved: list[object] = []
+
+    def recording(pair: object, **kwargs: object) -> ModelInstall:
+        resolved.append(pair)
+        return install
+
+    monkeypatch.setattr(subsmith.cli.run, "resolve_for_pair", recording)
+    monkeypatch.setattr(
+        subsmith.cli.run.OnnxOcrEngine,
+        "for_language",
+        staticmethod(lambda *args, **kwargs: FakeEngine()),
+    )
+    monkeypatch.setattr(subsmith.cli.run, "FfmpegFrameSource", lambda path: FakeFrameSource())
+
+    code, out, err = run_cli(
+        home,
+        [str(video), "--source", "ko", "--run-ocr", "local"],
+        capsys,
+        onscreen=None,
+    )
+
+    assert code == 0, err
+    assert len(resolved) == 1
+    assert "reading on-screen text" in stages_of(out)
+    job_dir = next(path for path in (home / "data" / "jobs").iterdir() if path.is_dir())
+    assert (job_dir / "onscreen.json").is_file()
+    report = json.loads((job_dir / "qa.json").read_text(encoding="utf-8"))
+    assert report["onscreen"]["engine"] == "local"
+    assert settings_path.read_text(encoding="utf-8") == before
+
+
+def test_run_ocr_flag_overrides_the_settings_engine_for_one_run_only(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ROC34.2: the flag applies to --job and every video, and is never written back."""
+    home = write_home(tmp_path, engine="off")
+    settings_path = home / "config" / "settings.toml"
+    before = settings_path.read_text(encoding="utf-8")
+    install = model_install(tmp_path)
+    resolved: list[object] = []
+    frames: list[Path] = []
+
+    def recording(pair: object, **kwargs: object) -> ModelInstall:
+        resolved.append(pair)
+        return install
+
+    def frame_source(path: Path) -> FakeFrameSource:
+        frames.append(path)
+        return FakeFrameSource()
+
+    monkeypatch.setattr(subsmith.cli.run, "resolve_for_pair", recording)
+    monkeypatch.setattr(
+        subsmith.cli.run.OnnxOcrEngine,
+        "for_language",
+        staticmethod(lambda *args, **kwargs: FakeEngine()),
+    )
+    monkeypatch.setattr(subsmith.cli.run, "FfmpegFrameSource", frame_source)
+
+    first = write_video(tmp_path, "first.mkv")
+    second = write_video(tmp_path, "second.mkv")
+    code, out, err = run_cli(
+        home,
+        [str(first), str(second), "--source", "ko", "--run-ocr", "local"],
+        capsys,
+        onscreen=None,
+    )
+
+    assert code == 0, err
+    assert len(resolved) == 2
+    assert sorted(frames) == sorted([first, second])
+    assert (tmp_path / "first.en.srt").is_file()
+    assert (tmp_path / "second.en.srt").is_file()
+    job_dirs = [path for path in (home / "data" / "jobs").iterdir() if path.is_dir()]
+    assert len(job_dirs) == 2
+    for job_dir in job_dirs:
+        assert (job_dir / "onscreen.json").is_file()
+        report = json.loads((job_dir / "qa.json").read_text(encoding="utf-8"))
+        assert report["onscreen"]["engine"] == "local"
+
+    job_path, job = write_job(tmp_path, job_dir=tmp_path / "from_job")
+    code, out, err = run_cli(
+        home,
+        ["--job", str(job_path), "--run-ocr", "local"],
+        capsys,
+        onscreen=None,
+    )
+    assert code == 0, err
+    assert len(resolved) == 3
+    assert (job.job_dir / "onscreen.json").is_file()
+
+    third = write_video(tmp_path, "third.mkv")
+    third_dir = tmp_path / "third_job"
+    code, out, err = run_cli(
+        home,
+        [str(third), "--source", "ko", "--job-dir", str(third_dir)],
+        capsys,
+        onscreen=None,
+    )
+    assert code == 0, err
+    assert len(resolved) == 3
+    assert "reading on-screen text" not in stages_of(out)
+    assert not (third_dir / "onscreen.json").exists()
+    third_report = json.loads((third_dir / "qa.json").read_text(encoding="utf-8"))
+    assert "onscreen" not in third_report
+    assert settings_path.read_text(encoding="utf-8") == before
+
+
+def test_engine_setting_still_skips_onscreen_without_the_flag(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ROC34.2: without the flag, [onscreen] engine = off still skips the stage."""
+    home = write_home(tmp_path, engine="off")
+    video = write_video(tmp_path)
+    resolved: list[object] = []
+
+    def refusing(pair: object, **kwargs: object) -> ModelInstall:
+        resolved.append(pair)
+        raise AssertionError("engine = off must not resolve an OCR model")
+
+    monkeypatch.setattr(subsmith.cli.run, "resolve_for_pair", refusing)
+
+    code, out, err = run_cli(home, [str(video), "--source", "ko"], capsys, onscreen=None)
+
+    assert code == 0, err
+    assert resolved == []
+    assert "reading on-screen text" not in stages_of(out)
+    assert " 1/8 checking video streams:" in out
+    job_dir = next(path for path in (home / "data" / "jobs").iterdir() if path.is_dir())
+    assert not (job_dir / "onscreen.json").exists()
+    report = json.loads((job_dir / "qa.json").read_text(encoding="utf-8"))
+    assert "onscreen" not in report
+
+
+def test_run_ocr_flag_rejects_a_missing_or_unknown_value_with_exit_two(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """ROC34.1: usage errors name --run-ocr and refuse llm before settings load."""
+    home = tmp_path / "home"
+    video = write_video(tmp_path)
+    transcriber = FakeTranscriber()
+
+    code, _out, err = run_cli(home, [str(video), "--run-ocr"], capsys, transcriber=transcriber)
+    assert code == 2
+    assert "--run-ocr" in err
+    assert transcriber.calls == []
+
+    code, _out, err = run_cli(
+        home,
+        [str(video), "--run-ocr", "blurry"],
+        capsys,
+        transcriber=transcriber,
+    )
+    assert code == 2
+    assert "--run-ocr" in err
+    assert "blurry" in err
+    assert "llm" not in err
+    assert transcriber.calls == []
+
+    code, _out, err = run_cli(
+        home,
+        [str(video), "--run-ocr", "llm"],
+        capsys,
+        transcriber=transcriber,
+    )
+    assert code == 2
+    assert 'onscreen engine "llm" is not in this build' in err
+    assert transcriber.calls == []
+
+
 def test_the_onscreen_stage_reads_the_detected_source_language_not_the_target(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
