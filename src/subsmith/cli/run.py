@@ -965,8 +965,8 @@ def _run(
             " overwrite each other's job state; pass --job-dir with one video, or run each"
             " video in its own invocation"
         )
-    settings = load_settings(paths.settings, environ=environ)
-    onscreen_engine = override if override is not None else settings.onscreen.engine
+    settings = load_settings(paths.settings, environ=environ, onscreen_engine=override)
+    onscreen_engine = settings.onscreen.engine
     jobs: list[tuple[JobConfig, list[str]]] = []
     if options.job is not None:
         job, targets = _job_from_file(options)

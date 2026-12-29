@@ -1442,7 +1442,10 @@ def test_the_onscreen_engine_setting_decides_whether_the_stage_runs(
     if engine == "off":
         assert resolved == []
         assert "reading on-screen text" not in stages_of(out)
+        assert " 1/8 checking video streams:" in out
         assert not (job_dir / "onscreen.json").exists()
+        report = json.loads((job_dir / "qa.json").read_text(encoding="utf-8"))
+        assert "onscreen" not in report
     else:
         assert len(resolved) == 1
         assert "reading on-screen text" in stages_of(out)
@@ -1617,32 +1620,54 @@ def test_run_ocr_flag_overrides_the_settings_engine_for_one_run_only(
     assert settings_path.read_text(encoding="utf-8") == before
 
 
-def test_engine_setting_still_skips_onscreen_without_the_flag(
+@pytest.mark.parametrize("flag", ["local", "off"])
+def test_run_ocr_flag_overrides_a_settings_file_that_names_the_llm_engine(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
+    flag: str,
 ) -> None:
-    """ROC34.2: without the flag, [onscreen] engine = off still skips the stage."""
-    home = write_home(tmp_path, engine="off")
+    """PR-001 / ROC34.2: --run-ocr local or off loads over [onscreen] engine = llm."""
+    home = write_home(tmp_path, engine="llm")
+    settings_path = home / "config" / "settings.toml"
+    before = settings_path.read_text(encoding="utf-8")
     video = write_video(tmp_path)
+    install = model_install(tmp_path)
     resolved: list[object] = []
 
-    def refusing(pair: object, **kwargs: object) -> ModelInstall:
+    def recording(pair: object, **kwargs: object) -> ModelInstall:
         resolved.append(pair)
-        raise AssertionError("engine = off must not resolve an OCR model")
+        return install
 
-    monkeypatch.setattr(subsmith.cli.run, "resolve_for_pair", refusing)
+    monkeypatch.setattr(subsmith.cli.run, "resolve_for_pair", recording)
+    monkeypatch.setattr(
+        subsmith.cli.run.OnnxOcrEngine,
+        "for_language",
+        staticmethod(lambda *args, **kwargs: FakeEngine()),
+    )
+    monkeypatch.setattr(subsmith.cli.run, "FfmpegFrameSource", lambda path: FakeFrameSource())
 
-    code, out, err = run_cli(home, [str(video), "--source", "ko"], capsys, onscreen=None)
+    code, out, err = run_cli(
+        home,
+        [str(video), "--source", "ko", "--run-ocr", flag],
+        capsys,
+        onscreen=None,
+    )
 
     assert code == 0, err
-    assert resolved == []
-    assert "reading on-screen text" not in stages_of(out)
-    assert " 1/8 checking video streams:" in out
     job_dir = next(path for path in (home / "data" / "jobs").iterdir() if path.is_dir())
-    assert not (job_dir / "onscreen.json").exists()
     report = json.loads((job_dir / "qa.json").read_text(encoding="utf-8"))
-    assert "onscreen" not in report
+    if flag == "off":
+        assert resolved == []
+        assert "reading on-screen text" not in stages_of(out)
+        assert not (job_dir / "onscreen.json").exists()
+        assert "onscreen" not in report
+    else:
+        assert len(resolved) == 1
+        assert "reading on-screen text" in stages_of(out)
+        assert (job_dir / "onscreen.json").is_file()
+        assert report["onscreen"]["engine"] == "local"
+    assert settings_path.read_text(encoding="utf-8") == before
 
 
 def test_run_ocr_flag_rejects_a_missing_or_unknown_value_with_exit_two(
