@@ -280,9 +280,6 @@ Flags that change one run:
   `[onscreen] engine`: `local` reads the picture, `off` skips it. Nothing is written back
   to the settings file or `job.json`.
 - `--overwrite` replaces an existing deliverable, keeping the previous file as `.bak`.
-- `--regenerate` generates even when the video already carries an embedded subtitle track
-  for a target language. On a terminal `run` asks first; without a terminal or under
-  `--json` it does not generate by default and the event names `--regenerate`.
 - `--json` emits one JSON object per event on stdout and moves human lines to stderr.
 
 ### Models and other verbs
