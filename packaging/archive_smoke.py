@@ -52,7 +52,7 @@ GIVE_UP = json.dumps({"action": "give_up"})
 # translation, and the final-output review, and nothing else talks to the gateway.
 CALL_KINDS: tuple[tuple[str, str, str], ...] = (
     ("localize", "You check recognised subtitle lines", CLEAN_FLAGS),
-    ("review", "You check the final subtitle text", CLEAN_FLAGS),
+    ("review", "You check the final", CLEAN_FLAGS),
     ("nominate", "You build the glossary and the speech-recogniser hotword list", NO_TERMS),
     ("rescue", "You are repairing one subtitle line", GIVE_UP),
 )
