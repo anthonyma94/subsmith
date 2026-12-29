@@ -350,9 +350,12 @@ Where: `src/subsmith/onscreen/types.py` (`Fragment`, `Box`)
 
 One picture sampled from the video, one per whole second from zero, stopping before the
 duration is reached. Sampling is pure arithmetic, and the extractor sits behind a seam so
-the tests need no ffmpeg binary and no video file. The real extractor seeks to each sampled
-time, decodes one binary PPM still on standard output, and reads the picture's size from
-the still's own header, so no frame is written to disk.
+the tests need no ffmpeg binary and no video file. The real extractor decodes the video once
+with one ffmpeg pass that keeps the first frame at or after every whole second, streams
+binary PPM stills on standard output, and stamps each still from the time ffmpeg reports for
+it, so no frame is written to disk. A pass that fails is recorded with the sample it reached
+and restarted three seconds before it, with bounded retries that stop when a retry makes no
+progress.
 
 Where: `src/subsmith/onscreen/sampling.py` (`FrameSource`),
 `src/subsmith/onscreen/frames.py` (`FfmpegFrameSource`)
