@@ -346,6 +346,7 @@ def run_onscreen(
             close()
         executor.shutdown(wait=True, cancel_futures=True)
 
+    stream_notes = tuple(getattr(frames, "notes", ()))
     for index in range(last_seen + 1, len(times)):
         hole(
             index,
@@ -388,6 +389,7 @@ def run_onscreen(
         notes.append(NO_SAMPLE_NOTE)
     if missed:
         notes.append(_missed_note(missed, len(times)))
+    notes.extend(str(note) for note in stream_notes)
     if engine == EngineName.LOCAL and ocr.provider == "cpu":
         notes.append(CPU_PROVIDER_NOTE)
     qa = OnscreenQa(

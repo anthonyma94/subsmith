@@ -42,6 +42,7 @@ class FakeFrameSource:
     def __init__(self, fail_on: Iterable[int] = ()) -> None:
         self.times: list[int] = []
         self.fail_on = frozenset(fail_on)
+        self.notes: list[str] = []
 
     def frames(self, times: Sequence[int]) -> Iterator[Frame]:
         for time_ms in times:

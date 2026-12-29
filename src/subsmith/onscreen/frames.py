@@ -7,6 +7,10 @@ selected frame's timestamp is read from the `showinfo` line on stderr, so a stil
 the second it belongs to instead of an ordinal. A reader thread drains stderr while the
 stream is parsed, so showinfo lines never fill a pipe and stall ffmpeg.
 
+When ffmpeg stops before the stream ends, the point it reached is recorded as a note and
+the pass is restarted a few seconds before that point, skipping stills already read, so a
+glitch costs a restart instead of every remaining second. The retries are bounded.
+
 No frame is written to disk. The seam is `OpenProcess`, so tests answer from built PPM
 payloads and scripted showinfo lines without starting ffmpeg or touching a video file.
 """
@@ -33,6 +37,12 @@ _DETAIL_LIMIT = 400
 _ERROR_LINES = 8
 _WHITESPACE = b" \t\r\n"
 _PTS_TIME = re.compile(r"pts_time:([0-9]+(?:\.[0-9]+)?)")
+
+# A failed pass is restarted this many milliseconds before the last still it produced,
+# so the restart overlaps what was already read instead of starting after it.
+RETRY_BACK_MS = 3000
+# Total restarts one run may spend on a stream that keeps failing.
+MAX_RESTARTS = 5
 
 # Keep the first frame at or after every whole second. `floor(t)` advances the threshold
 # to the next second only when a frame's own second has been passed, so drift never
@@ -116,19 +126,19 @@ class SubprocessOpen:
         return _PopenStream(process=process, stdout=process.stdout, stderr=process.stderr)
 
 
-def pass_argv(video: Path) -> list[str]:
+def pass_argv(video: Path, *, start_ms: int = 0) -> list[str]:
     """One ffmpeg pass that writes the sampled stills as an RGB PPM stream on stdout.
 
-    `-fps_mode passthrough` disables output frame duplication, so stdout carries exactly
-    the frames the `select` filter kept; audio, subtitle and data streams are skipped
-    because only the picture is read.
+    `start_ms` seeks the input that many milliseconds in, so a restarted pass begins
+    before the second that failed; the filter's ticks are then relative to that seek and
+    the caller adds the offset back. `-fps_mode passthrough` disables output frame
+    duplication, so stdout carries exactly the frames the `select` filter kept; audio,
+    subtitle and data streams are skipped because only the picture is read.
     """
-    return [
-        FFMPEG,
-        "-nostdin",
-        "-hide_banner",
-        "-loglevel",
-        "info",
+    argv = [FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "info"]
+    if start_ms > 0:
+        argv += ["-ss", f"{start_ms / 1000:.3f}"]
+    argv += [
         "-i",
         str(video),
         "-an",
@@ -146,6 +156,7 @@ def pass_argv(video: Path) -> list[str]:
         "ppm",
         "-",
     ]
+    return argv
 
 
 def _header_tokens(payload: bytes, wanted: int) -> tuple[tuple[bytes, ...], int]:
@@ -285,25 +296,21 @@ def _drain_stderr(
 
 
 class FfmpegFrameSource:
-    """The `FrameSource` a job reads: one ffmpeg pass, stills streamed in sample order."""
+    """The `FrameSource` a job reads: one ffmpeg pass, restarted from where it failed."""
 
     def __init__(self, video: str | Path, *, open: OpenProcess | None = None) -> None:
         self._video = Path(video)
         self._open = SubprocessOpen() if open is None else open
+        self._notes: list[str] = []
 
-    def frames(self, times: Sequence[int]) -> Iterator[Frame]:
-        """Yield one still for each sampled second the video has, stamped with its time.
+    @property
+    def notes(self) -> tuple[str, ...]:
+        """Where a pass failed and where it restarted, one line per failure."""
+        return tuple(self._notes)
 
-        Each yielded frame carries the whole second it was selected for. A second the
-        video does not reach is simply absent from the stream; the caller counts it as a
-        hole. An ffmpeg failure raises `FrameError` after any stills already yielded.
-        """
-        requested = tuple(times)
-        if not requested:
-            return
-        expected = set(requested)
-        last = requested[-1]
-        process = self._open(pass_argv(self._video))
+    def _attempt(self, start_ms: int, expected: set[int], last: int) -> Iterator[Frame]:
+        """One ffmpeg pass from `start_ms`, raising `FrameError` when it fails."""
+        process = self._open(pass_argv(self._video, start_ms=start_ms))
         stamps: queue.Queue[float | None] = queue.Queue()
         errors: list[str] = []
         stderr_reader = threading.Thread(
@@ -323,7 +330,7 @@ class FfmpegFrameSource:
                 stamp = stamps.get()
                 if stamp is None:
                     raise FrameError("ffmpeg printed no time for a still in its stream")
-                time_ms = round(stamp * 1000) // 1000 * 1000
+                time_ms = start_ms + round(stamp * 1000) // 1000 * 1000
                 if time_ms > last:
                     complete = True
                     break
@@ -351,12 +358,58 @@ class FfmpegFrameSource:
             stderr_reader.join()
             process.stderr.close()
 
+    def frames(self, times: Sequence[int]) -> Iterator[Frame]:
+        """Yield one still for each sampled second the video has, stamped with its time.
+
+        Each yielded frame carries the whole second it was selected for. A second the
+        video does not reach is simply absent from the stream; the caller counts it as a
+        hole. A pass that fails is recorded in `notes` with the sample it reached, then
+        restarted a few seconds earlier so no sampled second is skipped; stills already
+        read are dropped from the overlap. When restarts stop making progress or run out,
+        the failure is raised as `FrameError`.
+        """
+        requested = tuple(times)
+        self._notes = []
+        if not requested:
+            return
+        expected = set(requested)
+        last = requested[-1]
+        emitted_through = -1
+        restarts = 0
+        start_ms = 0
+        while True:
+            progressed = False
+            try:
+                for frame in self._attempt(start_ms, expected, last):
+                    if frame.time_ms <= emitted_through:
+                        continue
+                    emitted_through = frame.time_ms
+                    progressed = True
+                    yield frame
+                return
+            except FrameError as error:
+                point_ms = emitted_through if emitted_through >= 0 else start_ms
+                restart_from = max(0, point_ms - RETRY_BACK_MS)
+                if restarts >= MAX_RESTARTS or (restarts >= 1 and not progressed):
+                    self._notes.append(
+                        f"ffmpeg failed at the {point_ms} ms sample ({error}); stopped retrying"
+                    )
+                    raise
+                self._notes.append(
+                    f"ffmpeg failed at the {point_ms} ms sample ({error}); "
+                    f"restarted from {restart_from} ms"
+                )
+                restarts += 1
+                start_ms = restart_from
+
 
 __all__ = [
     "CHANNELS",
     "FFMPEG",
+    "MAX_RESTARTS",
     "PPM_MAGIC",
     "PPM_MAXVAL",
+    "RETRY_BACK_MS",
     "FfmpegFrameSource",
     "FrameError",
     "OpenProcess",

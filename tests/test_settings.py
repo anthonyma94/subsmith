@@ -463,7 +463,7 @@ def test_settings_check_names_two_distinct_lines_for_an_implicit_case_variant(
         ),
         (
             'onscreen.engine = "off"\n\n[translate]\nbase_url = "https://x.test/v1"\n'
-            'model = "m"\n\n[Onscreen]\nsample_fps = 1\n',
+            'model = "m"\n\n[Onscreen]\ndevice = "auto"\n',
             ":7: Onscreen: duplicate table: onscreen is also defined at line 1",
         ),
     ]

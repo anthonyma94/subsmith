@@ -671,3 +671,19 @@ def test_zero_workers_is_refused_before_a_frame_is_read(tmp_path: Path) -> None:
         )
 
     assert frames.times == []
+
+
+def test_a_restart_note_from_the_frame_source_reaches_the_qa_block(tmp_path: Path) -> None:
+    frames = FakeFrameSource()
+    frames.notes.append("ffmpeg failed at the 0 ms sample (exit 1); restarted from 0 ms")
+
+    result = run_onscreen(
+        probe(3000),
+        (),
+        tmp_path,
+        engine=EngineName.LOCAL,
+        ocr=FakeEngine(),
+        frames=frames,
+    )
+
+    assert result.qa.notes == ("ffmpeg failed at the 0 ms sample (exit 1); restarted from 0 ms",)

@@ -80,6 +80,18 @@ class FakeOpen:
         return self.process
 
 
+class SequenceOpen:
+    """Hands out one scripted process per call, in order, recording each command."""
+
+    def __init__(self, *processes: FakeProcess) -> None:
+        self.processes = list(processes)
+        self.argvs: list[list[str]] = []
+
+    def __call__(self, argv: Sequence[str]) -> FakeProcess:
+        self.argvs.append(list(argv))
+        return self.processes.pop(0)
+
+
 def test_the_pass_asks_for_first_frames_after_every_second_without_seeking(
     tmp_path: Path,
 ) -> None:
@@ -97,6 +109,13 @@ def test_the_pass_asks_for_first_frames_after_every_second_without_seeking(
     assert "select=" in graph
     assert "showinfo" in graph
     assert "prev_selected_t" in graph
+
+
+def test_a_restarted_pass_seeks_before_the_input(tmp_path: Path) -> None:
+    argv = pass_argv(tmp_path / "input.mkv", start_ms=2000)
+
+    assert argv[argv.index("-ss") + 1] == "2.000"
+    assert argv.index("-ss") < argv.index("-i")
 
 
 def test_stills_are_stamped_by_the_time_ffmpeg_reports(tmp_path: Path) -> None:
@@ -143,30 +162,78 @@ def test_stills_after_the_last_sample_are_not_read(tmp_path: Path) -> None:
     assert process.killed is True
 
 
-def test_an_ffmpeg_failure_after_stills_raises_with_its_error(tmp_path: Path) -> None:
-    process = FakeProcess(
-        ppm(), [showinfo(0.0), "Invalid data found when processing input"], code=1
+def test_a_failed_pass_restarts_before_the_sample_it_reached(tmp_path: Path) -> None:
+    first = FakeProcess(
+        ppm() * 6,
+        [
+            showinfo(0),
+            showinfo(1),
+            showinfo(2),
+            showinfo(3),
+            showinfo(4),
+            showinfo(5),
+            "Invalid data found",
+        ],
+        code=1,
     )
-    source = FfmpegFrameSource(tmp_path / "input.mkv", open=FakeOpen(process))
+    second = FakeProcess(
+        ppm() * 5,
+        [showinfo(0), showinfo(1), showinfo(2), showinfo(3), showinfo(4)],
+        code=0,
+    )
+    opener = SequenceOpen(first, second)
+    source = FfmpegFrameSource(tmp_path / "input.mkv", open=opener)
 
-    with pytest.raises(FrameError, match=r"exit 1\): Invalid data found"):
-        list(source.frames([0, 1000]))
+    frames = list(source.frames([0, 1000, 2000, 3000, 4000, 5000, 6000]))
+
+    assert [frame.time_ms for frame in frames] == [0, 1000, 2000, 3000, 4000, 5000, 6000]
+    assert len(opener.argvs) == 2
+    assert opener.argvs[1][opener.argvs[1].index("-ss") + 1] == "2.000"
+    assert any(
+        "failed at the 5000 ms sample" in note
+        and "Invalid data found" in note
+        and "restarted from 2000 ms" in note
+        for note in source.notes
+    )
 
 
-def test_a_truncated_still_is_refused(tmp_path: Path) -> None:
-    process = FakeProcess(ppm()[:-3], [showinfo(0.0)])
-    source = FfmpegFrameSource(tmp_path / "input.mkv", open=FakeOpen(process))
+def test_a_stream_that_fails_again_without_progress_stops_retrying(tmp_path: Path) -> None:
+    first = FakeProcess(ppm() * 2, [showinfo(0), showinfo(1), "corrupt packet"], code=1)
+    second = FakeProcess(b"", ["still broken"], code=1)
+    opener = SequenceOpen(first, second)
+    source = FfmpegFrameSource(tmp_path / "input.mkv", open=opener)
+
+    with pytest.raises(FrameError, match=r"exit 1\): still broken"):
+        list(source.frames([0, 1000, 2000]))
+
+    assert len(opener.argvs) == 2
+    assert "stopped retrying" in source.notes[-1]
+    assert "1000 ms sample" in source.notes[-1]
+
+
+def test_a_truncated_still_is_refused_after_retrying(tmp_path: Path) -> None:
+    first = FakeProcess(ppm()[:-3], [showinfo(0.0)])
+    second = FakeProcess(ppm()[:-3], [showinfo(0.0)])
+    opener = SequenceOpen(first, second)
+    source = FfmpegFrameSource(tmp_path / "input.mkv", open=opener)
 
     with pytest.raises(FrameError, match=r"the PPM stream ended after"):
         list(source.frames([0]))
 
+    assert len(opener.argvs) == 2
+    assert "stopped retrying" in source.notes[-1]
+
 
 def test_a_still_carried_with_no_time_in_the_log_is_refused(tmp_path: Path) -> None:
-    process = FakeProcess(ppm(), [])
-    source = FfmpegFrameSource(tmp_path / "input.mkv", open=FakeOpen(process))
+    first = FakeProcess(ppm(), [])
+    second = FakeProcess(ppm(), [])
+    opener = SequenceOpen(first, second)
+    source = FfmpegFrameSource(tmp_path / "input.mkv", open=opener)
 
     with pytest.raises(FrameError, match="printed no time for a still"):
         list(source.frames([0]))
+
+    assert len(opener.argvs) == 2
 
 
 def test_read_ppm_reads_stills_in_order_and_ends_cleanly() -> None:
