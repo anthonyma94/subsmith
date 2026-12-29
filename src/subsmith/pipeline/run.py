@@ -49,13 +49,16 @@ from subsmith.pipeline.audit import (
     AUDIT_UNCOVERED,
     FIX_TRANSLATED,
     AuditFlag,
+    EarlierFlag,
+    GlossaryRow,
     LanguageAuditor,
-    OutputLine,
     OutputReviewer,
     audit_cues,
     audit_language,
     audit_text,
+    correction_conflicts,
     mark_fixed,
+    recheck_evidence,
 )
 from subsmith.pipeline.concurrency import (
     POOL_WORKERS,
@@ -1174,8 +1177,13 @@ def _tail(
     # written as spoken (already in the target language) is not reviewed: its subtitle is
     # its source by design.
     audit_flags = list(head.audit)
+    glossary_rows = tuple(
+        GlossaryRow(entry.source_term, entry.target_term, entry.note)
+        for entry in head.glossary.entries
+    )
+    target_language = str(target.name)
     text_flags: tuple[AuditFlag, ...] = ()
-    retranslate: tuple[tuple[int, str], ...] = ()
+    retranslate: tuple[EarlierFlag, ...] = ()
     if to_translate:
         with timing.timed("audit_text"):
             text_flags, retranslate = audit_text(
@@ -1183,6 +1191,8 @@ def _tail(
                 translation.translations,
                 reviewer=reviewer,
                 context=head.scene_context,
+                target_language=target_language,
+                glossary=glossary_rows,
             )
     audit_flags.extend(text_flags)
     changed_text = False
@@ -1190,31 +1200,35 @@ def _tail(
         order = [segment.id for segment in kept]
         by_id = {item.id: item for item in kept}
         initial_texts = translation.translations
-        work: list[tuple[int, Segment, str, list[str]]] = []
-        for line_id, reason in retranslate:
-            segment = by_id.get(line_id)
+        work: list[tuple[EarlierFlag, Segment, list[str]]] = []
+        for task in retranslate:
+            segment = by_id.get(task.line_id)
             if segment is None:
                 continue
-            position = order.index(line_id)
+            position = order.index(task.line_id)
             previous = [
                 initial_texts.get(earlier, segment.text)
                 for earlier in order[max(0, position - PREVIOUS_LINE_LIMIT) : position]
             ]
-            work.append((line_id, segment, reason, previous))
+            work.append((task, segment, previous))
 
         def retranslate_one(
-            item: tuple[int, Segment, str, list[str]],
+            item: tuple[EarlierFlag, Segment, list[str]],
         ) -> tuple[int, str | None, int, bool]:
-            line_id, segment, reason, previous = item
+            task, segment, previous = item
+            line_id = task.line_id
             current = initial_texts.get(line_id, segment.text)
-            feedback = reason
+            feedback = task.reason
             latest: str | None = None
             replacements = 0
             fixed = False
             # Each re-translation goes back to the reviewer: a text is accepted only when
-            # the reviewer no longer flags the line, not merely because it changed. Up to
-            # AUDIT_RETRY_LIMIT tries; a line still flagged afterwards is left unfixed so
-            # the rescue tool is offered it.
+            # the reviewer no longer flags the line, not merely because it changed. The
+            # recheck sees the candidate line, its neighbours and the transcript lines
+            # carrying glossary rows of the flagged row's kind, and it answers the
+            # earlier flag (`task`). Up to AUDIT_RETRY_LIMIT tries; a line still flagged
+            # afterwards, or one whose recheck contradicts the earlier correction (the
+            # text cannot settle the choice), is left unfixed for the rescue tool.
             for _attempt in range(AUDIT_RETRY_LIMIT):
                 with timing.timed("retranslate_line"):
                     replacement = retranslate_line(
@@ -1235,18 +1249,23 @@ def _tail(
                 if reviewer is None:
                     fixed = True
                     break
+                recheck_texts = dict(initial_texts)
+                recheck_texts[line_id] = replacement
+                evidence = recheck_evidence(
+                    kept,
+                    recheck_texts,
+                    line_id,
+                    earlier=task,
+                    glossary=glossary_rows,
+                )
                 try:
                     with timing.timed("audit_recheck"):
                         recheck = reviewer.review(
-                            [
-                                OutputLine(
-                                    line_id=line_id,
-                                    language=(segment.language or "").strip().lower(),
-                                    source=segment.text,
-                                    text=replacement,
-                                )
-                            ],
+                            evidence,
                             context=head.scene_context,
+                            target_language=target_language,
+                            glossary=glossary_rows,
+                            earlier=task,
                         )
                 except Exception:
                     fixed = True
@@ -1254,6 +1273,8 @@ def _tail(
                 still = [flag for flag in recheck if flag.line_id == line_id]
                 if not still:
                     fixed = True
+                    break
+                if correction_conflicts(task, still[0]):
                     break
                 feedback = still[0].reason
             return line_id, latest, replacements, fixed

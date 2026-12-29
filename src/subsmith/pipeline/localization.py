@@ -32,12 +32,16 @@ class LineFlag:
 
     `term` is the correct spelling in the line's spoken language; `rendering` is the
     target-language word the context supports (Jihyo, ONCE). Either may be empty.
+    `kind` is the check's own label for the defect ("term", "glossary", "meaning",
+    "dropped", "blank") when the check names one; the output review uses it and the
+    localization check leaves it empty.
     """
 
     line_id: int
     reason: str
     term: str = ""
     rendering: str = ""
+    kind: str = ""
 
     def to_dict(self) -> dict[str, object]:
         payload: dict[str, object] = {"id": self.line_id, "reason": self.reason}
@@ -84,7 +88,7 @@ def validate_flags(payload: object, ids: Sequence[int]) -> tuple[LineFlag, ...]:
         if not isinstance(item, Mapping):
             problems.append(f"flagged[{index}] is not an object")
             continue
-        unknown = sorted(set(item) - {"id", "reason", "term", "rendering"})
+        unknown = sorted(set(item) - {"id", "reason", "term", "rendering", "kind"})
         if unknown:
             problems.append(f"flagged[{index}] has unknown field(s): {', '.join(unknown)}")
             continue
@@ -107,12 +111,18 @@ def validate_flags(payload: object, ids: Sequence[int]) -> tuple[LineFlag, ...]:
             continue
         term = item.get("term", "")
         rendering = item.get("rendering", "")
+        kind = item.get("kind", "")
         if term is None:
             term = ""
         if rendering is None:
             rendering = ""
+        if kind is None:
+            kind = ""
         if not isinstance(term, str) or not isinstance(rendering, str):
             problems.append(f"id {key} term and rendering must be strings")
+            continue
+        if not isinstance(kind, str):
+            problems.append(f"id {key} kind must be a string")
             continue
         seen.add(key)
         flags.append(
@@ -121,6 +131,7 @@ def validate_flags(payload: object, ids: Sequence[int]) -> tuple[LineFlag, ...]:
                 reason=reason.strip(),
                 term=term.strip(),
                 rendering=rendering.strip(),
+                kind=kind.strip(),
             )
         )
     if problems:

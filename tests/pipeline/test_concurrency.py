@@ -404,10 +404,18 @@ class ScenarioReviewer:
     def __init__(self) -> None:
         self.recheck_done = {1: threading.Event(), 2: threading.Event(), 3: threading.Event()}
 
-    def review(self, lines: Sequence[Any], *, context: str = "") -> tuple[LineFlag, ...]:
-        if len(lines) > 1:
+    def review(
+        self,
+        lines: Sequence[Any],
+        *,
+        context: str = "",
+        target_language: str = "",
+        glossary: Sequence[Any] = (),
+        earlier: Any = None,
+    ) -> tuple[LineFlag, ...]:
+        if earlier is None:
             return tuple(LineFlag(line.line_id, f"wrong {line.line_id}") for line in lines)
-        line = lines[0]
+        line = next(line for line in lines if line.line_id == earlier.line_id)
         if line.line_id in self.recheck_done:
             self.recheck_done[line.line_id].set()
         if line.line_id == 1 and line.text == "Draft 1":
@@ -660,8 +668,16 @@ class FailingTranslator:
 class CleanOneLineReviewer:
     """Flags all three lines in the first review, then clears every single-line recheck."""
 
-    def review(self, lines: Sequence[Any], *, context: str = "") -> tuple[LineFlag, ...]:
-        if len(lines) > 1:
+    def review(
+        self,
+        lines: Sequence[Any],
+        *,
+        context: str = "",
+        target_language: str = "",
+        glossary: Sequence[Any] = (),
+        earlier: Any = None,
+    ) -> tuple[LineFlag, ...]:
+        if earlier is None:
             return tuple(LineFlag(line.line_id, f"wrong {line.line_id}") for line in lines)
         return ()
 
@@ -726,7 +742,15 @@ class OverlapReviewer:
         self.release = release
         self.overlapped: list[bool] = []
 
-    def review(self, lines: Sequence[Any], *, context: str = "") -> tuple[LineFlag, ...]:
+    def review(
+        self,
+        lines: Sequence[Any],
+        *,
+        context: str = "",
+        target_language: str = "",
+        glossary: Sequence[Any] = (),
+        earlier: Any = None,
+    ) -> tuple[LineFlag, ...]:
         with self.ocr.lock:
             self.overlapped.append(self.ocr.waiting)
         self.release.set()

@@ -697,25 +697,59 @@ Answer again with one JSON object of the shape above, naming only ids that were 
 """
 
 
-# One call per target, after translation: the final subtitle text shown beside the source
-# line it came from. The English alone cannot show a defect upstream of translation; the
-# source beside it can.
+# One call per target, after translation, over the whole transcript: the final subtitle
+# text beside the source line it came from, the job's glossary rows and the scene
+# context. The subtitle alone cannot show a defect upstream of translation; the source
+# beside it can. The prompt names the target language from the target profile, so a job
+# into any target gets the same template. A recheck carries the earlier flag (`earlier`)
+# so it judges whether the candidate resolves that flag, not the line from nothing.
 OUTPUT_REVIEW_TEMPLATE = """\
-You check the final subtitle text of one video against the recognised source line it was
-made from and the scene context.
-For every line you receive its id, the language it is spoken in, the recognised source
-text, and the final subtitle text a viewer will read. Flag a line only for a clear defect:
-- the subtitle says something the source does not (wrong meaning, a name the context
-  contradicts, an invented clause);
-- the subtitle drops a word or clause the source carries;
-- the subtitle is still in the source language or another script instead of the target
-  language, or is blank.
-Do not flag a line because another wording would read better, because slang is lost, or
-because the source line itself is short or odd: you judge the subtitle against the source
-it was given. Most lines are correct.
+You check the final {target} subtitles of one video. For every line you receive its id,
+the language it is spoken in, the recognised source text, and the final subtitle text a
+viewer will read. You also receive the video's scene context and a glossary of terms
+(source term, the target-language rendering it must take, and a note).
+
+Judge the subtitle text, what the viewer reads. The recognised source line is evidence
+of what was said; the glossary and the scene context are evidence of the correct names,
+places and terms.
+
+Flag a line only when the final subtitle is wrong in meaning or spelling:
+- "term": the subtitle gets a name or word wrong (a person, group, place, work or venue
+  that contradicts the glossary or the context); give the correct spelling in the source
+  language as "term" and the target-language word as "rendering";
+- "glossary": the subtitle renders a glossary term in a way other than the glossary row
+  gives; give the row's rendering;
+- "meaning": the subtitle says something the speech does not, or renders the source
+  wrongly (a wrong word, an untranslated phrase, a sentence collapsed into an unrelated
+  word);
+- "dropped": the subtitle drops a word or clause the speech carries;
+- "blank": the subtitle is empty.
+
+Do not flag a line only because the recognised source line is mis-heard or labelled in
+the wrong language when the subtitle itself is right: the viewer reads the subtitle. Do
+not flag a line for wording preference alone: flag when a meaning or a spelling is
+wrong, not when another phrasing would read more cleanly.
+For a wrong name or term give the correction:
+- "term": the correct spelling in the source language as that language writes it;
+- "rendering": the rendering from the glossary or the context.
+Leave "term" and "rendering" empty when the problem is not a name or term.
 Answer with one JSON object and nothing else:
-{{"flagged": [{{"id": 12, "reason": "one short sentence"}}]}}
-Answer {{"flagged": []}} when every line reads right.
+{{"flagged": [{{"id": 12, "kind": "term", "reason": "one short sentence",
+              "term": "...", "rendering": "..."}}]}}
+Answer {{"flagged": []}} when every subtitle reads right.
+"""
+
+
+# What a recheck adds: the flag the candidate answers. The correction in it is taken as
+# given unless the glossary, the scene context or another shown line contradicts it.
+OUTPUT_RECHECK_TEMPLATE = """
+## Earlier review of line {line_id}
+{flag}
+Judge whether the candidate subtitle for line {line_id} below resolves that flag. The
+correction in the earlier flag is given unless it contradicts the glossary, the scene
+context, or another line in the transcript. Lines other than line {line_id} are evidence
+only: flag only line {line_id}, and answer {{"flagged": []}} when the candidate resolves
+the flag.
 """
 
 
@@ -738,23 +772,35 @@ class OpenAIOutputReviewer:
         lines: Sequence[Any],
         *,
         context: str = "",
+        target_language: str = "",
+        glossary: Sequence[Any] = (),
+        earlier: Any = None,
     ) -> tuple[Any, ...]:
         if not lines:
             return ()
-        system = OUTPUT_REVIEW_TEMPLATE
+        target = target_language.strip() or "target-language"
+        system = OUTPUT_REVIEW_TEMPLATE.format(target=target)
         scene_block = scene_context_block(context)
         if scene_block:
             system = f"{system}\n{scene_block}\n"
+        if earlier is not None:
+            system += OUTPUT_RECHECK_TEMPLATE.format(
+                line_id=earlier.line_id,
+                flag=json.dumps(earlier.to_dict(), ensure_ascii=False),
+            )
         payload = json.dumps(
-            [
-                {
-                    "id": line.line_id,
-                    "language": line.language or "",
-                    "source": line.source,
-                    "subtitle": line.text,
-                }
-                for line in lines
-            ],
+            {
+                "glossary": [row.to_dict() for row in glossary],
+                "lines": [
+                    {
+                        "id": line.line_id,
+                        "language": line.language or "",
+                        "source": line.source,
+                        "subtitle": line.text,
+                    }
+                    for line in lines
+                ],
+            },
             ensure_ascii=False,
         )
         ids = tuple(line.line_id for line in lines)
@@ -940,6 +986,7 @@ __all__ = [
     "LOCALIZATION_TEMPLATE",
     "MEANING_PICKER_TEMPLATE",
     "NOMINATION_TEMPLATE",
+    "OUTPUT_RECHECK_TEMPLATE",
     "OUTPUT_REVIEW_CORRECTION_TEMPLATE",
     "OUTPUT_REVIEW_TEMPLATE",
     "REFUSAL_MARKERS",

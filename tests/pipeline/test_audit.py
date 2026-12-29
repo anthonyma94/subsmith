@@ -9,12 +9,17 @@ from subsmith.pipeline.audit import (
     FIX_REDECODED,
     FIX_TRANSLATED,
     AuditFlag,
+    EarlierFlag,
+    GlossaryRow,
     LanguageFinding,
     OutputLine,
     audit_cues,
     audit_language,
     audit_text,
+    correction_conflicts,
+    glossary_note,
     mark_fixed,
+    recheck_evidence,
 )
 from subsmith.pipeline.types import Cue, Word
 from tests.fakes import GOLDEN_SEGMENTS, FakeLanguageAuditor, FakeReviewer
@@ -95,24 +100,45 @@ def test_every_blank_line_is_flagged_without_a_model_call() -> None:
     flags, retranslate = audit_text(GOLDEN_SEGMENTS, texts, context="ctx")
 
     assert [(flag.line_id, flag.kind) for flag in flags] == [(GOLDEN_SEGMENTS[0].id, "uncovered")]
-    assert retranslate == (
-        (
-            GOLDEN_SEGMENTS[0].id,
-            f"the line at {GOLDEN_SEGMENTS[0].start_ms}-{GOLDEN_SEGMENTS[0].end_ms} ms has no "
-            "subtitle text",
-        ),
+    reason = (
+        f"the line at {GOLDEN_SEGMENTS[0].start_ms}-{GOLDEN_SEGMENTS[0].end_ms} ms has no "
+        "subtitle text"
     )
+    assert retranslate == (EarlierFlag(GOLDEN_SEGMENTS[0].id, "uncovered", reason),)
 
 
 def test_the_reviewer_sees_the_source_beside_the_subtitle_and_flags_become_meaning_flags() -> None:
-    texts = {segment.id: f"English {segment.id}" for segment in GOLDEN_SEGMENTS}
-    reviewer = FakeReviewer({GOLDEN_SEGMENTS[1].id: "it says the wrong name"})
+    from subsmith.pipeline.localization import LineFlag
 
-    flags, retranslate = audit_text(GOLDEN_SEGMENTS, texts, reviewer=reviewer, context="a stage")
+    texts = {segment.id: f"English {segment.id}" for segment in GOLDEN_SEGMENTS}
+    rows = (GlossaryRow("무슨", "what", "term"),)
+    reviewer = FakeReviewer(
+        [
+            LineFlag(
+                GOLDEN_SEGMENTS[1].id,
+                "it says the wrong name",
+                term="정답",
+                rendering="right",
+                kind="term",
+            )
+        ]
+    )
+
+    flags, retranslate = audit_text(
+        GOLDEN_SEGMENTS,
+        texts,
+        reviewer=reviewer,
+        context="a stage",
+        target_language="English",
+        glossary=rows,
+    )
 
     assert len(reviewer.calls) == 1
     call = reviewer.calls[0]
     assert call["context"] == "a stage"
+    assert call["target_language"] == "English"
+    assert call["glossary"] == rows
+    assert call["earlier"] is None
     lines = call["lines"]
     assert isinstance(lines, tuple)
     assert lines == tuple(
@@ -127,14 +153,30 @@ def test_the_reviewer_sees_the_source_beside_the_subtitle_and_flags_become_meani
     assert [(flag.line_id, flag.kind, flag.reason) for flag in flags] == [
         (GOLDEN_SEGMENTS[1].id, "meaning", "it says the wrong name")
     ]
-    assert retranslate == ((GOLDEN_SEGMENTS[1].id, "it says the wrong name"),)
+    assert retranslate == (
+        EarlierFlag(
+            GOLDEN_SEGMENTS[1].id,
+            "term",
+            "it says the wrong name",
+            term="정답",
+            rendering="right",
+        ),
+    )
 
 
 def test_a_failing_reviewer_or_an_id_it_was_never_given_adds_no_flag() -> None:
     texts = {segment.id: "ok" for segment in GOLDEN_SEGMENTS}
 
     class Broken:
-        def review(self, lines: Any, *, context: str = "") -> Any:
+        def review(
+            self,
+            lines: Any,
+            *,
+            context: str = "",
+            target_language: str = "",
+            glossary: Any = (),
+            earlier: Any = None,
+        ) -> Any:
             raise RuntimeError("gateway down")
 
     assert audit_text(GOLDEN_SEGMENTS, texts, reviewer=Broken()) == ((), ())
@@ -151,7 +193,102 @@ def test_a_blank_line_and_a_meaning_flag_on_the_same_line_yield_one_retranslatio
     flags, retranslate = audit_text(GOLDEN_SEGMENTS, texts, reviewer=reviewer)
 
     assert [flag.kind for flag in flags] == ["uncovered", "meaning"]
-    assert [line_id for line_id, _reason in retranslate] == [GOLDEN_SEGMENTS[0].id]
+    assert [task.line_id for task in retranslate] == [GOLDEN_SEGMENTS[0].id]
+    assert retranslate[0].kind == "uncovered"
+
+
+# --- the recheck evidence set and the correction guard ---------------------------------
+
+
+def _line(segment_id: int, text: str, language: str = "ja") -> Any:
+    from subsmith.pipeline.types import Segment
+
+    return Segment(
+        id=segment_id,
+        start_ms=segment_id * 1000,
+        end_ms=segment_id * 1000 + 900,
+        text=text,
+        language=language,
+    )
+
+
+def test_glossary_note_matches_the_flag_correction_or_rendering() -> None:
+    rows = (
+        GlossaryRow("ツウィ", "Tzuyu", "person"),
+        GlossaryRow("東京", "Tokyo", "place"),
+        GlossaryRow("ついて来い", "", ""),
+    )
+
+    assert glossary_note(EarlierFlag(1, "term", "r", term="ツウィ"), rows) == "person"
+    assert glossary_note(EarlierFlag(1, "term", "r", rendering="tzuyu"), rows) == "person"
+    assert glossary_note(EarlierFlag(1, "term", "r", term="東京"), rows) == "place"
+    assert glossary_note(EarlierFlag(1, "term", "r", term="unknown"), rows) == ""
+    assert glossary_note(EarlierFlag(1, "meaning", "r"), rows) == ""
+
+
+def test_recheck_evidence_is_the_window_plus_same_kind_glossary_lines() -> None:
+    segments = (
+        _line(1, "I'm Jihyo from TWICE"),
+        _line(2, "hello"),
+        _line(3, "hello"),
+        _line(4, "hello"),
+        _line(5, "hello"),
+        _line(6, "hello"),
+        _line(7, "hello"),
+        _line(8, "hello"),
+        _line(9, "TWICEのJUHIです"),
+        _line(10, "Tokyo is far"),
+    )
+    rows = (
+        GlossaryRow("ジヒョ", "Jihyo", "person"),
+        GlossaryRow("ツウィ", "Tzuyu", "person"),
+        GlossaryRow("東京", "Tokyo", "place"),
+    )
+    texts = {segment.id: f"sub {segment.id}" for segment in segments}
+    texts[9] = "Hello, I'm Tzuyu from TWICE"
+    flag = EarlierFlag(9, "term", "wrong member", term="ツウィ", rendering="Tzuyu")
+
+    evidence = recheck_evidence(segments, texts, 9, earlier=flag, glossary=rows)
+
+    # Window around line 9 is 6..10 (review neighbours = 3); line 1 carries a person row,
+    # so it is pulled in even though it sits eight lines before. Line 10 is both a
+    # neighbour and a place row; no other line carries a person row.
+    assert [line.line_id for line in evidence] == [1, 6, 7, 8, 9, 10]
+    candidate = next(line for line in evidence if line.line_id == 9)
+    assert candidate.text == "Hello, I'm Tzuyu from TWICE"
+    assert candidate.source == "TWICEのJUHIです"
+
+
+def test_recheck_evidence_without_a_glossary_row_is_only_the_window() -> None:
+    segments = tuple(_line(index, "plain text") for index in range(1, 11))
+    rows = (GlossaryRow("ツウィ", "Tzuyu", "person"),)
+    texts = {segment.id: "plain text" for segment in segments}
+    flag = EarlierFlag(5, "meaning", "wrong meaning")
+
+    evidence = recheck_evidence(segments, texts, 5, earlier=flag, glossary=rows)
+
+    assert [line.line_id for line in evidence] == [2, 3, 4, 5, 6, 7, 8]
+
+
+def test_recheck_evidence_for_an_unknown_line_is_empty() -> None:
+    flag = EarlierFlag(99, "meaning", "wrong")
+    assert recheck_evidence(GOLDEN_SEGMENTS, {}, 99, earlier=flag) == ()
+
+
+def test_correction_conflicts_only_when_both_corrections_are_named_and_differ() -> None:
+    from subsmith.pipeline.localization import LineFlag
+
+    original = EarlierFlag(1, "term", "wrong", term="ツウィ", rendering="Tzuyu")
+
+    assert correction_conflicts(original, LineFlag(1, "r", term="ジヒョ", rendering="Jihyo"))
+    assert correction_conflicts(original, LineFlag(1, "r", rendering="Jihyo"))
+    assert correction_conflicts(original, LineFlag(1, "r", term="ツウィ!!"))
+    assert not correction_conflicts(original, LineFlag(1, "r", term="ツウィ", rendering="tzuyu"))
+    assert not correction_conflicts(original, LineFlag(1, "r", term="ツウィ"))
+    assert not correction_conflicts(original, LineFlag(1, "r"))
+    # A flag with no correction of its own never conflicts with anything.
+    bare = EarlierFlag(1, "meaning", "wrong")
+    assert not correction_conflicts(bare, LineFlag(1, "r", term="ツウィ", rendering="Tzuyu"))
 
 
 # --- the coverage checks over the finished cues ----------------------------------------

@@ -758,32 +758,86 @@ def output_lines() -> tuple[Any, ...]:
 
 
 def test_the_reviewer_reads_flagged_ids_with_reasons_and_sends_source_beside_subtitle() -> None:
+    from subsmith.pipeline.audit import GlossaryRow
     from subsmith.pipeline.openai_client import OpenAIOutputReviewer
 
     client = ScriptedChatClient([json_reply({})])
-    client.replies = [json.dumps({"flagged": [{"id": 2, "reason": "it says the wrong thing"}]})]
+    client.replies = [
+        json.dumps(
+            {
+                "flagged": [
+                    {
+                        "id": 2,
+                        "kind": "term",
+                        "reason": "it says the wrong thing",
+                        "term": "정답",
+                        "rendering": "right",
+                    }
+                ]
+            }
+        )
+    ]
     reviewer = OpenAIOutputReviewer(client=client)
 
-    flags = reviewer.review(output_lines(), context="a stage")
+    flags = reviewer.review(
+        output_lines(),
+        context="a stage",
+        target_language="English",
+        glossary=(GlossaryRow("무슨", "what", "term"),),
+    )
 
-    assert [(flag.line_id, flag.reason) for flag in flags] == [(2, "it says the wrong thing")]
+    assert [
+        (flag.line_id, flag.reason, flag.kind, flag.term, flag.rendering) for flag in flags
+    ] == [(2, "it says the wrong thing", "term", "정답", "right")]
     assert len(client.calls) == 1
     assert "a stage" in client.system_prompts[0]
+    assert "final English subtitles" in client.system_prompts[0]
+    assert "Earlier review" not in client.system_prompts[0]
     payload = json.loads(client.user_payloads[0])
-    assert payload == [
-        {
-            "id": 1,
-            "language": "ko",
-            "source": "오늘은 진짜 일찍 왔네요.",
-            "subtitle": "You came early.",
-        },
-        {
-            "id": 2,
-            "language": "ko",
-            "source": "무슨 일 있어서 그래요?",
-            "subtitle": "What happened?",
-        },
-    ]
+    assert payload == {
+        "glossary": [{"source": "무슨", "target": "what", "note": "term"}],
+        "lines": [
+            {
+                "id": 1,
+                "language": "ko",
+                "source": "오늘은 진짜 일찍 왔네요.",
+                "subtitle": "You came early.",
+            },
+            {
+                "id": 2,
+                "language": "ko",
+                "source": "무슨 일 있어서 그래요?",
+                "subtitle": "What happened?",
+            },
+        ],
+    }
+
+
+def test_the_reviewer_does_not_hardcode_english_as_the_target_language() -> None:
+    from subsmith.pipeline.openai_client import OpenAIOutputReviewer
+
+    client = ScriptedChatClient([json.dumps({"flagged": []})])
+    OpenAIOutputReviewer(client=client).review(output_lines(), target_language="Japanese")
+
+    assert "final Japanese subtitles" in client.system_prompts[0]
+    assert "English" not in client.system_prompts[0]
+
+
+def test_a_recheck_carries_the_earlier_flag_in_the_system_prompt() -> None:
+    from subsmith.pipeline.audit import EarlierFlag
+    from subsmith.pipeline.openai_client import OpenAIOutputReviewer
+
+    client = ScriptedChatClient([json.dumps({"flagged": []})])
+    reviewer = OpenAIOutputReviewer(client=client)
+    earlier = EarlierFlag(2, "term", "says Juri, should be Tzuyu", term="ツウィ", rendering="Tzuyu")
+
+    reviewer.review(output_lines(), target_language="English", earlier=earlier)
+
+    system = client.system_prompts[0]
+    assert "## Earlier review of line 2" in system
+    assert "says Juri, should be Tzuyu" in system
+    assert "Tzuyu" in system
+    assert "resolves that flag" in system
 
 
 def test_the_reviewer_retries_once_with_the_validation_error_and_recovers() -> None:

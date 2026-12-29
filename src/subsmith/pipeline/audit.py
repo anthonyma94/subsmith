@@ -110,6 +110,42 @@ class LanguageFinding:
     margin: float = 0.0
 
 
+@dataclass(frozen=True, slots=True)
+class GlossaryRow:
+    """One glossary row as the reviewer sees it: source term, rendering, note (kind)."""
+
+    source: str
+    target: str
+    note: str = ""
+
+    def to_dict(self) -> dict[str, object]:
+        return {"source": self.source, "target": self.target, "note": self.note}
+
+
+@dataclass(frozen=True, slots=True)
+class EarlierFlag:
+    """One flag the re-translation loop answers: the line, the reason and any correction."""
+
+    line_id: int
+    kind: str
+    reason: str
+    term: str = ""
+    rendering: str = ""
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "id": self.line_id,
+            "kind": self.kind,
+            "reason": self.reason,
+            "term": self.term,
+            "rendering": self.rendering,
+        }
+
+
+# Lines either side of a flagged line that a recheck is always shown, for flow.
+REVIEW_NEIGHBOURS = 3
+
+
 class LanguageAuditor(Protocol):
     """Compares a line's own audio against its language label, behind a seam."""
 
@@ -119,11 +155,110 @@ class LanguageAuditor(Protocol):
 
 
 class OutputReviewer(Protocol):
-    """One call over the final subtitle text beside the recognised source lines."""
+    """A gateway call over subtitle text beside recognised source lines, behind a seam.
 
-    def review(self, lines: Sequence[OutputLine], *, context: str = "") -> Sequence[LineFlag]:
-        """One flag per clearly wrong final line; empty when every line reads right."""
+    `glossary` are the job's glossary rows (source term, rendering, note); `target_language`
+    is the target profile's name, so the prompt names the language it judges. `earlier` is
+    the flag a recheck is answering: the reviewer judges whether the shown candidate
+    resolves it instead of deciding the line again from nothing.
+    """
+
+    def review(
+        self,
+        lines: Sequence[OutputLine],
+        *,
+        context: str = "",
+        target_language: str = "",
+        glossary: Sequence[GlossaryRow] = (),
+        earlier: EarlierFlag | None = None,
+    ) -> Sequence[LineFlag]:
+        """One flag per clearly wrong subtitle line; empty when every line reads right."""
         ...
+
+
+def glossary_note(flag: EarlierFlag | LineFlag, glossary: Sequence[GlossaryRow]) -> str:
+    """The note (kind) of the glossary row a flag's term or rendering names, or "".
+
+    A row matches when the flag's `term` is the row's source term or its `rendering` is
+    the row's target, casefolded. The note is the reviewer's cue for which rows are the
+    same kind of thing (every person row, every place row).
+    """
+    term = (flag.term or "").strip().casefold()
+    rendering = (flag.rendering or "").strip().casefold()
+    for row in glossary:
+        if term and term == row.source.strip().casefold():
+            return row.note.strip()
+        if rendering and rendering == row.target.strip().casefold():
+            return row.note.strip()
+    return ""
+
+
+def recheck_evidence(
+    segments: Sequence[Segment],
+    texts: Mapping[int, str],
+    line_id: int,
+    *,
+    earlier: EarlierFlag,
+    glossary: Sequence[GlossaryRow] = (),
+) -> tuple[OutputLine, ...]:
+    """The lines a recheck sees: the candidate line, its neighbours, and same-kind rows.
+
+    The flagged line is always included, with `texts` giving its candidate subtitle.
+    `REVIEW_NEIGHBOURS` lines either side of it in `segments` are included for flow.
+    Every other line whose source or subtitle carries a glossary term of the same note
+    (kind) as the flagged flag's row is included, which is where a repeated name is
+    contradicted ("each member introduces herself once"); a flag naming no glossary row
+    gets the neighbours only. Lines keep their segment order.
+    """
+    ordered = list(segments)
+    index = next((i for i, segment in enumerate(ordered) if segment.id == line_id), None)
+    if index is None:
+        return ()
+    chosen = {line_id}
+    chosen.update(
+        segment.id
+        for segment in ordered[max(0, index - REVIEW_NEIGHBOURS) : index + REVIEW_NEIGHBOURS + 1]
+    )
+    note = glossary_note(earlier, glossary)
+    if note:
+        terms = {
+            term
+            for row in glossary
+            if row.note.strip() == note
+            for term in (row.source.strip(), row.target.strip())
+            if term
+        }
+        for segment in ordered:
+            text = str(texts.get(segment.id, "")).strip() or segment.text
+            if any(term in segment.text or term in text for term in terms):
+                chosen.add(segment.id)
+    return tuple(
+        OutputLine(
+            line_id=segment.id,
+            language=(segment.language or "").strip().lower(),
+            source=segment.text,
+            text=str(texts.get(segment.id, "")).strip() or segment.text,
+        )
+        for segment in ordered
+        if segment.id in chosen
+    )
+
+
+def correction_conflicts(original: EarlierFlag, flag: LineFlag) -> bool:
+    """Whether a recheck's correction contradicts the earlier flag's correction.
+
+    True when both name a rendering and they differ, or both name a term and they
+    differ (casefolded). A recheck that repeats the earlier correction, or names none,
+    does not conflict.
+    """
+    pairs = (
+        ((original.term or "").strip().casefold(), (flag.term or "").strip().casefold()),
+        (
+            (original.rendering or "").strip().casefold(),
+            (flag.rendering or "").strip().casefold(),
+        ),
+    )
+    return any(old and new and old != new for old, new in pairs)
 
 
 def _overlaps(first_start: int, first_end: int, second_start: int, second_end: int) -> bool:
@@ -185,23 +320,26 @@ def audit_text(
     *,
     reviewer: OutputReviewer | None = None,
     context: str = "",
-) -> tuple[tuple[AuditFlag, ...], tuple[tuple[int, str], ...]]:
+    target_language: str = "",
+    glossary: Sequence[GlossaryRow] = (),
+) -> tuple[tuple[AuditFlag, ...], tuple[EarlierFlag, ...]]:
     """Check the final subtitle text of every kept line; return flags and re-translation work.
 
     `texts` maps each recognised line's id to the subtitle text written for it (the
     translation, or the source text when the line is written as spoken). A blank text is
-    flagged `uncovered` without a model call. The reviewer's flags are `meaning` flags,
+    flagged `uncovered` without a model call. The reviewer sees the whole transcript with
+    the context, target language name and glossary rows; its flags are `meaning` flags,
     filtered to ids that were asked about. A failing reviewer leaves that check's flags
-    out rather than failing the run. `retranslate` pairs each flagged id with the reason
-    to give the translator when asking for that line again.
+    out rather than failing the run. `retranslate` carries one `EarlierFlag` per flagged
+    id: the reason to give the translator, and the flag's correction for the recheck.
     """
     flags: list[AuditFlag] = []
-    retranslate: list[tuple[int, str]] = []
+    retranslate: list[EarlierFlag] = []
     for segment in segments:
         if not str(texts.get(segment.id, "")).strip():
             reason = f"the line at {segment.start_ms}-{segment.end_ms} ms has no subtitle text"
             flags.append(AuditFlag(segment.id, AUDIT_UNCOVERED, reason))
-            retranslate.append((segment.id, reason))
+            retranslate.append(EarlierFlag(segment.id, AUDIT_UNCOVERED, reason))
     if reviewer is not None:
         lines = [
             OutputLine(
@@ -215,7 +353,14 @@ def audit_text(
         found: tuple[LineFlag, ...] = ()
         if lines:
             try:
-                found = tuple(reviewer.review(lines, context=context))
+                found = tuple(
+                    reviewer.review(
+                        lines,
+                        context=context,
+                        target_language=target_language,
+                        glossary=glossary,
+                    )
+                )
             except Exception:
                 found = ()
         known = {segment.id for segment in segments}
@@ -223,14 +368,22 @@ def audit_text(
             if flag.line_id not in known:
                 continue
             flags.append(AuditFlag(flag.line_id, AUDIT_MEANING, flag.reason))
-            retranslate.append((flag.line_id, flag.reason))
+            retranslate.append(
+                EarlierFlag(
+                    flag.line_id,
+                    flag.kind or AUDIT_MEANING,
+                    flag.reason,
+                    flag.term,
+                    flag.rendering,
+                )
+            )
     seen: set[int] = set()
-    raised: list[tuple[int, str]] = []
-    for line_id, reason in retranslate:
-        if line_id in seen:
+    raised: list[EarlierFlag] = []
+    for task in retranslate:
+        if task.line_id in seen:
             continue
-        seen.add(line_id)
-        raised.append((line_id, reason))
+        seen.add(task.line_id)
+        raised.append(task)
     return tuple(flags), tuple(raised)
 
 
@@ -292,10 +445,13 @@ __all__ = [
     "FIX_REDECODED",
     "FIX_TRANSLATED",
     "LANGUAGE_MARGIN",
+    "REVIEW_NEIGHBOURS",
     "AuditError",
     "AuditFlag",
     "AuditRejected",
     "AuditUnavailable",
+    "EarlierFlag",
+    "GlossaryRow",
     "LanguageAuditor",
     "LanguageFinding",
     "OutputLine",
@@ -303,5 +459,8 @@ __all__ = [
     "audit_cues",
     "audit_language",
     "audit_text",
+    "correction_conflicts",
+    "glossary_note",
     "mark_fixed",
+    "recheck_evidence",
 ]
