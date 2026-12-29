@@ -897,6 +897,22 @@ def test_run_help_lists_run_ocr_with_its_engine_values(
         assert "llm" not in captured.out
 
 
+def test_run_help_describes_context_as_scene_context_with_file_name_and_title_hints(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`run --help` says --context is the user's scene context and the names are hints."""
+    for arguments in (["run", "--help"], ["help", "run"]):
+        code = main(arguments)
+        captured = capsys.readouterr()
+        assert code == 0, captured.err
+        flat = " ".join(captured.out.split())
+        assert "--context" in flat
+        assert "scene context" in flat
+        assert "file name" in flat
+        assert "stored title" in flat
+        assert "hints" in flat
+
+
 def test_progress_view_defaults_are_sane() -> None:
     # A plan with no steps is a programming error, not a silent empty view.
     with pytest.raises(ValueError, match="at least one step"):

@@ -4,8 +4,9 @@ The order is base rules, source fragment, target fragment, context, glossary, pr
 lines. The base rules are language-independent; every language rule comes from the
 profiles, including English's no-em-dash rule, which lives in `profiles/en.py`.
 
-An empty optional section is omitted rather than rendered as a blank heading, so a run
-with no context does not spend prompt space on "Scene context: (none)".
+An empty optional section is omitted rather than rendered as a blank heading. The scene
+context section is the composed one (the user's text beside the file name and stored title)
+and carries the guard wording that says those names are hints the user's words outrank.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from subsmith.languages.profile import LanguageProfile
+from subsmith.pipeline.context import scene_context_block
 
 # The rolling context the translation prompt carries: the previous three finished lines.
 # Three is the window that keeps a continuing exchange's pronouns and names coherent
@@ -122,8 +124,9 @@ def compose_prompt(
             f"{target_heading}\n{target.prompt.target_rules.strip()}",
         ]
 
-    if context.strip():
-        blocks.append(f"## Scene context\n{context.strip()}")
+    scene_block = scene_context_block(context)
+    if scene_block:
+        blocks.append(scene_block)
 
     glossary_lines = _glossary_lines(glossary)
     if glossary_lines:

@@ -535,6 +535,28 @@ def test_a_flag_overrides_the_job_file_for_one_run(
     assert snapshot["context"] == "a scene"
 
 
+def test_run_job_with_context_sends_the_user_text_beside_the_file_metadata(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = write_home(tmp_path)
+    path, _ = write_job(tmp_path)
+    labeller = FakeLabeller()
+
+    code, _, err = run_cli(
+        home,
+        ["--job", str(path), "--context", "a variety show interview"],
+        capsys,
+        labeller=labeller,
+    )
+
+    assert code == 0, err
+    assert labeller.calls[0]["context"] == (
+        "Video file name: input\nUser scene context: a variety show interview"
+    )
+    snapshot = json.loads((tmp_path / "job" / "job.json").read_text(encoding="utf-8"))
+    assert snapshot["context"] == "a variety show interview"
+
+
 # --- CLI12.3: three targets, one transcription -----------------------------------------
 
 

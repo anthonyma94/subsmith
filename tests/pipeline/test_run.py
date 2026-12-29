@@ -2195,7 +2195,7 @@ class RecordingPicker:
         self.calls: list[dict[str, Any]] = []
 
     def pick(self, segment: Any, candidates: Any, *, context: str = "", hotwords: Any = ()) -> Any:
-        self.calls.append({"segment": segment, "candidates": tuple(candidates)})
+        self.calls.append({"segment": segment, "candidates": tuple(candidates), "context": context})
         return self.choice
 
 
@@ -2718,3 +2718,183 @@ def test_timing_records_every_named_phase_with_its_longest_call(
         assert set(entry) == {"calls", "total_s", "max_s"}
         assert entry["calls"] >= 1
         assert 0 <= entry["max_s"] <= entry["total_s"]
+
+
+# --- the file name and stored title in the scene context --------------------------------
+
+
+def test_a_run_with_no_context_sends_the_file_name_and_stored_title_to_every_gateway_call(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path, context="")
+    labeller = FakeLabeller()
+    nominator = FakeNominator([NominatedTerm(term="TWICE", rendering="TWICE", kind="org")])
+    localizer = FakeLocalizer(script=[{2: "mis-heard name"}, None])
+    picker = RecordingPicker(1)
+    repairer = RecordingRepairer(repair_candidates())
+    translator = FakeTranslator(dict(GOLDEN_TRANSLATIONS))
+
+    def swap_on_reask(inner: FakeTranslator) -> None:
+        if len(inner.requests) == 2:
+            inner.canned[2] = "Is something the matter?"
+
+    translator.on_request = swap_on_reask
+    reviewer = FakeReviewer(script=[{2: "the subtitle is wrong"}, None])
+
+    run_job(
+        job,
+        transcriber=FakeTranscriber(),
+        translator=translator,
+        nominator=nominator,
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(title="TWICE MISAMO Interview"),
+        labeller=labeller,
+        localizer=localizer,
+        picker=picker,
+        repairer=repairer,
+        reviewer=reviewer,
+    )
+
+    expected = "Video file name: input\nStored video title: TWICE MISAMO Interview"
+    assert labeller.calls[0]["context"] == expected
+    assert nominator.calls[0]["context"] == expected
+    assert len(translator.requests) >= 2
+    assert all(call.context == expected for call in translator.requests)
+    assert len(localizer.calls) == 2
+    assert all(call["context"] == expected for call in localizer.calls)
+    assert picker.calls[0]["context"] == expected
+    assert len(reviewer.calls) == 2
+    assert all(call["context"] == expected for call in reviewer.calls)
+    assert "User scene context:" not in expected
+
+
+def test_the_rescue_loop_translate_call_receives_the_file_metadata_context(
+    source: Path, tmp_path: Path
+) -> None:
+    from subsmith.pipeline.rescue import RescueAction
+
+    class KoreanModel:
+        def detect_language(self, *, audio: Any) -> tuple[str, float, list[tuple[str, float]]]:
+            return "ko", 0.95, [("ko", 0.95)]
+
+        def transcribe(self, audio: Any, **options: object) -> tuple[Any, Any]:
+            raw = SimpleNamespace(
+                start=0.0,
+                end=1.0,
+                text=" 안녕하세요",
+                words=[SimpleNamespace(word=" 안녕하세요", start=0.0, end=1.0)],
+            )
+            return iter([raw]), SimpleNamespace(duration=1.0, language="ko")
+
+    class NoRepair:
+        def candidates(self, segment: Any, *, hotwords: Any = (), flag: Any = None) -> Any:
+            return ()
+
+    transcriber = FasterWhisperTranscriber(
+        "tiny",
+        device="cpu",
+        model_factory=lambda *args, **kwargs: KoreanModel(),
+        audio_loader=lambda _path: [0.0] * 16_000,
+        speech_segmenter=lambda samples: [{"start": 0, "end": len(samples)}],
+    )
+    translator = FakeTranslator({1: "You really came early today."})
+    rescue_model = FakeRescueModel(
+        [
+            RescueAction(kind="translate", text="안녕하세요"),
+            RescueAction(kind="accept", text="Hello there."),
+        ]
+    )
+    job = make_job(source, tmp_path, context="")
+
+    result = run_job(
+        job,
+        transcriber=transcriber,
+        translator=translator,
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(title="TWICE MISAMO Interview"),
+        labeller=FakeLabeller({1: "ko"}),
+        localizer=FakeLocalizer({1: "mis-heard name"}),
+        repairer=NoRepair(),
+        language_auditor=FakeLanguageAuditor(),
+        reviewer=FakeReviewer({1: "still wrong"}),
+        rescue_model=rescue_model,
+    )
+
+    expected = "Video file name: input\nStored video title: TWICE MISAMO Interview"
+    assert len(rescue_model.requests) == 2
+    assert translator.requests[-1].units[0].text == "안녕하세요"
+    assert translator.requests[-1].context == expected
+    assert result.srt_path is not None
+    assert "Hello there." in result.srt_path.read_text(encoding="utf-8")
+
+
+def test_a_probe_json_without_a_video_title_resumes_with_the_file_name_and_no_title(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path, context="")
+    run(job)
+    probe_path = job.job_dir / "probe.json"
+    stored = read_json(probe_path)
+    stored.pop("video_title", None)
+    probe_path.write_text(json.dumps(stored), encoding="utf-8")
+
+    class NoProbe:
+        def run(self, argv: Sequence[str]) -> Any:
+            raise AssertionError("a resumed job directory must not probe the file again")
+
+    reviewer = FakeReviewer()
+    result = run_job(
+        replace(job, overwrite=True),
+        transcriber=FakeTranscriber(),
+        translator=FakeTranslator(dict(GOLDEN_TRANSLATIONS)),
+        pair=load_pair("ko", "en"),
+        runner=NoProbe(),
+        reviewer=reviewer,
+    )
+
+    assert reviewer.calls
+    assert reviewer.calls[0]["context"] == "Video file name: input"
+    assert "Stored video title" not in str(reviewer.calls[0]["context"])
+    assert result.srt_path is not None and result.srt_path.is_file()
+
+
+def test_the_derived_file_metadata_is_never_written_into_job_data(tmp_path: Path) -> None:
+    source = tmp_path / "ZZ File Marker.mkv"
+    source.write_bytes(b"not really media")
+    job = make_job(source, tmp_path, context="a variety show interview")
+
+    result, _ = run(job, media=FakeMediaRunner(title="ZZ Title Marker"))
+
+    assert read_json(job.job_dir / "job.json")["context"] == "a variety show interview"
+    stored_texts = {
+        "job.json": (job.job_dir / "job.json").read_text(encoding="utf-8"),
+        "glossary.tsv": (job.job_dir / "glossary.tsv").read_text(encoding="utf-8"),
+        "qa.json": result.qa_path.read_text(encoding="utf-8"),
+    }
+    assert result.srt_path is not None
+    stored_texts["deliverable"] = result.srt_path.read_text(encoding="utf-8")
+    for name, text in stored_texts.items():
+        assert "ZZ Title Marker" not in text, name
+        assert "Video file name:" not in text, name
+        assert "Stored video title:" not in text, name
+
+
+def test_a_term_named_only_by_the_file_name_or_title_enters_the_glossary(tmp_path: Path) -> None:
+    source = tmp_path / "TWICE.mkv"
+    source.write_bytes(b"not really media")
+    job = make_job(source, tmp_path, context="")
+    nominator = FakeNominator(
+        [
+            NominatedTerm(term="TWICE", rendering="TWICE", kind="org"),
+            NominatedTerm(term="MISAMO", rendering="MISAMO", kind="org"),
+            NominatedTerm(term="Jihyo", rendering="Jihyo", kind="person"),
+        ]
+    )
+
+    run(job, nominator=nominator, media=FakeMediaRunner(title="MISAMO Interview"))
+
+    glossary = load_glossary(job.job_dir / GLOSSARY_FILENAME)
+    terms = [entry.source_term for entry in glossary.entries]
+    assert "TWICE" in terms
+    assert "MISAMO" in terms
+    assert "Jihyo" not in terms

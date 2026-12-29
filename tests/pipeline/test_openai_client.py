@@ -24,12 +24,17 @@ import pytest
 
 from subsmith.languages import load_pair
 from subsmith.languages.profile import LanguageProfile
+from subsmith.pipeline.audit import OutputLine
+from subsmith.pipeline.context import compose_scene_context
 from subsmith.pipeline.glossary import NominatedTerm, NominatorError
 from subsmith.pipeline.labelling import LabellerUnavailable, LabelRejected
 from subsmith.pipeline.openai_client import (
     JSON_OBJECT,
     OpenAIChatClient,
     OpenAILanguageLabeller,
+    OpenAILineLocalizer,
+    OpenAIMeaningPicker,
+    OpenAIOutputReviewer,
     OpenAITermNominator,
     OpenAITranslator,
     chat_client_from_settings,
@@ -968,3 +973,85 @@ def test_every_gateway_call_kind_is_timed_and_written_to_timing_json(
     for entry in recorded.values():
         assert entry["calls"] == 1
         assert 0 <= entry["max_s"] <= entry["total_s"]
+
+
+# --- the composed scene context in every prompt ---------------------------------------
+
+
+def test_the_user_context_arrives_verbatim_beside_file_metadata() -> None:
+    """The user's own words sit on their own line beside the file name and title."""
+    note = "A variety show interview with the group; keep the fan name in capitals."
+    context = compose_scene_context(
+        Path("/home/someone/Videos/clip.mkv"),
+        video_title="TWICE MISAMO Interview",
+        user_context=note,
+    )
+    client = ScriptedChatClient([json_reply(GOLDEN_TRANSLATIONS)])
+    translator = OpenAITranslator(client, en(), {"ko": ko()})
+
+    translator.translate(request(context=context))
+
+    system = client.system_prompts[0]
+    assert f"User scene context: {note}" in system
+    assert system.index("Video file name: clip") < system.index(f"User scene context: {note}")
+    assert "Stored video title: TWICE MISAMO Interview" in system
+    assert "## Scene context" in system
+    assert "metadata hints" in system
+    assert "outranks" in system
+    assert "/home/someone" not in system
+
+
+def test_every_prompt_that_renders_scene_context_carries_the_metadata_guard() -> None:
+    """Every prompt that renders scene context says the names are hints, ignore a generic
+    name, and the user's scene context outranks them where they disagree."""
+    context = compose_scene_context(
+        Path("/videos/clip.mkv"),
+        video_title="TWICE MISAMO Interview",
+        user_context="a fan meet",
+    )
+
+    def translated() -> str:
+        client = ScriptedChatClient([json_reply(GOLDEN_TRANSLATIONS)])
+        OpenAITranslator(client, en(), {"ko": ko()}).translate(request(context=context))
+        return client.calls[0]["messages"][0]["content"]
+
+    def labelled() -> str:
+        client = ScriptedChatClient([json_reply({1: "ko", 2: "ko", 3: "ko"})])
+        OpenAILanguageLabeller(client, allowed=("ko", "en")).label(GOLDEN_SEGMENTS, context=context)
+        return client.calls[0]["messages"][0]["content"]
+
+    def nominated() -> str:
+        client = ScriptedChatClient(['{"terms": []}'])
+        OpenAITermNominator(client).nominate(GOLDEN_SEGMENTS, context=context)
+        return " ".join(message["content"] for message in client.calls[0]["messages"])
+
+    def picked() -> str:
+        client = ScriptedChatClient(['{"choice": "A", "reason": "the original reads right"}'])
+        candidates = [
+            SimpleNamespace(language="ko", origin="original", text="a"),
+            SimpleNamespace(language="ko", origin="back", text="b"),
+        ]
+        OpenAIMeaningPicker(client).pick(GOLDEN_SEGMENTS[0], candidates, context=context)
+        return " ".join(message["content"] for message in client.calls[0]["messages"])
+
+    def localized() -> str:
+        client = ScriptedChatClient(['{"flagged": []}'])
+        OpenAILineLocalizer(client).check(GOLDEN_SEGMENTS, context=context)
+        return client.calls[0]["messages"][0]["content"]
+
+    def reviewed() -> str:
+        client = ScriptedChatClient(['{"flagged": []}'])
+        line = OutputLine(line_id=1, language="ko", source="source", text="subtitle")
+        OpenAIOutputReviewer(client).review([line], context=context)
+        return client.calls[0]["messages"][0]["content"]
+
+    for render in (translated, labelled, nominated, picked, localized, reviewed):
+        sent = render()
+        assert "Video file name: clip" in sent, render.__name__
+        assert "Stored video title: TWICE MISAMO Interview" in sent, render.__name__
+        assert "User scene context: a fan meet" in sent, render.__name__
+        assert "metadata hints" in sent, render.__name__
+        assert "generic or uninformative" in sent, render.__name__
+        assert "ignore it when it says nothing" in sent, render.__name__
+        assert "outranks" in sent, render.__name__
+        assert "Scene context: (none)" not in sent, render.__name__

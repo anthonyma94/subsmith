@@ -36,6 +36,7 @@ from subsmith.pipeline.concurrency import (
     limiter_for,
     retry_after_seconds,
 )
+from subsmith.pipeline.context import scene_context_block
 from subsmith.pipeline.glossary import MAX_TERMS, GlossaryError, NominatedTerm, NominatorError
 from subsmith.pipeline.labelling import (
     OTHER_LANGUAGE,
@@ -485,8 +486,9 @@ class OpenAILanguageLabeller:
         if not segments:
             return {}
         system = LABELLING_TEMPLATE.format(allowed=", ".join(self.allowed))
-        if context.strip():
-            system += f"\n## Scene context\n{context.strip()}\n"
+        scene_block = scene_context_block(context)
+        if scene_block:
+            system = f"{system}\n{scene_block}\n"
         payload = json.dumps(
             {str(segment.id): segment.text for segment in segments}, ensure_ascii=False
         )
@@ -533,7 +535,9 @@ class OpenAITermNominator:
             return ()
         system = NOMINATION_TEMPLATE.format(limit=self.limit)
         transcript = "\n".join(f"[{segment.id}] {segment.text}" for segment in segments)
-        user = f"Scene context: {context.strip() or '(none)'}\n\nTranscript:\n{transcript}"
+        scene_block = scene_context_block(context)
+        prefix = f"{scene_block}\n\n" if scene_block else ""
+        user = f"{prefix}Transcript:\n{transcript}"
         content = self._ask(system, user)
         try:
             return _parse_nominated(content)
@@ -594,8 +598,9 @@ class OpenAIMeaningPicker:
             return None
         letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
         system = MEANING_PICKER_TEMPLATE
-        if context.strip():
-            system += f"\n## Scene context\n{context.strip()}\n"
+        scene_block = scene_context_block(context)
+        if scene_block:
+            system = f"{system}\n{scene_block}\n"
         lines = [
             f"{letters[index]}: {candidate.language or '?'} ({candidate.origin}): {candidate.text}"
             for index, candidate in enumerate(candidates)
@@ -646,8 +651,9 @@ class OpenAILineLocalizer:
         if not segments:
             return ()
         system = LOCALIZATION_TEMPLATE
-        if context.strip():
-            system += f"\n## Scene context\n{context.strip()}\n"
+        scene_block = scene_context_block(context)
+        if scene_block:
+            system = f"{system}\n{scene_block}\n"
         lines = [
             {
                 "id": segment.id,
@@ -736,8 +742,9 @@ class OpenAIOutputReviewer:
         if not lines:
             return ()
         system = OUTPUT_REVIEW_TEMPLATE
-        if context.strip():
-            system += f"\n## Scene context\n{context.strip()}\n"
+        scene_block = scene_context_block(context)
+        if scene_block:
+            system = f"{system}\n{scene_block}\n"
         payload = json.dumps(
             [
                 {

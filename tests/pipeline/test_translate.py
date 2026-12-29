@@ -388,3 +388,39 @@ def test_a_retranslated_line_that_repeats_itself_or_is_blank_is_not_accepted() -
         feedback="wrong",
     )
     assert dead is None
+
+
+def test_a_saved_translation_from_before_file_metadata_is_not_reused(tmp_path: Path) -> None:
+    """A translated.json hashed from the user's context alone is rebuilt once."""
+    from subsmith.pipeline.context import compose_scene_context
+    from subsmith.pipeline.translate import load_translated
+
+    path = tmp_path / "translated.json"
+    run(GOLDEN_SEGMENTS, FakeTranslator(GOLDEN_TRANSLATIONS), path, context="a variety show")
+    composed = compose_scene_context(
+        Path("/videos/Interview.mkv"),
+        video_title="TWICE MISAMO Interview",
+        user_context="a variety show",
+    )
+
+    assert (
+        load_translated(
+            path,
+            segments=GOLDEN_SEGMENTS,
+            target_lang="en",
+            context=composed,
+            glossary=(),
+        )
+        is None
+    )
+
+    run(GOLDEN_SEGMENTS, FakeTranslator(GOLDEN_TRANSLATIONS), path, context=composed)
+    reused = load_translated(
+        path,
+        segments=GOLDEN_SEGMENTS,
+        target_lang="en",
+        context=composed,
+        glossary=(),
+    )
+    assert reused is not None
+    assert reused.translations == GOLDEN_TRANSLATIONS

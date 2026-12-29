@@ -218,6 +218,19 @@ def test_a_probe_record_round_trips_every_stream_marker() -> None:
     ) == ("en-US", "English Commentary", False, True)
 
 
+def test_a_probe_record_without_a_video_title_still_loads() -> None:
+    # `probe.json` written before the stored title was recorded carries no such key; it
+    # loads with no title, and a title that is present round-trips through the record.
+    record: dict[str, object] = {"container": "matroska", "duration_ms": 1000, "streams": []}
+
+    assert Probe.from_dict(record).video_title is None
+    titled = Probe.from_dict({**record, "video_title": "TWICE MISAMO Interview"})
+    assert titled.video_title == "TWICE MISAMO Interview"
+    assert titled.to_dict()["video_title"] == "TWICE MISAMO Interview"
+    with pytest.raises(FieldError, match="video_title"):
+        Probe.from_dict({**record, "video_title": "   "})
+
+
 # --- JobConfig ------------------------------------------------------------------------
 
 JOB: dict[str, object] = {

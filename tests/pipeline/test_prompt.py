@@ -5,11 +5,14 @@ not the wording of a shipped language file. A profile may be rewritten without t
 this file; a change to the order, the optional sections or the refusal rules still fails.
 """
 
+from pathlib import Path
+
 import pytest
 
 from subsmith.languages.profile import Codes, CueSettings, LanguageProfile, OnscreenOcr, PromptRules
 from subsmith.languages.script import LATIN
 from subsmith.languages.tags import Tag
+from subsmith.pipeline.context import compose_scene_context
 from subsmith.pipeline.prompt import PromptError, compose_prompt
 
 CUE = CueSettings(
@@ -132,3 +135,23 @@ def test_a_single_source_profile_still_composes_the_one_language_prompt() -> Non
 def test_an_empty_source_list_is_refused() -> None:
     with pytest.raises(PromptError, match="at least one source profile"):
         compose_prompt([], target())
+
+
+def test_the_context_block_says_user_context_outranks_file_metadata() -> None:
+    """The scene-context block labels the two names as hints, not facts, beside the context."""
+    context = compose_scene_context(
+        Path("/videos/Interview.mkv"),
+        video_title="TWICE MISAMO Interview",
+        user_context="the user's own note",
+    )
+
+    prompt = compose_prompt(source(), target(), context=context)
+
+    assert "## Scene context" in prompt
+    assert "Video file name: Interview" in prompt
+    assert "Stored video title: TWICE MISAMO Interview" in prompt
+    assert "User scene context: the user's own note" in prompt
+    assert "metadata hints" in prompt
+    assert "generic or uninformative" in prompt
+    assert "ignore it when it says nothing" in prompt
+    assert "outranks" in prompt

@@ -76,12 +76,15 @@ def payload(
     format_start: str | None = "0.400000",
     duration: str | None = "2.400000",
     format_name: str = "matroska,webm",
+    format_tags: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     fmt: dict[str, Any] = {"format_name": format_name}
     if format_start is not None:
         fmt["start_time"] = format_start
     if duration is not None:
         fmt["duration"] = duration
+    if format_tags:
+        fmt["tags"] = format_tags
     return {"streams": streams, "format": fmt}
 
 
@@ -230,6 +233,52 @@ def test_probe_records_the_audio_length_from_its_duration_tag_or_leaves_it_unrec
     )
     runner = FakeRunner(ok(untagged))
     assert probe_media(source, runner).audio_duration_ms is None
+
+
+def test_probe_reads_the_format_title_tag_and_ignores_stream_and_track_titles(
+    tmp_path: Path,
+) -> None:
+    raw = payload(
+        streams=[
+            stream(0, "video", "h264", start="0.400000", title="Video Stream Title"),
+            stream(
+                1,
+                "audio",
+                "aac",
+                start="0.400000",
+                duration_tag="00:00:02.400000000",
+                title="Audio Track Title",
+            ),
+        ],
+        format_tags={"title": "  TWICE\tMISAMO\nInterview  "},
+    )
+    runner = FakeRunner(ok(raw))
+    source, job_dir = prober(tmp_path)
+
+    probe = probe_media(source, runner)
+
+    assert probe.video_title == "TWICE MISAMO Interview"
+    assert [item.title for item in probe.streams] == ["Video Stream Title", "Audio Track Title"]
+
+    ingest_runner = FakeRunner(ok(raw), ok(wav_payload()), ok(wav_payload()))
+    result = ingest(source, job_dir, runner=ingest_runner)
+    stored = json.loads((job_dir / "probe.json").read_text(encoding="utf-8"))
+    assert result.probe.video_title == "TWICE MISAMO Interview"
+    assert stored["video_title"] == "TWICE MISAMO Interview"
+
+
+def test_probe_records_no_title_when_the_container_has_only_stream_titles(tmp_path: Path) -> None:
+    raw = payload(
+        streams=[
+            stream(0, "video", "h264", start="0.400000", title="Video Stream Title"),
+            stream(1, "audio", "aac", start="0.400000", duration_tag="00:00:02.400000000"),
+        ],
+        format_tags={"title": "   "},
+    )
+    runner = FakeRunner(ok(raw))
+    source, _ = prober(tmp_path)
+
+    assert probe_media(source, runner).video_title is None
 
 
 def write_wav(path: Path, seconds: int) -> None:
