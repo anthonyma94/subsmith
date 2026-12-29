@@ -299,18 +299,44 @@ def settings_warnings(settings: Settings) -> tuple[str, ...]:
     return tuple(warnings)
 
 
+def _apply_onscreen_override(data: dict[str, Any], engine: EngineName | None) -> dict[str, Any]:
+    """Use ``engine`` as the stored `[onscreen] engine` when the invocation supplies one.
+
+    `--run-ocr` governs the run, so a stored engine this build refuses (one a build that
+    ships `llm` wrote, or a word this build does not know) cannot refuse a run the flag
+    already answered. Without an override the stored value is validated as written.
+    """
+    if engine is None:
+        return data
+    table = data.get("onscreen")
+    if table is None:
+        table = {}
+    elif not isinstance(table, Mapping):
+        return data
+    overridden = dict(table)
+    overridden["engine"] = str(engine)
+    return {**data, "onscreen": overridden}
+
+
 def load_settings(
     path: str | os.PathLike[str],
     *,
     environ: Mapping[str, str] | None = None,
     read_text: Callable[[Path], str] | None = None,
+    onscreen_engine: EngineName | None = None,
 ) -> Settings:
-    """Read one settings file, expand its references, and refuse a bad value by name."""
+    """Read one settings file, expand its references, and refuse a bad value by name.
+
+    ``onscreen_engine`` is the engine a one-run flag (``--run-ocr``) selected: it replaces
+    the stored `[onscreen] engine` for this load, so the stored value cannot refuse a run
+    the flag answered. It is never written back to the file.
+    """
     settings_path = Path(path)
     if not settings_path.is_file():
         raise SettingsError(f"{settings_path}: settings file not found")
     environment = os.environ if environ is None else environ
     reader = _read_file_text if read_text is None else read_text
+    override = onscreen_engine
     failures: list[ReferenceError] = []
 
     class Loaded(Settings):
@@ -323,7 +349,8 @@ def load_settings(
                 return data
             # A bad reference is collected, not raised: raising from the before-validator
             # would give the error an empty location and hide every other bad value.
-            return resolve_references(data, environment, reader, failures=failures)
+            resolved = resolve_references(data, environment, reader, failures=failures)
+            return _apply_onscreen_override(resolved, override)
 
     text = _settings_text(settings_path)
     duplicates = _duplicate_errors(text)

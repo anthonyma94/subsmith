@@ -16,7 +16,7 @@ from subsmith.cli import main
 from subsmith.languages.profile import LanguageProfile
 from subsmith.languages.profiles import REGISTRY
 from subsmith.paths import PathError, app_paths
-from subsmith.settings import load_settings, resolve_references
+from subsmith.settings import SettingsError, load_settings, resolve_references
 
 
 def run_cli(args: list[str], capsys: pytest.CaptureFixture[str]) -> tuple[int, str, str]:
@@ -301,6 +301,22 @@ def test_onscreen_device_defaults_to_auto_accepts_the_three_values_and_refuses_o
     assert code == 2
     for word in ("onscreen.device", "auto", "cpu", "cuda", ":6:"):
         assert word in err
+
+
+def test_a_settings_file_naming_the_llm_engine_is_refused_without_an_override(
+    tmp_path: Path,
+) -> None:
+    """PR-001: only --run-ocr lifts the refusal of a stored [onscreen] engine = llm."""
+    path = write_settings(
+        tmp_path / "home",
+        '[translate]\nbase_url = "https://x.test/v1"\nmodel = "m"\n[onscreen]\nengine = "llm"\n',
+    )
+    with pytest.raises(SettingsError) as refusal:
+        load_settings(path)
+
+    message = str(refusal.value)
+    assert "onscreen.engine" in message
+    assert ':5: onscreen.engine: onscreen engine "llm" is not in this build' in message
 
 
 def test_an_unset_reference_names_its_key_and_line_and_keeps_other_errors(
