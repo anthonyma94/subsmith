@@ -74,7 +74,7 @@ from subsmith.pipeline.glossary import (
     merge_glossary,
     write_glossary,
 )
-from subsmith.pipeline.ingest import AudioFile, MediaReading, Runner, ingest, load_ingested
+from subsmith.pipeline.ingest import AudioFile, Runner, ingest, load_ingested
 from subsmith.pipeline.interpretation import (
     DroppedSpan,
     InterpretationError,
@@ -695,7 +695,6 @@ def _head(
     runner: Runner | None,
     on_stage: StageCallback | None,
     source_path: Path | None,
-    reading: MediaReading | None = None,
     labeller: LanguageLabeller | None = None,
     detector: LanguageDetector | None = None,
     localizer: LineLocalizer | None = None,
@@ -735,7 +734,6 @@ def _head(
             device=transcriber.device,
             model=transcriber.model,
             runner=runner,
-            reading=reading,
         )
         report("probe")
         report("extract")
@@ -1571,7 +1569,6 @@ def run_targets(
     deliverables: Deliverables | None = None,
     on_target: Callable[[RunResult], None] | None = None,
     checkpoint: Callable[[], None] | None = None,
-    reading: MediaReading | None = None,
     labeller: LanguageLabeller | None = None,
     detector: LanguageDetector | None = None,
     localizer: LineLocalizer | None = None,
@@ -1597,9 +1594,6 @@ def run_targets(
     `checkpoint` runs before the first target and again after that handoff, so a caller
     can emit a finished target's deliverables and then stop a multi-target job between
     targets without the pipeline knowing what a signal is.
-
-    `reading` is an ffprobe answer the caller already holds (the CLI's existing-target
-    gate); passing it lets ingest reuse that read instead of probing the input again.
 
     An engine this build does not run is refused here, before the job directory exists and
     before a frame is decoded, so a refused setting costs nothing and sends no picture
@@ -1635,7 +1629,6 @@ def run_targets(
                         runner=runner,
                         on_stage=on_stage,
                         source_path=source_path,
-                        reading=reading,
                         labeller=labeller,
                         detector=detector,
                         localizer=localizer,
@@ -1722,7 +1715,6 @@ def run_job(
     on_stage: StageCallback | None = None,
     onscreen: OnscreenStage | None = None,
     source_path: Path | None = None,
-    reading: MediaReading | None = None,
     labeller: LanguageLabeller | None = None,
     detector: LanguageDetector | None = None,
     localizer: LineLocalizer | None = None,
@@ -1776,7 +1768,6 @@ def run_job(
                         runner=runner,
                         on_stage=on_stage,
                         source_path=source_path,
-                        reading=reading,
                         labeller=labeller,
                         detector=detector,
                         localizer=localizer,

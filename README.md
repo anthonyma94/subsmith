@@ -277,9 +277,6 @@ Flags that change one run:
   the job directory.
 - `--context` supplies scene context for the translator.
 - `--overwrite` replaces an existing deliverable, keeping the previous file as `.bak`.
-- `--regenerate` generates even when the video already carries an embedded subtitle track
-  for a target language. On a terminal `run` asks first; without a terminal or under
-  `--json` it does not generate by default and the event names `--regenerate`.
 - `--json` emits one JSON object per event on stdout and moves human lines to stderr.
 
 ### Models and other verbs
