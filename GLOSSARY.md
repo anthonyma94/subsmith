@@ -650,13 +650,19 @@ Where: `src/subsmith/pipeline/output.py`
 
 The final-output check over what a viewer will read, in three parts: a per-line language
 re-decode of the line's own audio, one gateway review of the final subtitle text shown
-beside its recognised source line, and two coverage checks over the finished cues (every
-kept line under a cue, every cue over a line). A line flagged `meaning` is re-translated
-with the reviewer's reason as feedback and sent back to the reviewer, up to three tries; a
-line flagged `language` is replaced by the better-fitting decode. A blank subtitle text is
-flagged `uncovered` with no model call, and a line still flagged is recorded as an unfixed
-audit flag. Automatic repair is re-translation and the language replacement only, and
-nothing here invents a line for speech that was never recognised.
+beside its recognised source line with the job's glossary rows and the target language
+named from the target profile, and two coverage checks over the finished cues (every kept
+line under a cue, every cue over a line). The review flags only the subtitle a viewer
+reads: wrong meaning or spelling, as kinds `term`, `glossary`, `meaning`, `dropped` or
+`blank`; a source line that is mis-heard or mislabelled while the subtitle is right is not
+flagged. A line flagged `meaning` is re-translated with the reviewer's reason as feedback
+and rechecked over the recheck evidence set with the earlier flag attached, up to three
+tries; a recheck whose correction contradicts the earlier flag's term or rendering is not
+fed back and the line goes to the rescue helper; a line flagged `language` is replaced by
+the better-fitting decode. A blank subtitle text is flagged `uncovered` with no model
+call, and a line still flagged is recorded as an unfixed audit flag. Automatic repair is
+re-translation and the language replacement only, and nothing here invents a line for
+speech that was never recognised.
 
 Where: `src/subsmith/pipeline/audit.py` (`audit_language`, `audit_text`, `audit_cues`),
 `src/subsmith/pipeline/run.py` (`_head`, `_tail`)
@@ -817,6 +823,22 @@ uses or the job is refused. The crop cap follows the variant, because a server m
 dynamic and a mobile one is not.
 
 Where: `models.toml`, `src/subsmith/models.py`, `src/subsmith/onscreen/onnx_engine.py`
+
+## recheck evidence
+
+The lines a recheck of a retranslated subtitle sees: the flagged line with its candidate
+subtitle, three lines either side in the kept order, and every transcript line whose
+source or subtitle carries a glossary row with the same note (kind) as the row the flag's
+term or rendering names. A flag naming no glossary row gets the neighbours only. The
+recheck call carries the earlier flag and the rule that its correction holds unless the
+glossary, the scene context or another shown line contradicts it, and only the flagged
+line may be flagged in the reply. When the recheck's correction names a different term or
+rendering than the earlier flag's, the retry loop stops without feeding that reason back
+and the line stays unfixed for the rescue helper.
+
+Where: `src/subsmith/pipeline/audit.py` (`recheck_evidence`, `correction_conflicts`,
+`glossary_note`), `src/subsmith/pipeline/openai_client.py` (`OpenAIOutputReviewer`),
+`src/subsmith/pipeline/run.py` (`_tail`)
 
 ## reference
 
