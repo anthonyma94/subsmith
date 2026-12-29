@@ -509,7 +509,13 @@ def _parser() -> argparse.ArgumentParser:
         metavar="TAG",
         help="target language tag; repeat for several targets",
     )
-    parser.add_argument("--context", help="scene context for the translator")
+    parser.add_argument(
+        "--context",
+        help=(
+            "your scene context for every model call; the video's file name and stored title"
+            " are always included as hints beside it"
+        ),
+    )
     parser.add_argument("--job-dir", type=Path, help="directory for this job's working files")
     parser.add_argument(
         "--overwrite",

@@ -400,7 +400,9 @@ def test_target_language_lines_are_written_as_spoken_and_reported(tmp_path: Path
     assert labeller.calls[0]["segments"] == MIXED_SEGMENTS
 
 
-def test_the_labeller_receives_the_transcript_text_and_the_job_context(tmp_path: Path) -> None:
+def test_the_labeller_receives_the_transcript_text_and_the_composed_scene_context(
+    tmp_path: Path,
+) -> None:
     labeller = FakeLabeller({1: "en", 2: "ko", 3: "en"})
     job = make_job(tmp_path, context="a variety show interview")
     run_job(
@@ -411,7 +413,9 @@ def test_the_labeller_receives_the_transcript_text_and_the_job_context(tmp_path:
         runner=FakeMediaRunner(),
         labeller=labeller,
     )
-    assert labeller.calls[0]["context"] == "a variety show interview"
+    assert labeller.calls[0]["context"] == (
+        "Video file name: input\nUser scene context: a variety show interview"
+    )
     sent = labeller.calls[0]["segments"]
     assert isinstance(sent, tuple)
     assert [segment.text for segment in sent] == [segment.text for segment in MIXED_SEGMENTS]

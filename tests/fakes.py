@@ -588,11 +588,13 @@ class FakeMediaRunner:
         audio_start: str = "0.400000",
         duration: str = "10.400000",
         video: bool = True,
+        title: str | None = None,
     ) -> None:
         self.calls: list[list[str]] = []
         self.audio_start = audio_start
         self.duration = duration
         self.video = video
+        self.title = title
 
     def run(self, argv: Sequence[str]) -> Any:
         from subsmith.pipeline.ingest import CommandResult
@@ -633,14 +635,14 @@ class FakeMediaRunner:
                 "tags": {"DURATION": _matroska_duration_tag(self.audio_start)},
             }
         )
-        return {
-            "streams": streams,
-            "format": {
-                "format_name": "matroska,webm",
-                "start_time": self.audio_start,
-                "duration": self.duration,
-            },
+        fmt: dict[str, Any] = {
+            "format_name": "matroska,webm",
+            "start_time": self.audio_start,
+            "duration": self.duration,
         }
+        if self.title is not None:
+            fmt["tags"] = {"title": self.title}
+        return {"streams": streams, "format": fmt}
 
 
 def _matroska_duration_tag(audio_start: str) -> str:

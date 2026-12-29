@@ -66,6 +66,7 @@ from subsmith.pipeline.concurrency import (
     WorkPool,
     reset_limiters,
 )
+from subsmith.pipeline.context import compose_scene_context
 from subsmith.pipeline.cues import CondenseHook, CuePolicy, FitResult, fit_cues
 from subsmith.pipeline.glossary import (
     GLOSSARY_FILENAME,
@@ -309,6 +310,10 @@ class _Head:
     resumed: bool
     kept: tuple[Segment, ...]
     reference: LanguageProfile
+    # The composed scene context every gateway consumer receives: the user's typed text
+    # beside the input file's name and the container's stored title. Derived at run time,
+    # never written into the job directory.
+    scene_context: str
     flagged: tuple[LineFlag, ...] = ()
     repairs: tuple[RepairOutcome, ...] = ()
     audit: tuple[AuditFlag, ...] = ()
@@ -741,6 +746,16 @@ def _head(
         report("probe")
         report("extract")
 
+    # The composed scene context is built once here, after ingest has probed the file and
+    # before the first gateway call: the user's own text beside the file name and the
+    # container's stored title. Every gateway stage below and in the tail receives it in
+    # place of the user's text alone.
+    scene_context = compose_scene_context(
+        job.input_path,
+        video_title=ingested.probe.video_title,
+        user_context=job.context,
+    )
+
     # Recognition, labelling and the glossary are committed together: glossary.tsv is
     # written before the second pass and segments.json after the merge, so a valid pair
     # skips both stages.
@@ -783,7 +798,7 @@ def _head(
             labeller=labeller,
             detector=detector,
             audio_path=ingested.audio.path,
-            context=job.context,
+            context=scene_context,
             shipped=shipped,
             tag_for=language_tag_for,
             on_progress=on_progress,
@@ -814,7 +829,7 @@ def _head(
         if nominator is not None and _needs_translation(first_routing.kept, targets, shipped):
             try:
                 with timing.timed("glossary_nominate"):
-                    nominated = tuple(nominator.nominate(translatable, context=job.context))
+                    nominated = tuple(nominator.nominate(translatable, context=scene_context))
             except NominatorError as error:
                 warnings.append(str(error))
         glossary_warning = "; ".join(warnings)
@@ -823,7 +838,7 @@ def _head(
             glossary,
             nominated,
             transcript=kept_transcript,
-            context=job.context,
+            context=scene_context,
         )
         write_glossary(glossary_path, glossary)
         report("glossary")
@@ -882,7 +897,7 @@ def _head(
     if localizer is not None and routing.kept:
         try:
             with timing.timed("localizer_check"):
-                flagged = list(localizer.check(routing.kept, context=job.context))
+                flagged = list(localizer.check(routing.kept, context=scene_context))
         except LocalizationError:
             flagged = []
     if flagged and repairer_engine is not None:
@@ -913,7 +928,7 @@ def _head(
                         flag=current_flag,
                         repairer=repairer_engine,
                         picker=picker,
-                        context=job.context,
+                        context=scene_context,
                         hotwords=hotwords,
                         decode_gate=decode_gate,
                     )
@@ -926,7 +941,7 @@ def _head(
                     break
                 try:
                     with timing.timed("localizer_recheck"):
-                        recheck = localizer.check([new_segment], context=job.context)
+                        recheck = localizer.check([new_segment], context=scene_context)
                 except LocalizationError:
                     accepted = True
                     break
@@ -1019,6 +1034,7 @@ def _head(
         resumed=resumed,
         kept=routing.kept,
         reference=reference,
+        scene_context=scene_context,
         flagged=tuple(flagged),
         repairs=tuple(repairs),
         audit=tuple(audit_flags),
@@ -1102,7 +1118,7 @@ def _tail(
                 work_dir / TRANSLATED_FILENAME,
                 segments=to_translate,
                 target_lang=target_tag,
-                context=job.context,
+                context=head.scene_context,
                 glossary=head.glossary.pairs,
             )
             if reuse
@@ -1121,7 +1137,7 @@ def _tail(
                     translator,
                     target_lang=target_tag,
                     output_path=work_dir / TRANSLATED_FILENAME,
-                    context=job.context,
+                    context=head.scene_context,
                     glossary=head.glossary.pairs,
                     on_progress=translate_progress,
                 )
@@ -1174,7 +1190,7 @@ def _tail(
                 to_translate,
                 translation.translations,
                 reviewer=reviewer,
-                context=job.context,
+                context=head.scene_context,
                 target_language=target_language,
                 glossary=glossary_rows,
             )
@@ -1221,7 +1237,7 @@ def _tail(
                         target_lang=target_tag,
                         current=current,
                         feedback=feedback,
-                        context=job.context,
+                        context=head.scene_context,
                         glossary=head.glossary.pairs,
                         previous_lines=previous,
                     )
@@ -1246,7 +1262,7 @@ def _tail(
                     with timing.timed("audit_recheck"):
                         recheck = reviewer.review(
                             evidence,
-                            context=job.context,
+                            context=head.scene_context,
                             target_language=target_language,
                             glossary=glossary_rows,
                             earlier=task,
@@ -1300,7 +1316,7 @@ def _tail(
             head.listener,
             translator,
             target_lang=target_tag,
-            context=job.context,
+            context=head.scene_context,
             glossary=head.glossary.pairs,
         )
     if rescue_model is not None and rescue is not None:

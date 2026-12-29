@@ -275,7 +275,9 @@ Flags that change one run:
 
 - `--job <file>` runs from a `job.json` instead of a video, and `--job-dir <dir>` names
   the job directory.
-- `--context` supplies scene context for the translator.
+- `--context <text>` supplies your scene context for every model call; the video's file
+  name and stored title are always included as hints beside it, and your words win where
+  they disagree.
 - `--run-ocr <engine>` sets the on-screen reader for this run only, overriding
   `[onscreen] engine`: `local` reads the picture, `off` skips it. Nothing is written back
   to the settings file or `job.json`.

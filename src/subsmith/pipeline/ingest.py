@@ -24,6 +24,7 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Protocol
 
+from subsmith.pipeline.context import collapse_whitespace
 from subsmith.pipeline.types import TEXT_SUBTITLE_CODECS, FieldError, Probe, Stream
 
 FFPROBE = "ffprobe"
@@ -294,6 +295,20 @@ def _title(raw: Mapping[str, Any]) -> str | None:
     return _tag_text(raw, "title", "name")
 
 
+def _format_title(fmt: Mapping[str, Any]) -> str | None:
+    """The container's own format-level title tag, whitespace-collapsed, or None.
+
+    Only the format's `title` tag is read: a stream's or track's title describes that
+    track, not the video. Trimming and collapsing internal whitespace (newlines included)
+    keeps a tag from adding a line or a prompt section when it is shown to a model later.
+    """
+    value = _tag_text(fmt, "title")
+    if value is None:
+        return None
+    title = collapse_whitespace(value)
+    return title or None
+
+
 def _flag(raw: Mapping[str, Any], key: str) -> bool:
     """One ffprobe disposition flag: set when ffprobe wrote a non-zero value for it."""
     disposition = raw.get("disposition")
@@ -419,6 +434,7 @@ def _parse_probe(
             device=device,
             model=model,
             audio_duration_ms=audio_duration_ms,
+            video_title=_format_title(fmt),
         )
     except FieldError as exc:
         raise ProbeError(f"ffprobe described {source} in a shape ingest cannot use: {exc}") from exc

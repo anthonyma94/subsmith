@@ -503,7 +503,9 @@ loads, the value is ignored, and it is not written back into the snapshot. A rel
 path or job directory resolves against the directory holding the file, never the process
 working directory. A missing required field is refused by name rather than by traceback,
 and `overwrite` is also a command line switch, so it is not written into the snapshot the
-run keeps.
+run keeps. `context` carries only the user's own typed scene context: the video's file name
+and stored title are composed into the scene context at run time and are never written
+into this file.
 
 Where: `src/subsmith/pipeline/types.py` (`JobConfig`), `src/subsmith/cli/run.py`
 (`load_job`)
@@ -725,10 +727,15 @@ read from the `title` tag or the `name` tag an MP4 or MOV track uses. ffprobe re
 `name` tag only from version 8.1 onward, so on 8.0.1 a titled `mov_text` track records a
 null title. ffmpeg does not write the Matroska IETF element (FFmpeg ticket 10291), so a
 track muxed without that tag records a null IETF field and the marker falls back to
-`language` and `title`. It is stored as
+`language` and `title`. `video_title` is the container's own format-level `title` tag,
+trimmed with internal whitespace collapsed to one space, and null when the container has
+none; a stream's or track's title is recorded on that stream and is never read as the
+video's title. It is stored as
 `probe.json` beside the extracted audio and exists only when the audio passed verification.
 It also records the source file's identity (size, modification time and SHA-256) and the
 audio stream's duration, so resume can check the file and its extracted audio still match.
+A `probe.json` written before `video_title` existed loads with no title: a resumed job
+directory sends the file name alone and does not probe the file again for the title.
 A file that cannot be read, or that carries no audio, fails here with the file named before
 any recognition is attempted. The `probe` verb prints this reading's stream inventory and
 the skip rule's verdict for each target, creating no job directory and extracting no audio.
@@ -1006,6 +1013,21 @@ whole invocation, after its last `wrote` line; a non-zero exit or an interrupt p
 neither that line nor a `finished` event.
 
 Where: `src/subsmith/cli/run.py` (`main`), `src/subsmith/cli/__init__.py`
+
+## scene context
+
+What every gateway call that reads scene context is given: the input file's name (without
+its directory or extension), the container's stored title when it has one and it differs
+from the name, and the user's own scene context text verbatim, composed once per run after
+ingest and never written into stored job data. Every prompt that renders it labels the two
+names as metadata hints, says a generic or uninformative name is ignored, and says the
+user's scene context outranks them where they disagree; nothing filters a generic name out.
+The composed string is what the translation fingerprint hashes and what the context-named
+glossary gate reads, so a term named only by the file name or stored title can enter the
+glossary. The on-screen stage does not receive it.
+
+Where: `src/subsmith/pipeline/context.py`, `src/subsmith/pipeline/run.py`,
+`src/subsmith/pipeline/prompt.py`, `src/subsmith/pipeline/openai_client.py`
 
 ## screen budget
 

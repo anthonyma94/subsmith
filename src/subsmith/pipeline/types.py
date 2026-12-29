@@ -517,6 +517,10 @@ class Probe:
     device: str = "unknown"
     model: str = ""
     audio_duration_ms: int | None = None
+    # The container's own format-level `title` tag, whitespace-collapsed; None when the
+    # container carries none. A stream's or track's title describes that track, not the
+    # video, and is never read here.
+    video_title: str | None = None
     source_size_bytes: int | None = None
     source_mtime_ns: int | None = None
     source_sha256: str | None = None
@@ -540,6 +544,8 @@ class Probe:
             raise FieldError(f"probe.model must be a str, got {type(self.model).__name__}")
         if self.audio_duration_ms is not None:
             _ms(self.audio_duration_ms, "probe.audio_duration_ms")
+        if self.video_title is not None:
+            _text(self.video_title, "probe.video_title")
         if self.source_size_bytes is not None:
             _int(self.source_size_bytes, "probe.source_size_bytes")
             if self.source_size_bytes < 0:
@@ -609,6 +615,7 @@ class Probe:
             "device": self.device,
             "model": self.model,
             "audio_duration_ms": self.audio_duration_ms,
+            "video_title": self.video_title,
             "source_size_bytes": self.source_size_bytes,
             "source_mtime_ns": self.source_mtime_ns,
             "source_sha256": self.source_sha256,
@@ -627,6 +634,7 @@ class Probe:
                 "device",
                 "model",
                 "audio_duration_ms",
+                "video_title",
                 "source_size_bytes",
                 "source_mtime_ns",
                 "source_sha256",
@@ -648,6 +656,7 @@ class Probe:
             device=data.get("device", "unknown"),
             model=data.get("model", ""),
             audio_duration_ms=data.get("audio_duration_ms"),
+            video_title=data.get("video_title"),
             source_size_bytes=data.get("source_size_bytes"),
             source_mtime_ns=data.get("source_mtime_ns"),
             source_sha256=data.get("source_sha256"),
