@@ -414,12 +414,26 @@ class _LazyReviewer:
     def __init__(self, slot: _ClientSlot) -> None:
         self._slot = slot
 
-    def review(self, lines: Sequence[Any], *, context: str = "") -> Sequence[Any]:
+    def review(
+        self,
+        lines: Sequence[Any],
+        *,
+        context: str = "",
+        target_language: str = "",
+        glossary: Sequence[Any] = (),
+        earlier: Any = None,
+    ) -> Sequence[Any]:
         try:
             client = self._slot.get()
         except FieldError:
             return ()
-        return OpenAIOutputReviewer(client=client).review(lines, context=context)
+        return OpenAIOutputReviewer(client=client).review(
+            lines,
+            context=context,
+            target_language=target_language,
+            glossary=glossary,
+            earlier=earlier,
+        )
 
 
 class _LazyRescueModel:

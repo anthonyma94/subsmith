@@ -357,8 +357,24 @@ class FakeReviewer:
         self.error = error
         self.calls: list[dict[str, object]] = []
 
-    def review(self, lines: Sequence[Any], *, context: str = "") -> tuple[Any, ...]:
-        self.calls.append({"lines": tuple(lines), "context": context})
+    def review(
+        self,
+        lines: Sequence[Any],
+        *,
+        context: str = "",
+        target_language: str = "",
+        glossary: Sequence[Any] = (),
+        earlier: Any = None,
+    ) -> tuple[Any, ...]:
+        self.calls.append(
+            {
+                "lines": tuple(lines),
+                "context": context,
+                "target_language": target_language,
+                "glossary": tuple(glossary),
+                "earlier": earlier,
+            }
+        )
         if self.error is not None:
             raise self.error
         if self.script is None:

@@ -25,6 +25,7 @@ from subsmith.languages.profile import CueSettings, LanguagePair, LanguageProfil
 from subsmith.languages.tags import Tag
 from subsmith.onscreen import OnscreenError, OnscreenStage, translated_cards
 from subsmith.paths import JobLock
+from subsmith.pipeline.audit import EarlierFlag, GlossaryRow
 from subsmith.pipeline.cues import CuePolicy
 from subsmith.pipeline.glossary import (
     GLOSSARY_FILENAME,
@@ -707,7 +708,16 @@ def test_the_output_reviewer_flag_is_retranslated_and_recorded_in_qa(
     assert len(reviewer.calls) == 2
     recheck_lines = reviewer.calls[1]["lines"]
     assert isinstance(recheck_lines, tuple)
-    assert [line.text for line in recheck_lines] == ["Is something the matter?"]
+    assert [line.text for line in recheck_lines] == [
+        "You really came early today.",
+        "Is something the matter?",
+        "I just could not sleep.",
+    ]
+    recheck_call = reviewer.calls[1]
+    assert recheck_call["target_language"] == "English"
+    assert recheck_call["glossary"] == ()
+    earlier = recheck_call["earlier"]
+    assert earlier == EarlierFlag(2, "meaning", "it says the wrong thing")
     qa = read_json(result.qa_path)
     assert qa["audit"] == [
         {
@@ -759,15 +769,195 @@ def test_a_retranslation_is_rechecked_three_times_with_each_new_reason_then_left
     for lines in rechecks:
         assert isinstance(lines, tuple)
     assert [[line.text for line in lines] for lines in rechecks if isinstance(lines, tuple)] == [
-        ["Reworded 1."],
-        ["Reworded 2."],
-        ["Reworded 3."],
+        ["You really came early today.", "Reworded 1.", "I just could not sleep."],
+        ["You really came early today.", "Reworded 2.", "I just could not sleep."],
+        ["You really came early today.", "Reworded 3.", "I just could not sleep."],
     ]
     assert read_json(result.qa_path)["audit"] == [
         {"id": 2, "kind": "meaning", "reason": "wrong", "fix": ""}
     ]
     assert result.srt_path is not None
     assert "Reworded 3." in result.srt_path.read_text(encoding="utf-8")
+
+
+def test_a_recheck_that_contradicts_the_earlier_correction_stops_for_rescue(
+    source: Path, tmp_path: Path
+) -> None:
+    from subsmith.pipeline.localization import LineFlag
+    from subsmith.pipeline.rescue import RescueAction
+
+    job = make_job(source, tmp_path)
+    translator = FakeTranslator(dict(GOLDEN_TRANSLATIONS))
+
+    def reword_once(inner: FakeTranslator) -> None:
+        if len(inner.requests) == 2:
+            inner.canned[2] = "Hello, I'm Tzuyu from TWICE."
+
+    translator.on_request = reword_once
+    reviewer = FakeReviewer(
+        script=[
+            [
+                LineFlag(
+                    2,
+                    "says Juri, the speaker is Tzuyu",
+                    term="ツウィ",
+                    rendering="Tzuyu",
+                    kind="term",
+                )
+            ],
+            [
+                LineFlag(
+                    2,
+                    "the speaker is Jihyo",
+                    term="ジヒョ",
+                    rendering="Jihyo",
+                    kind="term",
+                )
+            ],
+        ]
+    )
+    rescue_model = FakeRescueModel([RescueAction(kind="accept", text="Rescued member name.")])
+    result = run_job(
+        job,
+        transcriber=FakeTranscriber(),
+        translator=translator,
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+        reviewer=reviewer,
+        rescue_model=rescue_model,
+        rescue_tools=FakeRescueTools(),
+    )
+
+    # The contradicting recheck reason is never fed back: one retranslation only.
+    assert len(translator.requests) == 2
+    assert len(reviewer.calls) == 2
+    assert reviewer.calls[1]["earlier"] == EarlierFlag(
+        2, "term", "says Juri, the speaker is Tzuyu", term="ツウィ", rendering="Tzuyu"
+    )
+    # The latest candidate is what the rescue step is offered.
+    assert rescue_model.requests[0].subtitle == "Hello, I'm Tzuyu from TWICE."
+    assert read_json(result.qa_path)["audit"] == [
+        {"id": 2, "kind": "meaning", "reason": "says Juri, the speaker is Tzuyu", "fix": "rescued"}
+    ]
+
+
+def test_a_contradicting_recheck_without_rescue_keeps_the_candidate_unfixed(
+    source: Path, tmp_path: Path
+) -> None:
+    from subsmith.pipeline.localization import LineFlag
+
+    job = make_job(source, tmp_path)
+    translator = FakeTranslator(dict(GOLDEN_TRANSLATIONS))
+
+    def reword_once(inner: FakeTranslator) -> None:
+        if len(inner.requests) == 2:
+            inner.canned[2] = "Hello, I'm Tzuyu from TWICE."
+
+    translator.on_request = reword_once
+    reviewer = FakeReviewer(
+        script=[
+            [
+                LineFlag(
+                    2,
+                    "says Juri, the speaker is Tzuyu",
+                    term="ツウィ",
+                    rendering="Tzuyu",
+                    kind="term",
+                )
+            ],
+            [
+                LineFlag(
+                    2,
+                    "the speaker is Jihyo",
+                    term="ジヒョ",
+                    rendering="Jihyo",
+                    kind="term",
+                )
+            ],
+        ]
+    )
+    result = run_job(
+        job,
+        transcriber=FakeTranscriber(),
+        translator=translator,
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+        reviewer=reviewer,
+    )
+
+    assert len(translator.requests) == 2
+    assert read_json(result.qa_path)["audit"] == [
+        {"id": 2, "kind": "meaning", "reason": "says Juri, the speaker is Tzuyu", "fix": ""}
+    ]
+    assert result.srt_path is not None
+    assert "Hello, I'm Tzuyu from TWICE." in result.srt_path.read_text(encoding="utf-8")
+
+
+def test_a_recheck_with_the_same_correction_feeds_the_new_reason_back(
+    source: Path, tmp_path: Path
+) -> None:
+    from subsmith.pipeline.localization import LineFlag
+
+    job = make_job(source, tmp_path)
+    translator = FakeTranslator(dict(GOLDEN_TRANSLATIONS))
+
+    def reword_each_time(inner: FakeTranslator) -> None:
+        if len(inner.requests) >= 2:
+            inner.canned[2] = f"Reworded {len(inner.requests) - 1}."
+
+    translator.on_request = reword_each_time
+    same = {"term": "ツウィ", "rendering": "Tzuyu", "kind": "term"}
+    reviewer = FakeReviewer(
+        script=[
+            [LineFlag(2, "wrong", **same)],
+            [LineFlag(2, "still wrong", **same)],
+            None,
+        ]
+    )
+    result = run_job(
+        job,
+        transcriber=FakeTranscriber(),
+        translator=translator,
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+        reviewer=reviewer,
+    )
+
+    assert len(translator.requests) == 3
+    assert [request.feedback for request in translator.requests[1:]] == ["wrong", "still wrong"]
+    assert len(reviewer.calls) == 3
+    assert read_json(result.qa_path)["audit"] == [
+        {"id": 2, "kind": "meaning", "reason": "wrong", "fix": "translated"}
+    ]
+
+
+def test_the_review_receives_the_glossary_rows_and_the_target_language_name(
+    source: Path, tmp_path: Path
+) -> None:
+    job = make_job(source, tmp_path)
+    translator = FakeTranslator(dict(GOLDEN_TRANSLATIONS))
+
+    def swap_on_reask(inner: FakeTranslator) -> None:
+        if len(inner.requests) == 2:
+            inner.canned[2] = "What is going on?"
+
+    translator.on_request = swap_on_reask
+    reviewer = FakeReviewer(script=[{2: "wrong"}, None])
+    run_job(
+        job,
+        transcriber=FakeTranscriber(),
+        translator=translator,
+        pair=load_pair("ko", "en"),
+        runner=FakeMediaRunner(),
+        nominator=FakeNominator((NominatedTerm("무슨", "what", "term"),)),
+        reviewer=reviewer,
+    )
+
+    rows = (GlossaryRow("무슨", "what", "term"),)
+    assert reviewer.calls[0]["glossary"] == rows
+    assert reviewer.calls[0]["target_language"] == "English"
+    assert reviewer.calls[1]["glossary"] == rows
+    assert reviewer.calls[1]["target_language"] == "English"
 
 
 def test_a_line_still_flagged_after_three_retries_is_offered_to_the_rescue_model(
