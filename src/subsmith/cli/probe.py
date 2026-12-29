@@ -1,9 +1,10 @@
 """`subsmith-cli probe`: the container's streams and the skip verdict, with no job.
 
 Probing reads the container through ffprobe and asks the skip rule what already exists
-for each requested target. It writes nothing: no job directory, no `probe.json` and no
-audio are created, so a person can see what a video holds and whether a run would skip it
-before any work starts.
+for each requested target, beside the video or inside it. It writes nothing: no job
+directory, no `probe.json` and no audio are created, so a person can see what a video
+holds and which requested targets already exist before any work starts. `run` does not
+consult this verdict and always generates every requested target.
 """
 
 import argparse

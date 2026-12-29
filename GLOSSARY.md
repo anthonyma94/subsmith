@@ -301,11 +301,11 @@ Where: `src/subsmith/pipeline/interpretation.py` (`DroppedSpan`, `route_lines`),
 The lines a run writes on stdout as its steps and deliverables complete: a progress line per
 finished step (and, when piped, throttled running lines and a line at each phase change) in
 the `subsmith-cli: <step>/<total> <caption>: ...` shape, and `wrote <path>` per deliverable.
-A run that processed at least one video exits 0 with one closing line after its last
-outcome line, `subsmith-cli: finished in <duration>`, the wall time of the whole invocation;
-a non-zero exit, an interrupted run and a run whose inputs were all skipped print neither
-that line nor its event. Under `--json` stdout holds one JSON object per line and the human
-rendering moves to stderr, so stdout is nothing but parseable objects; a stage event carries
+A successful run exits 0 with one closing line after its last outcome line,
+`subsmith-cli: finished in <duration>`, the wall time of the whole invocation; a non-zero
+exit and an interrupted run print neither that line nor its event. Under `--json` stdout
+holds one JSON object per line and the human rendering moves to stderr, so stdout is
+nothing but parseable objects; a stage event carries
 `stage`, `stage_id`, `pass`, `caption`, `phase`, `status`, `step`, `total`, `fraction`,
 `eta_ms` and `elapsed_ms`, plus `target` for a per-target step, and the closing event is
 `{"event": "finished", "elapsed_ms": <int>}` on stdout while its human line goes to stderr.
@@ -1203,8 +1203,8 @@ errors and final paths only. Third-party noise is silent by default: Hugging Fac
 logging is set to error with its progress bars disabled (`HF_HUB_DISABLE_PROGRESS_BARS`),
 and the OCR engine sets onnxruntime's logger severity to error immediately before it opens
 sessions; `--verbose` restores warnings and bars. Under `--quiet` a non-JSON run prints only
-written paths: the skip, dropped and finished human lines are suppressed, while their
-structured events still go out under `--json`.
+written paths: the dropped and finished human lines are suppressed, while their structured
+events still go out under `--json`.
 
 Where: `src/subsmith/cli/log.py` (`Verbosity`, `configure_third_party`, `onnx_severity`),
 `src/subsmith/onscreen/onnx_engine.py` (`set_logger_severity`),
